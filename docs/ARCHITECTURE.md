@@ -1,0 +1,208 @@
+# SentinelCTI — Architecture
+
+Status: v0.1, design baseline for the MVP (modules 1, 2, 7).
+Diagram: [architecture.html](architecture.html) (open in a browser). Schema: [DATA_MODEL.md](DATA_MODEL.md). Plan: [BACKLOG.md](BACKLOG.md).
+
+## 1. Scope and guardrails
+
+SentinelCTI is an internal SOC platform. It watches external threats against the organization's own assets and reduces fraud against its own customers' accounts. The guardrails in the brief are design constraints with technical enforcement, not policy text:
+
+| Guardrail | How it is enforced |
+|---|---|
+| Monitor only org-owned assets | Every monitored target is an `assets` row with `verified_at` + `verification_method` (DNS TXT, HIBP domain verification, IPAM/registrar import, manual with approver). Jobs select only verified assets; a DB CHECK stops `monitor_hibp` on unverified or non-domain assets; APIs reject checks against unregistered targets. |
+| No profiling of private individuals | No endpoint accepts an arbitrary email, phone number or handle to look up. Module 2 queries *domains*, only verified ones. Module 6 scores only the identifier a user submits to the org's own service, in-line, returning a score + reason codes; identifiers are kept only as keyed HMACs with short retention, never joined across identifiers, and there is no search-by-identifier API. Feed connectors drop email-type indicators. No cross-platform account-discovery integrations. |
+| Lawful basis on every check | A `processing_records` row with NOT NULL `lawful_basis` and `purpose` is written in the same transaction as every check (feed run, HIBP search, ASM scan, identity check, paste watch). Feed runs and exposures reference it through NOT NULL foreign keys, so a check without a basis cannot be stored. |
+| Data minimization and retention | Only fields needed for detection and response are stored (classification per column in DATA_MODEL.md). Raw feed payloads are not persisted; reporter handles are dropped. `retention_policies` + a nightly purge task; audit retention through partition rotation with hash-chain anchors. |
+
+Single tenant: one organization. Multi-tenancy (MSSP) is out of scope; it could be added later with an `org_id` column and Postgres row-level security.
+
+## 2. Components
+
+| Component | Technology | Responsibility | Scaling / HA |
+|---|---|---|---|
+| Ingress | NGINX Ingress or Traefik | TLS 1.2+, HSTS, body-size limits, coarse rate limiting, routes `/` → web and `/api` → api | 2 replicas |
+| Web | Next.js (App Router), TypeScript, Tailwind, Recharts | Dark SOC dashboard. Holds no tokens; calls same-origin `/api` with the session cookie; SSE for live updates | Stateless, 2+ replicas |
+| API | FastAPI on uvicorn | OIDC BFF (code + PKCE), server-side sessions, RBAC, CSRF, validation, rate limits, audit, REST `/api/v1`, SSE, STIX export | Stateless, HPA |
+| Workers | Celery 5 | Queues `feeds`, `enrich`, `alerts`, `notify`, `reports`, `maintenance`; idempotent tasks, `acks_late`, retries with jittered backoff | Scale per queue |
+| Scheduler | Celery Beat | Feed pulls, HIBP checks, decay/expiry, retention purge, reports, ATT&CK sync | Exactly 1 replica |
+| Redis | Redis 7 | Celery broker, sessions, rate-limit counters, pub/sub for SSE | Sentinel or managed; AOF |
+| PostgreSQL | PostgreSQL 16 | Source of truth, audit log, event outbox | Managed or CloudNativePG; PITR |
+| OpenSearch | OpenSearch 2.x | IOC search index, derived from PG through the outbox; full rebuild task | 3 nodes in prod |
+| Report store | PVC (dev), S3-compatible with Object Lock (prod) | Generated PDF/CSV, daily audit-chain anchors | — |
+| IdP | Keycloak (dev); corporate IdP in prod (Entra ID, Okta, Google) | OIDC, MFA (TOTP/WebAuthn), role claims | Managed |
+| Vault | HashiCorp Vault (or OpenBao) | KV v2 for infra secrets; Transit for envelope encryption of integration keys and PII fields | HA raft |
+| Egress proxy | Squid or Envoy | FQDN allowlist for all outbound HTTP(S) from workers; access logs to the SIEM | 2 replicas |
+
+## 3. Key flows
+
+### 3.1 Feed ingestion (M1)
+1. Beat enqueues `feeds.pull(source)` on the source's interval.
+2. The worker writes a `processing_records` row (basis `legitimate_interests`, purpose "network and information security: threat intelligence", GDPR Recital 49, LIA reference) and a `feed_runs` row referencing it.
+3. It loads the source API key: Transit ciphertext from `integrations`, decrypted by Vault, held in memory for the task only and never logged.
+4. It fetches incrementally using the stored cursor (NVD `lastModStartDate`/`lastModEndDate`, OTX `modified_since`, abuse.ch "recent" windows), honoring per-source rate limits, timeouts and a response-size cap.
+5. It canonicalizes each observable (refang, IDNA, bogon drop, hash-type check), drops allowlisted values, and builds STIX 2.1 objects: Indicator + SCO, plus Malware or Vulnerability where relevant.
+6. It upserts `iocs` on the deterministic id `uuid5(NS, type + ":" + value)`, upserts `ioc_sightings` per (ioc, source), and recomputes confidence and `expires_at`.
+7. It writes `event_outbox` rows (`ioc.created`, `vuln.kev_added`, …) in the same transaction.
+8. The outbox dispatcher fans out to (a) an OpenSearch bulk index and (b) the rule engine, which creates alerts.
+
+### 3.2 Breach exposure (M2)
+1. Beat enqueues `exposure.check_domains` daily.
+2. For each asset with `type='domain'`, `monitor_hibp=true` and `verified_at IS NOT NULL`, the worker writes a processing record (basis `legitimate_interests`, purpose "detect compromised employee credentials").
+3. It calls `GET https://haveibeenpwned.com/api/v3/breacheddomain/{domain}` with `hibp-api-key` and a `user-agent`. The response is `{alias: [breach names]}`; breach metadata comes from a cached `/api/v3/breaches` catalog.
+4. For each (alias@domain, breach) it computes an HMAC and looks it up; new pairs become `exposures` rows holding the AES-GCM-encrypted email, the HMAC and a masked form. It emits `exposure.detected`.
+5. The rule engine raises an alert. The analyst triages and runs `request_reset`, which calls a reset provider (Keycloak admin API, Entra ID, Okta or an ITSM webhook). The state machine ends at `closed`, and every transition is audited.
+
+### 3.3 Alerting (M7)
+1. An outbox event reaches the rule engine, which evaluates enabled rules for that event type: a JSON condition tree over a whitelisted field registry, no `eval`.
+2. The engine computes the risk score and severity (§5) and stores the breakdown on the alert.
+3. Fingerprint = `sha256(rule_id | entity key)`. If an open alert has the same fingerprint inside the dedup window, it increments `occurrences` and `last_seen_at` instead of creating a new alert.
+4. Each channel gets a `notifications` row and a `notify.deliver` task: exponential backoff, max 6 attempts, then `dead`.
+5. `alert.created` is published on Redis pub/sub and streamed to dashboards over SSE.
+
+### 3.4 Reports
+Beat runs `reports.generate(definition)`. It queries aggregates (default templates carry no personal data), renders CSV (formula-injection-safe) or PDF (ReportLab), and stores the file with its SHA-256. The notification carries an authenticated download link; attachments are opt-in.
+
+### 3.5 Analyst access
+1. The browser goes to `/api/auth/login`, which redirects to the IdP (code + PKCE, `state`, `nonce`).
+2. `/api/auth/callback` validates the ID token: `iss`, `aud`, `exp`, `nonce`, alg allowlist, JWKS with rotation.
+3. It checks MFA (`amr` ∩ {`mfa`,`otp`,`hwk`,`swk`} non-empty, or `acr` in the configured set) and maps role claims to Admin/Analyst/Viewer.
+4. It creates a server-side session in Redis: random 256-bit id, cookie `__Host-sentinel_session` (HttpOnly, Secure, SameSite=Lax, Path=/). Idle timeout is 30 min, absolute timeout 8 h, and the session id rotates at login.
+5. It issues a CSRF token for unsafe methods (double-submit header + Origin check).
+
+Machine clients (SIEM/SOAR) use OIDC client-credentials bearer tokens validated against JWKS. Their role is `service-reader` (read alerts/IOCs, STIX export) unless explicitly granted more.
+
+## 4. Security architecture
+
+### 4.1 Access control
+Permissions are code-defined, reviewed in PRs, and enforced by a dependency on every route. A test enumerates all routes and fails if one lacks a declared permission.
+
+| Permission | Admin | Analyst | Viewer | service-reader |
+|---|:-:|:-:|:-:|:-:|
+| iocs:read, vulns:read, alerts:read, reports:read, feeds:read, assets:read, attack:read | ✓ | ✓ | ✓ | iocs, alerts only |
+| iocs:write (tags, status), allowlist:write | ✓ | ✓ | | |
+| feeds:run (manual pull) | ✓ | ✓ | | |
+| feeds:configure, integrations:write (secrets) | ✓ | | | |
+| exposures:read (masked) | ✓ | ✓ | ✓ | |
+| exposures:read_pii (full email) | ✓ | ✓ | | |
+| exposures:read_sensitive (sensitive breaches) | ✓ | | | |
+| exposures:workflow, exposures:reset (single) | ✓ | ✓ | | |
+| exposures:reset_bulk, exposures:accept_risk | ✓ | | | |
+| alerts:write (ack, assign, resolve) | ✓ | ✓ | | |
+| rules:write, reports:write | ✓ | ✓ | | |
+| channels:write, assets:write, retention:write | ✓ | | | |
+| audit:read, audit:verify | ✓ | | | |
+| iocs:export (STIX/CSV) | ✓ | ✓ | | ✓ |
+
+### 4.2 Audit log
+- `audit_log` is insert-only. The app DB role has INSERT and SELECT only. BEFORE UPDATE/DELETE and BEFORE TRUNCATE triggers raise an exception.
+- A trigger computes `hash = sha256(prev_hash || canonical(row))` under a transaction advisory lock, so the chain is linear even with concurrent writers.
+- `/api/v1/audit/verify` walks the chain. A daily anchor (head hash + count) is written to the report store (Object Lock) and sent to the SIEM, so even a DB-superuser rewrite is detectable.
+- Audited: login success and failure, MFA denials, logout, every state-changing call, integration/secret changes (never the values), exports and downloads, manual checks, rule and channel changes, role changes observed at login.
+
+### 4.3 Secrets and cryptography
+- Infra secrets (DB credentials, OIDC client secret, HMAC key) come from Vault KV through the Vault Agent injector or External Secrets Operator. Dev uses `.env`, which is git-ignored. The app refuses to start in `production` with dev crypto or default secrets.
+- Integration API keys (NVD, abuse.ch, OTX, HIBP, Slack webhook URL, SMTP password, HEC token) are write-only through the API. Postgres stores them as Vault Transit ciphertext (`vault:vN:…`); plaintext exists only in task memory. Rotation uses Transit key versions plus a `rewrap` job. Dev and test use a local AES-256-GCM provider (`local:v1:…`).
+- Employee emails in exposures are encrypted with AES-256-GCM. Lookups use an HMAC-SHA256 blind index with a separate key; the UI shows the masked form unless the caller has `exposures:read_pii`.
+- In prod, TLS covers PG, Redis, OpenSearch and Vault inside the cluster.
+
+### 4.4 Application security baseline (OWASP ASVS 4.0.3 Level 2)
+- Input: Pydantic v2 models with length, regex and enum constraints; pagination caps; JSON bodies only, 1 MiB limit.
+- Output: React escaping. HIBP breach descriptions (HTML) are sanitized server-side with an allowlist (`nh3`) before display.
+- CSRF: SameSite cookie + `X-CSRF-Token` double-submit + Origin/Referer check on unsafe methods.
+- Headers: nonce-based CSP with no inline script, HSTS, `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `frame-ancestors 'none'`.
+- Rate limits: Redis buckets per session and per IP, e.g. login 10/min, write 60/min, read 300/min, export 5/min. Exceeding one returns 429 with `Retry-After`.
+- SSRF: webhook and SIEM destinations are validated at save time and at send time (resolve DNS; block private, loopback, link-local and metadata ranges unless an admin allowlists them). HTTPS only unless explicitly flagged for an internal SIEM; redirects are not followed.
+- CSV injection: cells starting with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'`.
+- Errors: generic messages with a correlation id, no stack traces. Structured JSON logs with secret/PII scrubbing.
+- Supply chain: pinned lockfiles, `pip-audit`/`npm audit`, Bandit + Semgrep, Trivy image scan, CycloneDX SBOM. Images are non-root with a read-only root filesystem and all capabilities dropped.
+
+### 4.5 Network
+- NetworkPolicies are default-deny, then: ingress→web/api, web→api, api/workers→PG/Redis/OpenSearch/Vault, workers→egress proxy only, beat→Redis.
+- Egress allowlist: `services.nvd.nist.gov`, `www.cisa.gov`, `urlhaus-api.abuse.ch`, `mb-api.abuse.ch`, `threatfox-api.abuse.ch`, `otx.alienvault.com`, `haveibeenpwned.com`, `raw.githubusercontent.com` (ATT&CK bundle), `hooks.slack.com`, plus configured SMTP/SIEM/webhook hosts.
+
+## 5. Scoring models
+
+### 5.1 IOC confidence (0–100)
+Each source *s* has reliability *r_s* (Admiralty A 1.0, B 0.85, C 0.7, D 0.5, E 0.3, F 0.5) and a per-item confidence *c_s* (feed-provided, else the source default).
+
+```
+P          = 1 − Π_s (1 − r_s · c_s / 100)          # noisy-OR: corroboration raises confidence
+decay      = 0.5 ^ (days_since_last_seen / half_life(type))
+confidence = round(100 · P · decay)
+```
+Example: URLhaus (r 0.9, c 80) + ThreatFox (r 0.8, c 75), both seen today → 1 − 0.28 × 0.40 = 0.888 → **89**.
+Confidence is recomputed on every sighting and by a nightly job.
+
+### 5.2 TTL
+| Type | TTL | Half-life |
+|---|---|---|
+| ipv4, ipv6 | 14 d | 7 d |
+| domain | 60 d | 30 d |
+| url | 30 d | 15 d |
+| md5, sha1, sha256 | 365 d | 180 d |
+
+`expires_at = last_seen + TTL`. Sources can override it; for example, a URLhaus URL reported offline gets 7 d. Expired IOCs flip to `expired`, stay searchable, and are purged by retention.
+
+### 5.3 Alert risk score and severity
+```
+base         = 10 × CVSS base score        # v4.0 → v3.1 → v3.0; unknown → 5.0
+asset_factor = 0.6 + 0.1 × criticality     # 1 → 0.7 … 5 → 1.1; no asset → 0.9
+bonus        = +15 if in CISA KEV, +5 if known ransomware use
+risk         = clamp(round(base × asset_factor + bonus), 0, 100)
+severity     = critical ≥ 90 · high ≥ 70 · medium ≥ 40 · low ≥ 15 · info
+```
+Non-CVE events use a different base:
+- IOC↔asset match: the IOC confidence, +10 for C2/botnet threat types.
+- Exposure: stealer-log breach 85, passwords 75, other credentials or security Q&A 60, email only 30.
+- Feed failure: 30.
+
+Every alert stores `score_breakdown` so analysts can see why it scored as it did.
+
+| Case | Calculation | Result |
+|---|---|---|
+| CVE-2024-3400 (CVSS 10.0, KEV) on a criticality-5 firewall | 100 × 1.1 + 15 | 100 critical |
+| CVSS 9.8, KEV, criticality 3 | 98 × 0.9 + 15 | 100 critical |
+| CVSS 7.5, not KEV, criticality 2 | 75 × 0.8 | 60 medium |
+| CVSS 5.3, not KEV, criticality 1 | 53 × 0.7 | 37 low |
+
+### 5.4 MITRE ATT&CK tagging
+Tags are technique ids (`T1566`, `T1566.001`) validated against `attack_techniques`, synced weekly from MITRE's enterprise-attack STIX bundle. They come from three sources:
+- OTX pulse `attack_ids`.
+- Heuristic defaults, stored with `source: heuristic`:
+  - botnet_cc → T1071
+  - payload_delivery / malware_download → T1105, T1204
+  - phishing → T1566
+  - KEV CVE on an internet-facing asset → T1190
+  - credential exposure → T1078, T1589.001
+- Tags added by rule actions.
+
+## 6. Deployment
+- Dev: `docker compose up` runs api, worker, beat, web, postgres, redis, opensearch, Keycloak (realm import with Admin/Analyst/Viewer roles and OTP required), Vault (dev mode; an init script enables Transit), and Mailpit as an SMTP sink.
+- Kubernetes: Kustomize `base` + `overlays/{dev,prod}`.
+  - Deployments: web, api, worker (per queue), and beat (1 replica, `Recreate` strategy).
+  - Also: Services, Ingress, NetworkPolicies, PDBs, HPAs, ServiceAccounts for Vault k8s auth, ExternalSecrets.
+  - Pod security: `runAsNonRoot`, `readOnlyRootFilesystem`, drop ALL capabilities, `seccompProfile: RuntimeDefault`.
+  - Stateful dependencies are expected as managed or operator-run services; the dev overlay runs them in-cluster.
+- CI (GitHub Actions), in order:
+  1. ruff, mypy, pytest (PG + Redis service containers)
+  2. web lint, type-check, tests, build
+  3. Bandit, Semgrep, pip-audit, npm audit
+  4. image build, Trivy, CycloneDX SBOM
+  5. kubeconform on rendered manifests
+
+## 7. Key decisions
+1. **Postgres is the source of truth; OpenSearch is a derived index.** This avoids dual-write inconsistency, the outbox makes indexing replayable, and a search outage loses no data. Rejected alternative: OpenSearch as primary (weak transactions, harder audit and retention).
+2. **STIX 2.1 as the canonical object model, with relational projections for querying.** STIX gives interop with MISP, TAXII and SIEMs; the columns give fast filters and joins.
+3. **BFF with server-side sessions instead of tokens in the browser.** No token theft via XSS, simpler CSP, matches ASVS V3.
+4. **Deterministic IOC ids (UUIDv5) and upserts.** Ingestion is idempotent and concurrent without locks, and dedupe happens by construction.
+5. **Insert-only, hash-chained audit log in Postgres, with external anchors.** Tamper-evident without extra infrastructure; WORM storage for long-term retention.
+6. **Envelope encryption through Vault Transit, not DB-held keys.** Keys never touch the database; rotation and rewrap are built in, and Vault audits key use.
+7. **Transactional outbox for domain events.** An event exists if and only if its data change committed; consumers are idempotent (at-least-once delivery).
+8. **Single tenant.** The brief is one organization; RLS-based tenancy can be added later.
+
+## 8. Non-functional targets (MVP)
+- 1M active IOCs, 50k new per day. NVD changes within 2 h of publication, KEV within 6 h.
+- API p95 < 300 ms for list/search and < 150 ms for detail views.
+- Event to Slack p95 < 60 s.
+- Availability 99.5 % (single region). RPO 15 min (PG PITR), RTO 4 h.
+- Backups: PG daily full + WAL. OpenSearch is rebuilt from PG. Vault raft snapshots.

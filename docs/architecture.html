@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SentinelCTI Architecture Diagram</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'JetBrains Mono', monospace; background: #020617; min-height: 100vh; padding: 2rem; color: white; }
+    .container { max-width: 1440px; margin: 0 auto; }
+    .header { margin-bottom: 2rem; }
+    .header-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
+    .pulse-dot { width: 12px; height: 12px; background: #22d3ee; border-radius: 50%; animation: pulse 2s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+    h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.025em; }
+    .subtitle { color: #94a3b8; font-size: 0.875rem; margin-left: 1.75rem; }
+    .diagram-container { background: rgba(15, 23, 42, 0.5); border-radius: 1rem; border: 1px solid #1e293b; padding: 1.5rem; overflow-x: auto; }
+    svg { width: 100%; min-width: 1100px; display: block; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-top: 2rem; }
+    .card { background: rgba(15, 23, 42, 0.5); border-radius: 0.75rem; border: 1px solid #1e293b; padding: 1.25rem; }
+    .card-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+    .card-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .card-dot.cyan { background: #22d3ee; }
+    .card-dot.emerald { background: #34d399; }
+    .card-dot.violet { background: #a78bfa; }
+    .card-dot.amber { background: #fbbf24; }
+    .card-dot.rose { background: #fb7185; }
+    .card h3 { font-size: 0.875rem; font-weight: 600; }
+    .card ul { list-style: none; color: #94a3b8; font-size: 0.75rem; }
+    .card li { margin-bottom: 0.375rem; }
+    .footer { text-align: center; margin-top: 1.5rem; color: #475569; font-size: 0.75rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="header-row">
+        <div class="pulse-dot"></div>
+        <h1>SentinelCTI Architecture</h1>
+      </div>
+      <p class="subtitle">Threat intelligence &amp; security monitoring for the organization's own assets · MVP: feeds, breach exposure, alerting &amp; reporting</p>
+    </div>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1400 780" xmlns="http://www.w3.org/2000/svg" font-family="'JetBrains Mono', monospace">
+        <defs>
+          <marker id="a-slate" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#94a3b8"/></marker>
+          <marker id="a-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee"/></marker>
+          <marker id="a-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#34d399"/></marker>
+          <marker id="a-violet" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#a78bfa"/></marker>
+          <marker id="a-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#fb7185"/></marker>
+          <marker id="a-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#fb923c"/></marker>
+          <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+          </pattern>
+        </defs>
+
+        <rect width="100%" height="100%" fill="url(#grid)"/>
+
+        <!-- ============================ BOUNDARIES ============================ -->
+        <!-- Kubernetes namespace / cluster -->
+        <rect x="350" y="40" width="650" height="660" rx="12" fill="rgba(251, 191, 36, 0.04)" stroke="#fbbf24" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="362" y="692" fill="#fbbf24" font-size="9" font-weight="600">kubernetes · namespace sentinel-cti   (docker compose in dev)</text>
+
+        <!-- Data tier trust boundary -->
+        <rect x="370" y="540" width="610" height="135" rx="8" fill="transparent" stroke="#fb7185" stroke-width="1" stroke-dasharray="4,4"/>
+        <text x="382" y="556" fill="#fb7185" font-size="8">data tier · NetworkPolicy: ingress from api + workers only · TLS</text>
+
+        <!-- External sources group -->
+        <rect x="1035" y="55" width="345" height="385" rx="10" fill="rgba(30, 41, 59, 0.15)" stroke="#475569" stroke-width="1" stroke-dasharray="6,4"/>
+        <text x="1047" y="73" fill="#94a3b8" font-size="8" font-weight="600">threat &amp; exposure sources · API keys from Vault</text>
+
+        <!-- Outputs group -->
+        <rect x="1035" y="540" width="345" height="170" rx="10" fill="rgba(30, 41, 59, 0.15)" stroke="#475569" stroke-width="1" stroke-dasharray="6,4"/>
+        <text x="1047" y="558" fill="#94a3b8" font-size="8" font-weight="600">alert &amp; report outputs</text>
+
+        <!-- ============================ ARROWS (behind components) ============================ -->
+        <!-- Browser login redirect to IdP -->
+        <path d="M 95 95 L 95 62 L 900 62 L 900 78" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#a-rose)"/>
+        <text x="640" y="56" fill="#fb7185" font-size="8" text-anchor="middle">login redirect · OIDC code + PKCE · MFA at IdP</text>
+
+        <!-- Analysts -> Ingress -->
+        <line x1="160" y1="123" x2="198" y2="123" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#a-cyan)"/>
+        <text x="179" y="116" fill="#94a3b8" font-size="7" text-anchor="middle">HTTPS</text>
+        <!-- SIEM -> Ingress -->
+        <line x1="160" y1="278" x2="198" y2="278" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#a-slate)"/>
+        <text x="179" y="271" fill="#94a3b8" font-size="7" text-anchor="middle">HTTPS</text>
+
+        <!-- Ingress -> Frontend -->
+        <line x1="320" y1="131" x2="378" y2="131" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#a-cyan)"/>
+        <text x="366" y="125" fill="#94a3b8" font-size="8" text-anchor="middle">/</text>
+        <!-- Ingress -> API -->
+        <line x1="320" y1="195" x2="588" y2="195" stroke="#34d399" stroke-width="1.5" marker-end="url(#a-emerald)"/>
+        <text x="455" y="189" fill="#94a3b8" font-size="8" text-anchor="middle">/api · session cookie · SSE</text>
+        <!-- Frontend -> API (SSR) -->
+        <line x1="550" y1="131" x2="588" y2="131" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#a-cyan)"/>
+        <text x="569" y="125" fill="#94a3b8" font-size="7" text-anchor="middle">SSR</text>
+
+        <!-- API -> Keycloak -->
+        <line x1="790" y1="105" x2="828" y2="105" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#a-rose)"/>
+        <text x="809" y="99" fill="#fb7185" font-size="7" text-anchor="middle">OIDC</text>
+        <!-- API -> Vault -->
+        <line x1="790" y1="178" x2="828" y2="178" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#a-rose)"/>
+        <text x="809" y="172" fill="#fb7185" font-size="7" text-anchor="middle">Transit</text>
+
+        <!-- API -> Redis -->
+        <line x1="690" y1="210" x2="690" y2="243" stroke="#fb923c" stroke-width="1.5" marker-end="url(#a-orange)"/>
+        <!-- Beat -> Redis -->
+        <line x1="830" y1="272" x2="792" y2="272" stroke="#fb923c" stroke-width="1.5" marker-end="url(#a-orange)"/>
+        <text x="811" y="266" fill="#94a3b8" font-size="7" text-anchor="middle">enqueue</text>
+        <!-- Redis -> Workers -->
+        <line x1="690" y1="300" x2="690" y2="338" stroke="#fb923c" stroke-width="1.5" marker-end="url(#a-orange)"/>
+        <text x="698" y="323" fill="#94a3b8" font-size="8">tasks</text>
+
+        <!-- Workers -> Egress -->
+        <line x1="790" y1="395" x2="828" y2="395" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#a-slate)"/>
+        <text x="809" y="389" fill="#94a3b8" font-size="7" text-anchor="middle">HTTPS</text>
+        <!-- Egress -> Sources -->
+        <line x1="970" y1="385" x2="1033" y2="385" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#a-slate)"/>
+        <text x="1018" y="379" fill="#94a3b8" font-size="8" text-anchor="middle">pull</text>
+        <!-- Egress -> Outputs -->
+        <path d="M 970 415 L 1016 415 L 1016 610 L 1033 610" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#a-slate)"/>
+        <text transform="translate(1027, 495) rotate(-90)" fill="#94a3b8" font-size="8" text-anchor="middle">alerts · reports</text>
+
+        <!-- Workers -> data tier -->
+        <line x1="690" y1="475" x2="690" y2="538" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#a-violet)"/>
+        <text x="698" y="512" fill="#94a3b8" font-size="8">SQL · index · files</text>
+        <!-- API -> data tier -->
+        <path d="M 600 210 L 600 226 L 575 226 L 575 538" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#a-violet)"/>
+        <text x="581" y="500" fill="#94a3b8" font-size="8">SQL · search</text>
+
+        <!-- ============================ COMPONENTS ============================ -->
+        <!-- SOC Analysts -->
+        <rect x="30" y="95" width="130" height="56" rx="6" fill="#0f172a"/>
+        <rect x="30" y="95" width="130" height="56" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="95" y="118" fill="white" font-size="11" font-weight="600" text-anchor="middle">SOC Analysts</text>
+        <text x="95" y="134" fill="#94a3b8" font-size="8" text-anchor="middle">browser · SSO + MFA</text>
+
+        <!-- SIEM / SOAR -->
+        <rect x="30" y="250" width="130" height="56" rx="6" fill="#0f172a"/>
+        <rect x="30" y="250" width="130" height="56" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="95" y="271" fill="white" font-size="11" font-weight="600" text-anchor="middle">SIEM / SOAR</text>
+        <text x="95" y="286" fill="#94a3b8" font-size="8" text-anchor="middle">STIX export · alerts API</text>
+        <text x="95" y="298" fill="#64748b" font-size="7" text-anchor="middle">OIDC client credentials</text>
+
+        <!-- Ingress -->
+        <rect x="200" y="80" width="120" height="240" rx="6" fill="#0f172a"/>
+        <rect x="200" y="80" width="120" height="240" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="260" y="104" fill="white" font-size="11" font-weight="600" text-anchor="middle">Ingress</text>
+        <text x="260" y="140" fill="#94a3b8" font-size="8" text-anchor="middle">TLS 1.2+ · HSTS</text>
+        <text x="260" y="154" fill="#94a3b8" font-size="8" text-anchor="middle">WAF · edge rate limit</text>
+        <text x="260" y="168" fill="#94a3b8" font-size="8" text-anchor="middle">body size limits</text>
+        <text x="260" y="304" fill="#fbbf24" font-size="7" text-anchor="middle">/ → web · /api → api</text>
+
+        <!-- Next.js Frontend -->
+        <rect x="380" y="95" width="170" height="72" rx="6" fill="#0f172a"/>
+        <rect x="380" y="95" width="170" height="72" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+        <text x="465" y="117" fill="white" font-size="11" font-weight="600" text-anchor="middle">Next.js Frontend</text>
+        <text x="465" y="133" fill="#94a3b8" font-size="9" text-anchor="middle">TypeScript · Tailwind</text>
+        <text x="465" y="147" fill="#94a3b8" font-size="8" text-anchor="middle">SOC dashboard · live charts</text>
+        <text x="465" y="160" fill="#22d3ee" font-size="7" text-anchor="middle">no tokens in browser</text>
+
+        <!-- FastAPI API -->
+        <rect x="590" y="80" width="200" height="130" rx="6" fill="#0f172a"/>
+        <rect x="590" y="80" width="200" height="130" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="690" y="101" fill="white" font-size="11" font-weight="600" text-anchor="middle">FastAPI API</text>
+        <text x="690" y="118" fill="#94a3b8" font-size="9" text-anchor="middle">OIDC BFF · server sessions</text>
+        <text x="690" y="132" fill="#94a3b8" font-size="9" text-anchor="middle">RBAC · CSRF · rate limits</text>
+        <text x="690" y="146" fill="#94a3b8" font-size="9" text-anchor="middle">Pydantic v2 validation</text>
+        <text x="690" y="160" fill="#94a3b8" font-size="9" text-anchor="middle">hash-chained audit log</text>
+        <text x="690" y="174" fill="#94a3b8" font-size="9" text-anchor="middle">REST /api/v1 · SSE</text>
+        <text x="690" y="199" fill="#34d399" font-size="7" text-anchor="middle">uvicorn :8000 · OpenAPI</text>
+
+        <!-- Keycloak -->
+        <rect x="830" y="80" width="140" height="55" rx="6" fill="#0f172a"/>
+        <rect x="830" y="80" width="140" height="55" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+        <text x="900" y="102" fill="white" font-size="11" font-weight="600" text-anchor="middle">Keycloak / IdP</text>
+        <text x="900" y="118" fill="#94a3b8" font-size="8" text-anchor="middle">OIDC · MFA (TOTP/WebAuthn)</text>
+
+        <!-- Vault -->
+        <rect x="830" y="150" width="140" height="55" rx="6" fill="#0f172a"/>
+        <rect x="830" y="150" width="140" height="55" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+        <text x="900" y="172" fill="white" font-size="11" font-weight="600" text-anchor="middle">Vault</text>
+        <text x="900" y="188" fill="#94a3b8" font-size="8" text-anchor="middle">KV · Transit (envelope)</text>
+        <text x="900" y="199" fill="#fb7185" font-size="7" text-anchor="middle">api + workers</text>
+
+        <!-- Redis -->
+        <rect x="590" y="245" width="200" height="55" rx="6" fill="#0f172a"/>
+        <rect x="590" y="245" width="200" height="55" rx="6" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.5"/>
+        <text x="690" y="267" fill="white" font-size="11" font-weight="600" text-anchor="middle">Redis</text>
+        <text x="690" y="284" fill="#94a3b8" font-size="8" text-anchor="middle">broker · sessions · limits · pub/sub</text>
+
+        <!-- Celery Beat -->
+        <rect x="830" y="245" width="140" height="55" rx="6" fill="#0f172a"/>
+        <rect x="830" y="245" width="140" height="55" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="900" y="267" fill="white" font-size="11" font-weight="600" text-anchor="middle">Celery Beat</text>
+        <text x="900" y="284" fill="#94a3b8" font-size="8" text-anchor="middle">cron schedules · 1 replica</text>
+
+        <!-- Celery Workers -->
+        <rect x="590" y="340" width="200" height="135" rx="6" fill="#0f172a"/>
+        <rect x="590" y="340" width="200" height="135" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="690" y="362" fill="white" font-size="11" font-weight="600" text-anchor="middle">Celery Workers</text>
+        <text x="690" y="380" fill="#94a3b8" font-size="9" text-anchor="middle">feeds → normalize → STIX</text>
+        <text x="690" y="395" fill="#94a3b8" font-size="9" text-anchor="middle">dedupe · score · index</text>
+        <text x="690" y="410" fill="#94a3b8" font-size="9" text-anchor="middle">rules → alerts → notify</text>
+        <text x="690" y="425" fill="#94a3b8" font-size="9" text-anchor="middle">HIBP exposure diff</text>
+        <text x="690" y="440" fill="#94a3b8" font-size="9" text-anchor="middle">reports · retention</text>
+        <text x="690" y="462" fill="#34d399" font-size="7" text-anchor="middle">queues: feeds|alerts|notify|reports</text>
+
+        <!-- Egress proxy -->
+        <rect x="830" y="360" width="140" height="70" rx="6" fill="#0f172a"/>
+        <rect x="830" y="360" width="140" height="70" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+        <text x="900" y="383" fill="white" font-size="11" font-weight="600" text-anchor="middle">Egress Proxy</text>
+        <text x="900" y="399" fill="#94a3b8" font-size="8" text-anchor="middle">FQDN allowlist</text>
+        <text x="900" y="413" fill="#94a3b8" font-size="8" text-anchor="middle">logged · NetworkPolicy</text>
+
+        <!-- Key flows note -->
+        <rect x="380" y="245" width="180" height="215" rx="6" fill="#0f172a"/>
+        <rect x="380" y="245" width="180" height="215" rx="6" fill="rgba(30, 41, 59, 0.3)" stroke="#334155" stroke-width="1" stroke-dasharray="3,3"/>
+        <text x="390" y="263" fill="white" font-size="9" font-weight="600">key flows</text>
+        <text x="390" y="281" fill="#22d3ee" font-size="8" font-weight="600">1 ingest</text>
+        <text x="390" y="294" fill="#94a3b8" font-size="8">beat → worker → fetch</text>
+        <text x="390" y="306" fill="#94a3b8" font-size="8">→ canonicalize → STIX 2.1</text>
+        <text x="390" y="318" fill="#94a3b8" font-size="8">→ dedupe → PG → OpenSearch</text>
+        <text x="390" y="336" fill="#34d399" font-size="8" font-weight="600">2 detect</text>
+        <text x="390" y="349" fill="#94a3b8" font-size="8">outbox event → rule engine</text>
+        <text x="390" y="361" fill="#94a3b8" font-size="8">→ risk score → alert</text>
+        <text x="390" y="379" fill="#fb923c" font-size="8" font-weight="600">3 notify</text>
+        <text x="390" y="392" fill="#94a3b8" font-size="8">Slack · email · hook · SIEM</text>
+        <text x="390" y="404" fill="#94a3b8" font-size="8">retries · signed · via egress</text>
+        <text x="390" y="422" fill="#fb7185" font-size="8" font-weight="600">4 access</text>
+        <text x="390" y="435" fill="#94a3b8" font-size="8">browser → ingress → /api</text>
+        <text x="390" y="447" fill="#94a3b8" font-size="8">session → RBAC → audit</text>
+
+        <!-- PostgreSQL -->
+        <rect x="390" y="570" width="170" height="90" rx="6" fill="#0f172a"/>
+        <rect x="390" y="570" width="170" height="90" rx="6" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+        <text x="475" y="593" fill="white" font-size="11" font-weight="600" text-anchor="middle">PostgreSQL 16</text>
+        <text x="475" y="610" fill="#94a3b8" font-size="9" text-anchor="middle">source of truth · outbox</text>
+        <text x="475" y="624" fill="#94a3b8" font-size="8" text-anchor="middle">audit: insert-only + hash chain</text>
+        <text x="475" y="638" fill="#94a3b8" font-size="8" text-anchor="middle">lawful-basis records</text>
+        <text x="475" y="652" fill="#a78bfa" font-size="7" text-anchor="middle">PITR backups · encrypted volume</text>
+
+        <!-- OpenSearch -->
+        <rect x="590" y="570" width="170" height="90" rx="6" fill="#0f172a"/>
+        <rect x="590" y="570" width="170" height="90" rx="6" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+        <text x="675" y="593" fill="white" font-size="11" font-weight="600" text-anchor="middle">OpenSearch</text>
+        <text x="675" y="610" fill="#94a3b8" font-size="9" text-anchor="middle">IOC search index</text>
+        <text x="675" y="624" fill="#94a3b8" font-size="8" text-anchor="middle">derived from PG · rebuildable</text>
+        <text x="675" y="652" fill="#a78bfa" font-size="7" text-anchor="middle">PG trigram fallback</text>
+
+        <!-- Report store -->
+        <rect x="790" y="570" width="170" height="90" rx="6" fill="#0f172a"/>
+        <rect x="790" y="570" width="170" height="90" rx="6" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+        <text x="875" y="593" fill="white" font-size="11" font-weight="600" text-anchor="middle">Report Store</text>
+        <text x="875" y="610" fill="#94a3b8" font-size="9" text-anchor="middle">PVC / S3 object lock</text>
+        <text x="875" y="624" fill="#94a3b8" font-size="8" text-anchor="middle">PDF · CSV · audit anchors</text>
+        <text x="875" y="652" fill="#a78bfa" font-size="7" text-anchor="middle">retention TTL</text>
+
+        <!-- External sources -->
+        <rect x="1050" y="88" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1050" y="88" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1125" y="108" fill="white" font-size="11" font-weight="600" text-anchor="middle">NVD CVE API 2.0</text>
+        <text x="1125" y="124" fill="#94a3b8" font-size="8" text-anchor="middle">CVSS · CPE · incremental</text>
+
+        <rect x="1215" y="88" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1215" y="88" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1290" y="108" fill="white" font-size="11" font-weight="600" text-anchor="middle">CISA KEV</text>
+        <text x="1290" y="124" fill="#94a3b8" font-size="8" text-anchor="middle">known exploited · JSON</text>
+
+        <rect x="1050" y="153" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1050" y="153" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1125" y="173" fill="white" font-size="11" font-weight="600" text-anchor="middle">URLhaus</text>
+        <text x="1125" y="189" fill="#94a3b8" font-size="8" text-anchor="middle">abuse.ch · malware URLs</text>
+
+        <rect x="1215" y="153" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1215" y="153" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1290" y="173" fill="white" font-size="11" font-weight="600" text-anchor="middle">MalwareBazaar</text>
+        <text x="1290" y="189" fill="#94a3b8" font-size="8" text-anchor="middle">abuse.ch · sample hashes</text>
+
+        <rect x="1050" y="218" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1050" y="218" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1125" y="238" fill="white" font-size="11" font-weight="600" text-anchor="middle">ThreatFox</text>
+        <text x="1125" y="254" fill="#94a3b8" font-size="8" text-anchor="middle">abuse.ch · IOCs · C2</text>
+
+        <rect x="1215" y="218" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1215" y="218" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1290" y="238" fill="white" font-size="11" font-weight="600" text-anchor="middle">AlienVault OTX</text>
+        <text x="1290" y="254" fill="#94a3b8" font-size="8" text-anchor="middle">pulses · ATT&amp;CK ids</text>
+
+        <rect x="1050" y="283" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1050" y="283" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+        <text x="1125" y="303" fill="white" font-size="11" font-weight="600" text-anchor="middle">MISP (optional)</text>
+        <text x="1125" y="319" fill="#94a3b8" font-size="8" text-anchor="middle">restSearch · TLP tags</text>
+
+        <rect x="1215" y="283" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1215" y="283" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1290" y="303" fill="white" font-size="11" font-weight="600" text-anchor="middle">Have I Been Pwned</text>
+        <text x="1290" y="319" fill="#94a3b8" font-size="8" text-anchor="middle">domain search · verified</text>
+
+        <rect x="1050" y="355" width="315" height="60" rx="6" fill="#0f172a"/>
+        <rect x="1050" y="355" width="315" height="60" rx="6" fill="rgba(30, 41, 59, 0.25)" stroke="#475569" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="1207" y="376" fill="#94a3b8" font-size="10" font-weight="600" text-anchor="middle">later phases (ASM · brand · identity · leaks)</text>
+        <text x="1207" y="392" fill="#64748b" font-size="8" text-anchor="middle">Shodan · Censys · crt.sh / CertStream</text>
+        <text x="1207" y="405" fill="#64748b" font-size="8" text-anchor="middle">Twilio Lookup · approved paste sources</text>
+
+        <!-- Outputs -->
+        <rect x="1050" y="572" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1050" y="572" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1125" y="592" fill="white" font-size="11" font-weight="600" text-anchor="middle">Slack</text>
+        <text x="1125" y="608" fill="#94a3b8" font-size="8" text-anchor="middle">incoming webhook</text>
+
+        <rect x="1215" y="572" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1215" y="572" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1290" y="592" fill="white" font-size="11" font-weight="600" text-anchor="middle">Email (SMTP)</text>
+        <text x="1290" y="608" fill="#94a3b8" font-size="8" text-anchor="middle">alerts · scheduled reports</text>
+
+        <rect x="1050" y="636" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1050" y="636" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1125" y="656" fill="white" font-size="11" font-weight="600" text-anchor="middle">Webhooks</text>
+        <text x="1125" y="672" fill="#94a3b8" font-size="8" text-anchor="middle">HMAC-signed · SSRF-guarded</text>
+
+        <rect x="1215" y="636" width="150" height="50" rx="6" fill="#0f172a"/>
+        <rect x="1215" y="636" width="150" height="50" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1290" y="656" fill="white" font-size="11" font-weight="600" text-anchor="middle">SIEM</text>
+        <text x="1290" y="672" fill="#94a3b8" font-size="8" text-anchor="middle">CEF syslog · Splunk HEC</text>
+
+        <!-- ============================ LEGEND ============================ -->
+        <text x="30" y="738" fill="white" font-size="10" font-weight="600">Legend</text>
+        <rect x="30" y="750" width="16" height="10" rx="2" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="52" y="758" fill="#94a3b8" font-size="8">Frontend</text>
+        <rect x="140" y="750" width="16" height="10" rx="2" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="162" y="758" fill="#94a3b8" font-size="8">Backend</text>
+        <rect x="245" y="750" width="16" height="10" rx="2" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1"/>
+        <text x="267" y="758" fill="#94a3b8" font-size="8">Data store</text>
+        <rect x="360" y="750" width="16" height="10" rx="2" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1"/>
+        <text x="382" y="758" fill="#94a3b8" font-size="8">Message bus</text>
+        <rect x="485" y="750" width="16" height="10" rx="2" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1"/>
+        <text x="507" y="758" fill="#94a3b8" font-size="8">Security</text>
+        <rect x="590" y="750" width="16" height="10" rx="2" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="612" y="758" fill="#94a3b8" font-size="8">Edge / infra</text>
+        <rect x="715" y="750" width="16" height="10" rx="2" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1"/>
+        <text x="737" y="758" fill="#94a3b8" font-size="8">External service</text>
+        <line x1="850" y1="755" x2="866" y2="755" stroke="#fb7185" stroke-width="1" stroke-dasharray="3,3"/>
+        <text x="872" y="758" fill="#94a3b8" font-size="8">Auth / secret flow</text>
+        <rect x="990" y="750" width="16" height="10" rx="2" fill="transparent" stroke="#fb7185" stroke-width="1" stroke-dasharray="3,3"/>
+        <text x="1012" y="758" fill="#94a3b8" font-size="8">Trust boundary</text>
+        <rect x="1110" y="750" width="16" height="10" rx="2" fill="transparent" stroke="#fbbf24" stroke-width="1" stroke-dasharray="4,2"/>
+        <text x="1132" y="758" fill="#94a3b8" font-size="8">Cluster</text>
+        <rect x="1200" y="750" width="16" height="10" rx="2" fill="transparent" stroke="#475569" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="1222" y="758" fill="#94a3b8" font-size="8">Later phase / optional</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-header"><div class="card-dot cyan"></div><h3>Ingest pipeline (M1)</h3></div>
+        <ul>
+          <li>• NVD, CISA KEV, URLhaus, MalwareBazaar, ThreatFox, OTX, MISP (optional)</li>
+          <li>• Canonicalize (refang, IDNA, bogon drop) → STIX 2.1 objects</li>
+          <li>• Dedupe on (type, value) with UUIDv5 ids; per-source sightings</li>
+          <li>• Confidence = noisy-OR of source reliability × time decay; TTL per IOC type</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-dot emerald"></div><h3>Exposure, alerting &amp; reporting (M2, M7)</h3></div>
+        <ul>
+          <li>• HIBP domain search on verified org domains only; force-reset workflow</li>
+          <li>• Risk = CVSS × asset-criticality factor + KEV / ransomware bonus</li>
+          <li>• JSON rule builder over a whitelisted field registry (no eval)</li>
+          <li>• Slack · email · signed webhooks · CEF/HEC; PDF/CSV reports; ATT&amp;CK tags</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-dot rose"></div><h3>Security controls</h3></div>
+        <ul>
+          <li>• OIDC code + PKCE through a BFF; MFA enforced from amr/acr claims</li>
+          <li>• RBAC Admin / Analyst / Viewer, deny-by-default on every route</li>
+          <li>• Audit log: insert-only grants + triggers + SHA-256 hash chain</li>
+          <li>• API keys envelope-encrypted with Vault Transit; egress allowlist</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-dot violet"></div><h3>Privacy guardrails</h3></div>
+        <ul>
+          <li>• Only verified, org-owned assets can be monitored or scanned</li>
+          <li>• Lawful basis + purpose recorded for every check (NOT NULL in DB)</li>
+          <li>• Employee emails AES-GCM encrypted + HMAC blind index; masked for Viewers</li>
+          <li>• Retention purge jobs; no person-lookup or profiling endpoints</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="footer">SentinelCTI · architecture v0.1 · deliverable 1 · 2026-11-25</p>
+  </div>
+</body>
+</html>
