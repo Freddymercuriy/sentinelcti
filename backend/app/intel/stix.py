@@ -232,12 +232,22 @@ def document_for(ioc: IndicatorLike) -> dict[str, Any]:
     }
 
 
+def stored_objects(ioc: IndicatorLike) -> list[dict[str, Any]]:
+    """Objects of the stored ``iocs.stix`` document, rebuilt from the row when absent."""
+    stored = ioc.stix if isinstance(ioc.stix, dict) else {}
+    doc = stored if stored.get("objects") else document_for(ioc)
+    return list(doc["objects"])
+
+
+def prelude_objects() -> list[dict[str, Any]]:
+    """Identity + every TLP 2.0 definition: the head of a streamed export bundle."""
+    return [_json(identity()), *(tlp_marking_definition(tlp) for tlp in TLP_MARKING_IDS)]
+
+
 def bundle_for(iocs: Iterable[IndicatorLike]) -> dict[str, Any]:
     objects: dict[str, dict[str, Any]] = {}
     for ioc in iocs:
-        stored = ioc.stix if isinstance(ioc.stix, dict) else {}
-        doc = stored if stored.get("objects") else document_for(ioc)
-        for obj in doc["objects"]:
+        for obj in stored_objects(ioc):
             objects.setdefault(obj["id"], obj)
     used = {ref for obj in objects.values() for ref in obj.get("object_marking_refs", ())}
     markings = [tlp_marking_definition(tlp) for tlp, ref in TLP_MARKING_IDS.items() if ref in used]
