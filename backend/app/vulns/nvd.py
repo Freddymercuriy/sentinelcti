@@ -27,7 +27,6 @@ from app.vulns.cpe import RANGE_KEYS
 logger = logging.getLogger(__name__)
 
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
-NVD_DETAIL_URL = "https://nvd.nist.gov/vuln/detail/{cve_id}"
 PAGE_SIZE = 2000
 MAX_WINDOW = dt.timedelta(days=120)
 FIRST_RUN_LOOKBACK = dt.timedelta(days=7)
