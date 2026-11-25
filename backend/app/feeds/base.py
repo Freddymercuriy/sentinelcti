@@ -1,0 +1,175 @@
+"""Feed connector framework: the contract between connectors, the runner and sinks.
+
+    beat/API -> runner (app/feeds/runner.py) -> Connector.fetch(ctx) yields Batch -> sinks persist -> commit
+
+* **Connectors** talk to one external source and yield ``Batch`` objects of normalized observations.
+  They never touch the database. They get everything they need from ``FeedContext`` (cursor, API key,
+  integration config, a shared ``httpx.AsyncClient``); use ``app.core.http.request_with_retries``/``fetch``
+  so size caps and retries apply. They must not log the API key or URLs containing it.
+* **The runner** owns everything around a run: lock per source, ``ProcessingRecord`` (lawful basis from the
+  ``feed_sources`` row) + ``FeedRun`` lifecycle, API key lookup through ``app.core.integrations``, calling
+  sinks per batch in its own transaction, persisting ``Batch.cursor`` after each committed batch, failure
+  accounting (``consecutive_failures``, ``feed.failed`` outbox event) and the ``feed.run_finished`` realtime
+  message.
+* **Sinks** persist one kind of observation inside the runner's transaction and return ``SinkCounts``.
+  ``"indicator"`` is provided by ``app.intel``, ``"vulnerability"`` by ``app.vulns``. Sinks emit domain events
+  (``ioc.created``, ``vuln.kev_added`` ...) via ``app.core.events.emit`` in the same transaction.
+
+Registration: each package that provides connectors/sinks exposes ``app/<pkg>/connectors.py`` (module or
+package) whose import registers them via ``register_connector`` / ``register_sink``. ``load_plugins()``
+imports all of them through ``app.core.discovery``.
+
+Data minimization: observations carry indicators and vulnerability facts only. Connectors drop reporter
+names/emails, free-text comments and any e-mail-address indicators before yielding.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
+
+if TYPE_CHECKING:
+    import httpx
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.models import FeedRun, FeedSource
+
+
+@dataclass(frozen=True)
+class IndicatorObservation:
+    """One observable as reported by a source. ``value`` may be raw/defanged; the sink canonicalizes it and
+    counts it as ``rejected`` if invalid (bogon IP, malformed URL, wrong hash length ...)."""
+
+    type: Literal["ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256"]
+    value: str
+    first_seen: dt.datetime | None = None
+    last_seen: dt.datetime | None = None
+    confidence: int | None = None  # feed-provided 0..100; None -> feed_sources.default_confidence
+    source_ref: str | None = None  # identifier at the source (URLhaus id, OTX pulse id, MISP event uuid ...)
+    threat_types: tuple[str, ...] = ()  # lower_snake_case, e.g. "botnet_cc", "payload_delivery", "phishing"
+    malware_families: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    attack_techniques: tuple[str, ...] = ()  # "T1566" / "T1566.001"; validated by the sink
+    tlp: str | None = None  # None -> feed_sources.default_tlp
+    ttl_seconds: int | None = None  # override of the per-type TTL (e.g. URLhaus offline URL -> 7 days)
+    context: dict[str, Any] = field(default_factory=dict)  # small, non-personal source context
+
+
+@dataclass(frozen=True)
+class VulnerabilityObservation:
+    """Facts about one CVE from one source. ``None`` means "not provided by this source": sinks never
+    overwrite a stored value with ``None`` (NVD and CISA KEV each provide a subset of the fields)."""
+
+    cve_id: str
+    published: dt.datetime | None = None
+    last_modified: dt.datetime | None = None
+    description: str | None = None
+    cvss_version: str | None = None  # "4.0" | "3.1" | "3.0" | "2.0"
+    cvss_score: Decimal | None = None
+    cvss_vector: str | None = None
+    cvss_severity: str | None = None  # lower-case: none|low|medium|high|critical
+    cwe_ids: tuple[str, ...] | None = None
+    cpe_criteria: tuple[dict[str, Any], ...] | None = (
+        None  # NVD cpeMatch entries (criteria, vulnerable, version ranges)
+    )
+    reference_urls: tuple[str, ...] | None = None
+    kev: bool | None = None  # True = listed in CISA KEV
+    kev_date_added: dt.date | None = None
+    kev_due_date: dt.date | None = None
+    kev_ransomware: str | None = None  # "Known" | "Unknown"
+    kev_required_action: str | None = None
+    kev_vendor: str | None = None
+    kev_product: str | None = None
+    kev_name: str | None = None
+
+
+@dataclass
+class Batch:
+    indicators: list[IndicatorObservation] = field(default_factory=list)
+    vulnerabilities: list[VulnerabilityObservation] = field(default_factory=list)
+    cursor: dict[str, Any] | None = None  # new feed_sources.cursor, persisted once this batch has committed
+    fetched: int | None = None  # raw records read from the source; default = number of observations
+
+    @property
+    def fetched_count(self) -> int:
+        return self.fetched if self.fetched is not None else len(self.indicators) + len(self.vulnerabilities)
+
+
+@dataclass
+class FeedContext:
+    source_key: str
+    cursor: dict[str, Any]
+    api_key: str | None  # plaintext from the integration secret; never log it
+    config: dict[str, Any]  # non-secret integration config (e.g. MISP base_url)
+    client: httpx.AsyncClient
+    now: dt.datetime
+    default_confidence: int
+    run_id: Any = None
+
+
+class Connector(Protocol):
+    key: ClassVar[str]  # a feed_sources.key (see app.models.intel.FEED_KEYS)
+
+    def fetch(self, ctx: FeedContext) -> AsyncIterator[Batch]:
+        """Async generator yielding batches (keep each batch <= ~2000 observations)."""
+        ...
+
+
+@dataclass
+class SinkContext:
+    session: AsyncSession
+    source: FeedSource
+    run: FeedRun
+    now: dt.datetime
+
+
+@dataclass
+class SinkCounts:
+    created: int = 0
+    updated: int = 0
+    rejected: int = 0
+    allowlisted: int = 0
+
+    def __iadd__(self, other: SinkCounts) -> SinkCounts:
+        self.created += other.created
+        self.updated += other.updated
+        self.rejected += other.rejected
+        self.allowlisted += other.allowlisted
+        return self
+
+
+SinkKind = Literal["indicator", "vulnerability"]
+Sink = Callable[[SinkContext, Sequence[Any]], Awaitable[SinkCounts]]
+
+CONNECTORS: dict[str, type[Connector]] = {}
+SINKS: dict[str, Sink] = {}
+
+
+def register_connector[C](cls: C) -> C:
+    CONNECTORS[cls.key] = cls  # type: ignore[attr-defined]
+    return cls
+
+
+def register_sink(kind: SinkKind) -> Callable[[Sink], Sink]:
+    def decorator(fn: Sink) -> Sink:
+        SINKS[kind] = fn
+        return fn
+
+    return decorator
+
+
+_plugins_loaded = False
+
+
+def load_plugins() -> None:
+    """Import every ``app/<pkg>/connectors`` module so connectors and sinks register (once)."""
+    global _plugins_loaded
+    if _plugins_loaded:
+        return
+    from app.core.discovery import import_app_modules
+
+    import_app_modules("connectors")
+    _plugins_loaded = True
