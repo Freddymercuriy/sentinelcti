@@ -55,21 +55,38 @@ _INDICATOR_TYPES = {
 
 
 class IndicatorLike(Protocol):
-    id: Any
-    type: str
-    value: str
-    confidence: int
-    tlp: str
-    tags: Sequence[str]
-    threat_types: Sequence[str]
-    malware_families: Sequence[str]
-    attack_techniques: Sequence[str]
-    first_seen: dt.datetime
-    last_seen: dt.datetime
-    expires_at: dt.datetime
-    created_at: dt.datetime | None
-    updated_at: dt.datetime | None
-    stix: dict[str, Any]
+    """Read-only view satisfied by ``app.models.Ioc`` rows and the sink's ``IocState``."""
+
+    @property
+    def id(self) -> Any: ...
+    @property
+    def type(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+    @property
+    def confidence(self) -> int: ...
+    @property
+    def tlp(self) -> str: ...
+    @property
+    def tags(self) -> Sequence[str]: ...
+    @property
+    def threat_types(self) -> Sequence[str]: ...
+    @property
+    def malware_families(self) -> Sequence[str]: ...
+    @property
+    def attack_techniques(self) -> Sequence[str]: ...
+    @property
+    def first_seen(self) -> dt.datetime: ...
+    @property
+    def last_seen(self) -> dt.datetime: ...
+    @property
+    def expires_at(self) -> dt.datetime: ...
+    @property
+    def created_at(self) -> dt.datetime | None: ...
+    @property
+    def updated_at(self) -> dt.datetime | None: ...
+    @property
+    def stix(self) -> dict[str, Any]: ...
 
 
 def _uuid5(name: str) -> str:
