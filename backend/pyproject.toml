@@ -1,0 +1,73 @@
+[project]
+name = "sentinelcti"
+version = "0.1.0"
+description = "SentinelCTI: threat intelligence and security monitoring for the organization's own assets"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pydantic>=2.8",
+  "pydantic-settings>=2.4",
+  "email-validator>=2.2",
+  "sqlalchemy[asyncio]>=2.0.32",
+  "asyncpg>=0.29",
+  "alembic>=1.13",
+  "redis>=5.0",
+  "celery[redis]>=5.4",
+  "httpx>=0.27",
+  "pyjwt[crypto]>=2.9",
+  "cryptography>=43",
+  "stix2>=3.0.1",
+  "idna>=3.7",
+  "nh3>=0.2.18",
+  "reportlab>=4.2",
+  "croniter>=3.0",
+  "aiosmtplib>=3.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "respx>=0.21",
+  "fakeredis>=2.24",
+  "hypothesis>=6.112",
+  "time-machine>=2.15",
+  "pytest-cov>=5",
+  "asgi-lifespan>=2.1",
+  "pyotp>=2.9",
+  "ruff>=0.6",
+  "mypy>=1.11",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+markers = [
+  "live: hits real external APIs (deselected by default, run with -m live)",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF"]
+ignore = ["S101", "B008", "RUF012", "UP046"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S104", "S105", "S106", "S108", "S311", "E501", "ASYNC240"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
