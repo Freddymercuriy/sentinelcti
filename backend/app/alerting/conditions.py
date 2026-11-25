@@ -51,6 +51,8 @@ MAX_LEAVES = 50
 MAX_STRING_LENGTH = 200
 MAX_LIST_ITEMS = 100
 CVSS_SEVERITIES = ("none", "low", "medium", "high", "critical")
+# Event types whose payload carries an ``asset_id`` (asset.* fields, asset-weighted risk).
+ASSET_EVENT_TYPES = frozenset({"ioc.asset_match", "vuln.asset_match", "exposure.detected"})
 
 EVENT_TYPE_LABELS: dict[str, str] = {
     "ioc.created": "New indicator ingested",
