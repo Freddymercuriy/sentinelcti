@@ -7,7 +7,7 @@ Per event (``process_event``, called by ``handlers.py`` inside the dispatcher's 
 3. Build the flat condition context (payload + asset fields + ``risk_score``/``severity``).
 4. For every rule whose (valid) conditions match:
    * apply the rule's ``severity_floor``/``severity_override``;
-   * techniques = rule ∪ payload ∪ heuristics, validated against ``attack_techniques`` once synced;
+   * techniques = rule + payload + heuristic ids (union), validated against ``attack_techniques`` once synced;
    * fingerprint = ``sha256(f"{rule_id}|{entity key}")``;
    * an OPEN alert with that fingerprint seen within ``dedup_window_seconds`` absorbs the occurrence
      (``occurrences += 1``, ``last_seen_at = now``, severity/risk only ever escalate) -> ``alert.updated``;
