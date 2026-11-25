@@ -8,8 +8,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.alerting.schemas import AlertSummary, AssetRef, RuleRef, UserRef
-from app.models import Alert, AlertRule, Asset, User
+from app.alerting.schemas import AlertDetail, AlertSummary, AssetRef, NotificationOut, RuleRef, TimelineEntry, UserRef
+from app.models import Alert, AlertRule, Asset, AuditLog, Notification, NotificationChannel, User
+
+TIMELINE_LIMIT = 200  # most recent audit entries shown on an alert
 
 
 def summary_select() -> Any:
@@ -58,3 +60,52 @@ def to_summary(
 async def load_summary(session: AsyncSession, alert_id: uuid.UUID) -> AlertSummary | None:
     row = (await session.execute(summary_select().where(Alert.id == alert_id))).first()
     return None if row is None else to_summary(*row)
+
+
+async def load_detail(session: AsyncSession, alert_id: uuid.UUID) -> AlertDetail | None:
+    """``AlertSummary`` + scoring/evidence, notifications joined to channels and the audit timeline."""
+    row = (await session.execute(summary_select().where(Alert.id == alert_id))).first()
+    if row is None:
+        return None
+    alert: Alert = row[0]
+    notifications = (
+        await session.execute(
+            select(Notification, NotificationChannel.name, NotificationChannel.type)
+            .join(NotificationChannel, NotificationChannel.id == Notification.channel_id)
+            .where(Notification.alert_id == alert_id)
+            .order_by(Notification.created_at, Notification.id)
+        )
+    ).all()
+    timeline = (
+        await session.execute(
+            select(AuditLog.ts, AuditLog.action, AuditLog.actor_display, AuditLog.outcome, AuditLog.details)
+            .where(AuditLog.target_type == "alert", AuditLog.target_id == str(alert_id))
+            .order_by(AuditLog.id.desc())
+            .limit(TIMELINE_LIMIT)
+        )
+    ).all()
+    return AlertDetail(
+        **to_summary(*row).model_dump(),
+        summary=alert.summary,
+        score_breakdown=alert.score_breakdown or {},
+        cvss_score=None if alert.cvss_score is None else float(alert.cvss_score),
+        entity_type=alert.entity_type,
+        entity_id=alert.entity_id,
+        evidence=alert.evidence or {},
+        notifications=[
+            NotificationOut(
+                channel_id=n.channel_id,
+                channel_name=name,
+                channel_type=channel_type,
+                status=n.status,
+                attempts=n.attempts,
+                sent_at=n.sent_at,
+                last_error=n.last_error,
+            )
+            for n, name, channel_type in notifications
+        ],
+        timeline=[
+            TimelineEntry(ts=t.ts, action=t.action, actor_display=t.actor_display, outcome=t.outcome, details=t.details)
+            for t in reversed(timeline)
+        ],
+    )
