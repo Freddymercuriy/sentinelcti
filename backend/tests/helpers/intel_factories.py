@@ -6,13 +6,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.feeds.base import IndicatorObservation, SinkContext
+from app.core.http import outbound_client
+from app.feeds.base import Batch, FeedContext, IndicatorObservation, SinkContext
 from app.models import AllowlistEntry, FeedRun, FeedSource, Ioc, IocSighting
 from app.models.intel import ioc_id, value_hash
 from tests.helpers.factories import make_processing_record
@@ -142,3 +145,45 @@ async def make_intel_ioc(
         )
     await session.flush()
     return ioc
+
+
+# --------------------------------------------------------------------------- connectors
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "intel"
+FIXED_NOW = dt.datetime(2026, 11, 25, 12, 0, tzinfo=dt.UTC)
+API_KEY = "test-key-0123456789abcdef"
+
+
+def load_fixture(name: str) -> Any:
+    return json.loads((FIXTURES / name).read_text())
+
+
+def make_feed_context(
+    key: str,
+    client: Any,
+    *,
+    api_key: str | None = API_KEY,
+    cursor: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+    now: dt.datetime = FIXED_NOW,
+) -> FeedContext:
+    return FeedContext(
+        source_key=key,
+        cursor=cursor or {},
+        api_key=api_key,
+        config=config or {},
+        client=client,
+        now=now,
+        default_confidence=50,
+    )
+
+
+async def collect(connector: Any, key: str, **kw: Any) -> list[Batch]:
+    """Run a connector against a real outbound client (mock the HTTP layer with respx)."""
+    async with outbound_client() as client:
+        ctx = make_feed_context(key, client, **kw)
+        return [batch async for batch in connector.fetch(ctx)]
+
+
+def observations(batches: list[Batch]) -> list[Any]:
+    return [o for b in batches for o in b.indicators]

@@ -1,0 +1,244 @@
+{
+    "results": [
+        {
+            "id": "6744a3f2c1d58e0f9a7b3c21",
+            "name": "WHIRLPOOL backdoor infrastructure (CISA AR23-230A follow-up)",
+            "description": "Indicators shared by the reporting analyst, see references. Contact analyst@example.org for details.",
+            "author_name": "SampleUser",
+            "modified": "2026-11-25T09:43:18.855000",
+            "created": "2026-11-24T22:10:02.113000",
+            "revision": 3,
+            "tlp": "white",
+            "public": 1,
+            "adversary": "",
+            "indicators": [
+                {
+                    "id": 3689509382,
+                    "indicator": "177add288b289d43236d2dba33e65956",
+                    "type": "FileHash-MD5",
+                    "created": "2026-11-24T22:10:02",
+                    "content": "",
+                    "title": "is__elf",
+                    "description": "MD5 of 8849a3273e0362c45b4928375d196714224ec22cb1d2df5d029bf57349860347",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                },
+                {
+                    "id": 3689828852,
+                    "indicator": "c637a9ce65083b21c834e7a68bd1bc51b412fa11",
+                    "type": "FileHash-SHA1",
+                    "created": "2026-11-24T22:10:02",
+                    "content": "",
+                    "title": "is__elf",
+                    "description": "SHA1 of 8849a3273e0362c45b4928375d196714224ec22cb1d2df5d029bf57349860347",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                },
+                {
+                    "id": 3689828853,
+                    "indicator": "8849a3273e0362c45b4928375d196714224ec22cb1d2df5d029bf57349860347",
+                    "type": "FileHash-SHA256",
+                    "created": "2026-11-24T22:10:02",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                },
+                {
+                    "id": 3450933144,
+                    "indicator": "172.67.177.165",
+                    "type": "IPv4",
+                    "created": "2026-11-24T23:05:15",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": "2026-12-25T00:00:00",
+                    "is_active": 1,
+                    "role": "c2"
+                },
+                {
+                    "id": 3450933145,
+                    "indicator": "2a06:98c1:3120::7",
+                    "type": "IPv6",
+                    "created": "2026-11-24T23:05:15",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": ""
+                },
+                {
+                    "id": 3454375108,
+                    "indicator": "pinup-casino-tr.example.com",
+                    "type": "domain",
+                    "created": "2026-11-24T23:05:15",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                },
+                {
+                    "id": 3454375109,
+                    "indicator": "files.pinup-casino-tr.example.com",
+                    "type": "hostname",
+                    "created": "2026-11-24T23:05:15",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": "malware_hosting"
+                },
+                {
+                    "id": 3454375110,
+                    "indicator": "hxxp://files.pinup-casino-tr.example[.]com/whirlpool.bin",
+                    "type": "URL",
+                    "created": "2026-11-24T23:05:15",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                },
+                {
+                    "id": 3454375111,
+                    "indicator": "billing-support@example.org",
+                    "type": "email",
+                    "created": "2026-11-24T23:05:15",
+                    "content": "",
+                    "title": "Sender of the lure",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                },
+                {
+                    "id": 3454375112,
+                    "indicator": "172.67.0.0/16",
+                    "type": "CIDR",
+                    "created": "2026-11-24T23:05:15",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                },
+                {
+                    "id": 3454375113,
+                    "indicator": "CVE-2023-2868",
+                    "type": "CVE",
+                    "created": "2026-11-24T23:05:15",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                },
+                {
+                    "id": 3454375114,
+                    "indicator": "old-infra.example.com",
+                    "type": "domain",
+                    "created": "2026-10-01T10:00:00",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": "2026-11-01T00:00:00",
+                    "is_active": 0,
+                    "role": null
+                }
+            ],
+            "tags": [
+                "cisa",
+                "backdoor",
+                "whirlpool",
+                "malware"
+            ],
+            "targeted_countries": [],
+            "malware_families": [
+                "WHIRLPOOL"
+            ],
+            "attack_ids": [
+                "T1531",
+                "T1059",
+                "TA0011",
+                "T1566"
+            ],
+            "references": [
+                "https://www.cisa.gov/news-events/analysis-reports/ar23-230a"
+            ],
+            "industries": [],
+            "extract_source": [],
+            "more_indicators": false
+        },
+        {
+            "id": "6744b0aa9d2e4c1b7f3a5e88",
+            "name": "Phishing kit hosting - November 2026",
+            "description": "",
+            "author_name": "AlienVault",
+            "modified": "2026-11-25T08:12:44.120000",
+            "created": "2026-11-25T08:12:44.120000",
+            "revision": 1,
+            "tlp": "green",
+            "public": 1,
+            "adversary": "",
+            "indicators": [
+                {
+                    "id": 3690001001,
+                    "indicator": "https://login-microsoftonline.example.net/common/oauth2/",
+                    "type": "URL",
+                    "created": "2026-11-25T08:12:44",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": "phishing"
+                }
+            ],
+            "tags": [
+                "phishing",
+                "AiTM"
+            ],
+            "targeted_countries": [
+                "Germany"
+            ],
+            "malware_families": [
+                {
+                    "id": "Tycoon 2FA",
+                    "display_name": "Tycoon 2FA",
+                    "target": null
+                }
+            ],
+            "attack_ids": [
+                {
+                    "id": "T1566.002",
+                    "name": "Spearphishing Link",
+                    "display_name": "T1566.002 - Spearphishing Link"
+                }
+            ],
+            "references": [],
+            "industries": [
+                "Finance"
+            ],
+            "extract_source": [],
+            "more_indicators": false
+        }
+    ],
+    "count": 3,
+    "prefetch_pulse_ids": false,
+    "t": 0,
+    "t2": 0.0050694942474365234,
+    "t3": 2.7960586547851562,
+    "previous": null,
+    "next": "https://otx.alienvault.com/api/v1/pulses/subscribed?limit=50&modified_since=2026-11-24T12%3A00%3A00&page=2"
+}

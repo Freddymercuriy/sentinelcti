@@ -1,0 +1,106 @@
+{
+    "query_status": "ok",
+    "data": [
+        {
+            "id": "1625301",
+            "ioc": "139.180.203.104:443",
+            "threat_type": "botnet_cc",
+            "threat_type_desc": "Indicator that identifies a botnet command&control server (C&C)",
+            "ioc_type": "ip:port",
+            "ioc_type_desc": "ip:port combination that is used for botnet Command&control (C&C)",
+            "malware": "win.cobalt_strike",
+            "malware_printable": "Cobalt Strike",
+            "malware_alias": "Agentemis,BEACON,CobaltStrike",
+            "malware_malpedia": "https:\/\/malpedia.caad.fkie.fraunhofer.de\/details\/win.cobalt_strike",
+            "confidence_level": 75,
+            "first_seen": "2026-11-25 06:10:23 UTC",
+            "last_seen": null,
+            "reference": "https:\/\/twitter.com\/some_researcher\/status\/1861234567890123456",
+            "reporter": "some_researcher",
+            "tags": [
+                "c2",
+                "CobaltStrike"
+            ]
+        },
+        {
+            "id": "1625300",
+            "ioc": "gaga.example.com",
+            "threat_type": "botnet_cc",
+            "threat_type_desc": "Indicator that identifies a botnet command&control server (C&C)",
+            "ioc_type": "domain",
+            "ioc_type_desc": "Domain that is used for botnet Command&control (C&C)",
+            "malware": "win.dridex",
+            "malware_printable": "Dridex",
+            "malware_alias": null,
+            "malware_malpedia": "https:\/\/malpedia.caad.fkie.fraunhofer.de\/details\/win.dridex",
+            "confidence_level": 50,
+            "first_seen": "2026-11-25 05:36:27 UTC",
+            "last_seen": "2026-11-25 07:00:00 UTC",
+            "reference": null,
+            "reporter": "abuse_ch",
+            "tags": [
+                "exe",
+                "test"
+            ]
+        },
+        {
+            "id": "1625299",
+            "ioc": "https:\/\/cdn-files.example.org\/wp-includes\/load.php",
+            "threat_type": "payload_delivery",
+            "threat_type_desc": "Indicator that identifies a malware distribution server (payload delivery)",
+            "ioc_type": "url",
+            "ioc_type_desc": "URL that is used for payload delivery",
+            "malware": "win.lumma",
+            "malware_printable": "Lumma Stealer",
+            "malware_alias": "LummaC2 Stealer",
+            "malware_malpedia": "https:\/\/malpedia.caad.fkie.fraunhofer.de\/details\/win.lumma",
+            "confidence_level": 100,
+            "first_seen": "2026-11-25 04:12:09 UTC",
+            "last_seen": null,
+            "reference": "https:\/\/bazaar.abuse.ch\/sample\/40ae56610e25e1b7dbe5e0c69bd432fbcb4ebe014cd3e0ca66b5dcf98ed34602\/",
+            "reporter": "abuse_ch",
+            "tags": null
+        },
+        {
+            "id": "1625298",
+            "ioc": "5b7e82e051ade4b14d163eea2a17bf8b",
+            "threat_type": "payload",
+            "threat_type_desc": "Indicator that identifies a malware sample (payload)",
+            "ioc_type": "md5_hash",
+            "ioc_type_desc": "MD5 hash of a malware sample (payload)",
+            "malware": "unknown",
+            "malware_printable": "Unknown malware",
+            "malware_alias": null,
+            "malware_malpedia": null,
+            "confidence_level": 50,
+            "first_seen": "2026-11-25 03:18:06 UTC",
+            "last_seen": null,
+            "reference": null,
+            "reporter": "abuse_ch",
+            "tags": [
+                "exe"
+            ]
+        },
+        {
+            "id": "1625297",
+            "ioc": "b325c92fa540edeb89b95dbfd4400c1cb33599c66859a87aead820e568a2ebe7",
+            "threat_type": "payload",
+            "threat_type_desc": "Indicator that identifies a malware sample (payload)",
+            "ioc_type": "sha256_hash",
+            "ioc_type_desc": "SHA256 hash of a malware sample (payload)",
+            "malware": "win.cobalt_strike",
+            "malware_printable": "Cobalt Strike",
+            "malware_alias": "Agentemis,BEACON,CobaltStrike",
+            "malware_malpedia": "https:\/\/malpedia.caad.fkie.fraunhofer.de\/details\/win.cobalt_strike",
+            "confidence_level": 90,
+            "first_seen": "2026-11-25 03:18:06 UTC",
+            "last_seen": null,
+            "reference": null,
+            "reporter": "abuse_ch",
+            "tags": [
+                "CobaltStrike",
+                "dll"
+            ]
+        }
+    ]
+}
