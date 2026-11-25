@@ -24,7 +24,7 @@ TechniqueId = Annotated[str, Field(max_length=16)]
 
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
 # --------------------------------------------------------------------------- alerts
@@ -121,3 +121,60 @@ class AssignIn(StrictModel):
 class AlertPatch(StrictModel):
     tags: list[Annotated[str, Field(max_length=100)]] | None = Field(default=None, max_length=50)
     attack_techniques: list[TechniqueId] | None = Field(default=None, max_length=50)
+
+
+# --------------------------------------------------------------------------- rules
+
+
+class RuleIn(StrictModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    enabled: bool = True
+    event_type: AlertEventType
+    conditions: dict[str, Any] = Field(default_factory=dict)
+    severity_floor: Severity | None = None
+    severity_override: Severity | None = None
+    attack_techniques: list[TechniqueId] = Field(default_factory=list, max_length=50)
+    channel_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+    dedup_window_seconds: int = Field(default=86400, ge=0, le=2592000)
+
+
+class RuleUpdate(RuleIn):
+    version: int = Field(ge=1)
+
+
+class RuleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    description: str | None
+    enabled: bool
+    event_type: str
+    conditions: dict[str, Any]
+    severity_floor: str | None
+    severity_override: str | None
+    attack_techniques: list[str]
+    channel_ids: list[uuid.UUID]
+    dedup_window_seconds: int
+    version: int
+    created_at: dt.datetime
+    updated_at: dt.datetime
+
+
+class RuleTestEvent(StrictModel):
+    event_type: AlertEventType
+    payload: dict[str, Any] = Field(default_factory=dict)
+    asset_id: uuid.UUID | None = None
+
+
+class RuleTestIn(StrictModel):
+    rule: RuleIn
+    event: RuleTestEvent
+
+
+class RuleTestOut(BaseModel):
+    matched: bool
+    risk_score: int
+    severity: str
+    reasons: list[str]

@@ -105,7 +105,7 @@ async def process_event(session: AsyncSession, event: EventOutbox, *, now: dt.da
     if not rules:
         return []
     payload = event.payload if isinstance(event.payload, dict) else {}
-    asset = await _load_asset(session, payload) if event_type in conditions.ASSET_EVENT_TYPES else None
+    asset = await load_asset(session, payload.get("asset_id")) if event_type in conditions.ASSET_EVENT_TYPES else None
     risk = scoring.score_event(event_type, payload, criticality=asset.criticality if asset else None)
     context = conditions.build_context(
         event_type,
@@ -128,9 +128,10 @@ async def process_event(session: AsyncSession, event: EventOutbox, *, now: dt.da
     return touched
 
 
-async def _load_asset(session: AsyncSession, payload: dict[str, Any]) -> AssetInfo | None:
+async def load_asset(session: AsyncSession, raw_id: Any) -> AssetInfo | None:
+    """The asset an event refers to, or ``None`` when the id is missing, malformed or the asset is gone."""
     try:
-        asset_id = uuid.UUID(str(payload.get("asset_id")))
+        asset_id = uuid.UUID(str(raw_id))
     except ValueError:
         return None
     row = (
