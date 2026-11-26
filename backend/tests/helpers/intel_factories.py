@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -187,3 +188,45 @@ async def collect(connector: Any, key: str, **kw: Any) -> list[Batch]:
 
 def observations(batches: list[Batch]) -> list[Any]:
     return [o for b in batches for o in b.indicators]
+
+
+# --------------------------------------------------------------------------- OpenSearch
+
+OS_URL = "http://opensearch.test:9200"
+
+
+def os_fixture(name: str) -> Any:
+    return load_fixture("opensearch_responses.json")[name]
+
+
+def bulk_actions(request: Any) -> list[tuple[str, dict[str, Any], dict[str, Any] | None]]:
+    """Parse an NDJSON ``_bulk`` body into ``(action, metadata, source)`` triples."""
+    lines = [json.loads(line) for line in request.content.decode().splitlines() if line.strip()]
+    out: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
+    i = 0
+    while i < len(lines):
+        ((action, meta),) = lines[i].items()
+        if action == "delete":
+            out.append((action, meta, None))
+            i += 1
+        else:
+            out.append((action, meta, lines[i + 1]))
+            i += 2
+    return out
+
+
+def opensearch_bulk_responder(*templates: str) -> Any:
+    """respx side effect answering ``_bulk`` like OpenSearch; one item template per call (last one repeats)."""
+    calls: list[str] = list(templates) or ["bulk_item_ok"]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        template = calls.pop(0) if len(calls) > 1 else calls[0]
+        items = []
+        for action, meta, _source in bulk_actions(request):
+            name = "bulk_item_delete_not_found" if action == "delete" and template == "bulk_item_ok" else template
+            item = {**os_fixture(name), "_id": meta["_id"], "_index": meta.get("_index", "sentinel-iocs-v1")}
+            items.append({action: item})
+        errors = any("error" in next(iter(i.values())) for i in items)
+        return httpx.Response(200, json={"took": 3, "errors": errors, "items": items})
+
+    return respond

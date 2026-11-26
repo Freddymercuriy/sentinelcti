@@ -1,0 +1,88 @@
+{
+  "_source": "OpenSearch 2.x REST API: Bulk (docs.opensearch.org/latest/api-reference/document-apis/bulk/), Create index, Get alias, Aliases, Refresh, Delete index. Bulk item templates are expanded per request by tests/helpers/intel_factories.opensearch_bulk_responder.",
+  "bulk_item_ok": {
+    "_index": "sentinel-iocs-v1",
+    "_id": "",
+    "_version": 1,
+    "result": "created",
+    "_shards": {"total": 2, "successful": 1, "failed": 0},
+    "_seq_no": 0,
+    "_primary_term": 1,
+    "status": 201
+  },
+  "bulk_item_delete_not_found": {
+    "_index": "sentinel-iocs-v1",
+    "_id": "",
+    "_version": 1,
+    "result": "not_found",
+    "_shards": {"total": 2, "successful": 1, "failed": 0},
+    "_seq_no": 1,
+    "_primary_term": 1,
+    "status": 404
+  },
+  "bulk_item_alias_missing": {
+    "_index": "sentinel-iocs",
+    "_id": "",
+    "status": 404,
+    "error": {
+      "type": "index_not_found_exception",
+      "reason": "no such index [[require_alias] request flag is [true] and [sentinel-iocs] is not an alias]",
+      "index": "[require_alias] request flag is [true] and [sentinel-iocs] is not an alias",
+      "resource.type": "index_or_alias",
+      "resource.id": "[require_alias] request flag is [true] and [sentinel-iocs] is not an alias",
+      "index_uuid": "_na_"
+    }
+  },
+  "bulk_item_mapping_error": {
+    "_index": "sentinel-iocs-v1",
+    "_id": "",
+    "status": 400,
+    "error": {
+      "type": "strict_dynamic_mapping_exception",
+      "reason": "mapping set to strict, dynamic introduction of [unexpected] within [_doc] is not allowed"
+    }
+  },
+  "create_index": {"acknowledged": true, "shards_acknowledged": true, "index": "sentinel-iocs-v1"},
+  "index_exists": {
+    "error": {
+      "root_cause": [
+        {
+          "type": "resource_already_exists_exception",
+          "reason": "index [sentinel-iocs-v1/x2vJ4w3BQ8yCq0xG0HcL7A] already exists",
+          "index_uuid": "x2vJ4w3BQ8yCq0xG0HcL7A",
+          "index": "sentinel-iocs-v1"
+        }
+      ],
+      "type": "resource_already_exists_exception",
+      "reason": "index [sentinel-iocs-v1/x2vJ4w3BQ8yCq0xG0HcL7A] already exists",
+      "index_uuid": "x2vJ4w3BQ8yCq0xG0HcL7A",
+      "index": "sentinel-iocs-v1"
+    },
+    "status": 400
+  },
+  "alias_missing": {"error": "alias [sentinel-iocs] missing", "status": 404},
+  "get_alias": {"sentinel-iocs-v1": {"aliases": {"sentinel-iocs": {}}}},
+  "acknowledged": {"acknowledged": true},
+  "refresh": {"_shards": {"total": 2, "successful": 1, "failed": 0}},
+  "index_not_found": {
+    "error": {
+      "root_cause": [
+        {
+          "type": "index_not_found_exception",
+          "reason": "no such index [sentinel-iocs-v1-20261126020000]",
+          "index": "sentinel-iocs-v1-20261126020000",
+          "resource.id": "sentinel-iocs-v1-20261126020000",
+          "resource.type": "index_or_alias",
+          "index_uuid": "_na_"
+        }
+      ],
+      "type": "index_not_found_exception",
+      "reason": "no such index [sentinel-iocs-v1-20261126020000]",
+      "index": "sentinel-iocs-v1-20261126020000",
+      "resource.id": "sentinel-iocs-v1-20261126020000",
+      "resource.type": "index_or_alias",
+      "index_uuid": "_na_"
+    },
+    "status": 404
+  }
+}
