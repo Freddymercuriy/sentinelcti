@@ -127,12 +127,24 @@ def canonical_ip(value: str, *, version: int | None = None) -> Canonical:
 # --------------------------------------------------------------------------- domains
 
 
+def _a_label(label: str) -> str:
+    """IDNA 2008 checks apply to U-labels and ``xn--`` A-labels only.
+
+    Plain ASCII labels pass through unchanged and are validated as LDH labels by the caller. Real hostnames such
+    as ``r1---sn-4g5e6nsz.googlevideo.com`` have ``--`` in positions 3-4, which IDNA forbids for IDN labels.
+    """
+    if label.isascii() and not label.startswith("xn--"):
+        return label
+    return idna.alabel(label).decode("ascii")
+
+
 def canonical_domain(value: str) -> str:
     v = unicodedata.normalize("NFKC", value).strip().rstrip(".").lower()
     if not v or len(v) > 253 or any(ch.isspace() for ch in v):
         raise InvalidIndicator("invalid domain name")
     try:
-        ascii_name = idna.encode(v, uts46=True).decode("ascii")
+        mapped = idna.uts46_remap(v, std3_rules=True, transitional=False)
+        ascii_name = ".".join(_a_label(label) for label in mapped.split("."))
     except (idna.IDNAError, UnicodeError, ValueError):
         raise InvalidIndicator("invalid domain name") from None
     labels = ascii_name.split(".")

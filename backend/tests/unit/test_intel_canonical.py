@@ -132,6 +132,10 @@ def test_malformed_or_mismatched_ips_are_rejected(ioc_type, raw):
         ("XN--BCHER-KVA.example", "xn--bcher-kva.example"),
         ("sub.domain.co.uk", "sub.domain.co.uk"),
         ("a-1.example", "a-1.example"),
+        # Plain ASCII LDH labels may carry "--" in positions 3-4 (real CDN hosts); only IDNA labels may not.
+        ("R1---SN-4G5E6NSZ.googlevideo.com", "r1---sn-4g5e6nsz.googlevideo.com"),
+        ("00--0.aa", "00--0.aa"),
+        ("bücher.ab--cd.example", "xn--bcher-kva.ab--cd.example"),
     ],
 )
 def test_domains_are_canonicalized(raw, expected):
@@ -154,6 +158,8 @@ def test_domains_are_canonicalized(raw, expected):
         ("a" * 64) + ".com",
         ".".join(["abcdefghij"] * 25) + ".com",  # > 253 characters
         "",
+        "xn--zz.example",  # malformed A-label
+        "xn--bcher-kva\u00fc.example",
     ],
 )
 def test_invalid_domains_are_rejected(raw):
