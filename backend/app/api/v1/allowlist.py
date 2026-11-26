@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.core import audit
 from app.db import get_session
-from app.intel.allowlist import apply_entry, canonical_entry_value, serialize_with_ingest
+from app.intel.allowlist import apply_entry, canonical_entry_value, release_entry, serialize_with_ingest
 from app.intel.canonical import InvalidIndicator
 from app.intel.schemas import AllowlistCreate, AllowlistOut
 from app.models import AllowlistEntry, utcnow
@@ -78,3 +79,29 @@ async def create_entry(
     )
     await session.commit()
     return AllowlistOut.build(entry)
+
+
+@router.delete("/{entry_id}", status_code=204, response_class=Response)
+async def delete_entry(
+    entry_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("allowlist:write")),
+) -> Response:
+    await serialize_with_ingest(session)
+    entry = await session.get(AllowlistEntry, entry_id, with_for_update=True)
+    if entry is None:
+        raise ApiError(404, "not_found", "Allowlist entry not found")
+    entry_type, value = entry.type, entry.value
+    await session.delete(entry)
+    await session.flush()
+    restored = await release_entry(session, entry_type, value, now=utcnow())
+    await audit.record(
+        session,
+        action="allowlist.delete",
+        actor=principal,
+        target_type="allowlist_entry",
+        target_id=str(entry_id),
+        details={"type": entry_type, "value": value, "restored_iocs": restored},
+    )
+    await session.commit()
+    return Response(status_code=204)

@@ -27,7 +27,7 @@ from app.api.pagination import escape_like
 from app.core.events import emit
 from app.intel.canonical import InvalidIndicator, canonical_allowlist_value
 from app.intel.matching import AllowlistMatcher
-from app.intel.sink import IOC_TABLE, SINK_LOCK_KEY
+from app.intel.sink import IOC_TABLE, SINK_LOCK_KEY, load_allowlist
 from app.models.intel import value_hash
 
 MIN_CIDR_PREFIX = {4: 8, 6: 16}
@@ -95,3 +95,22 @@ async def apply_entry(session: AsyncSession, entry_type: str, value: str, *, now
     """Retroactively allowlist the *active* IOCs an entry matches; returns how many changed."""
     rows = await matching_iocs(session, entry_type, value, statuses=("active",))
     return len(await _transition(session, [r.id for r in rows], expected="active", status="allowlisted", now=now))
+
+
+def _restored_status(now: dt.datetime) -> Any:
+    """An IOC leaving the allowlist is active again, or expired when its TTL ran out meanwhile."""
+    return case((_C.expires_at > now, "active"), else_="expired")
+
+
+async def _restore_unmatched(session: AsyncSession, rows: Sequence[Any], *, now: dt.datetime) -> int:
+    if not rows:
+        return 0
+    live = await load_allowlist(session, now)  # non-expired entries only
+    restore = [r.id for r in rows if not live.match(r.type, r.value)]
+    return len(await _transition(session, restore, expected="allowlisted", status=_restored_status(now), now=now))
+
+
+async def release_entry(session: AsyncSession, entry_type: str, value: str, *, now: dt.datetime) -> int:
+    """Re-evaluate the allowlisted IOCs a just-deleted (flushed) entry matched; returns how many were restored."""
+    rows = await matching_iocs(session, entry_type, value, statuses=("allowlisted",))
+    return await _restore_unmatched(session, rows, now=now)

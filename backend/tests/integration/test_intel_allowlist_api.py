@@ -4,7 +4,7 @@ import datetime as dt
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app.intel.sink import indicator_sink
 from app.models import AllowlistEntry, AuditLog, EventOutbox, Ioc
@@ -165,9 +165,15 @@ async def statuses(session, iocs):
     return {key: by_id[ioc.id] for key, ioc in iocs.items()}
 
 
-async def updated_events(session):
-    rows = await session.execute(select(EventOutbox).where(EventOutbox.event_type == "ioc.updated"))
+async def updated_events(session, after_id=0):
+    rows = await session.execute(
+        select(EventOutbox).where(EventOutbox.event_type == "ioc.updated", EventOutbox.id > after_id)
+    )
     return {e.entity_id: e.payload for e in rows.scalars()}
+
+
+async def last_event_id(session):
+    return await session.scalar(select(func.coalesce(func.max(EventOutbox.id), 0)))
 
 
 @pytest.mark.parametrize(
@@ -204,3 +210,62 @@ async def test_entries_created_through_the_api_filter_ingest(make_client, sessio
     ctx = await make_sink_context(session, "urlhaus")
     counts = await indicator_sink(ctx, [obs("url", "hxxps://cdn.corp[.]example/x.js"), obs("domain", "evil.example")])
     assert (counts.allowlisted, counts.created) == (1, 1)
+
+
+# --------------------------------------------------------------------------- delete and re-evaluation
+
+
+async def create(client, entry_type, value):
+    r = await client.post(URL, json={"type": entry_type, "value": value, "reason": REASON})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+async def test_delete_restores_iocs_that_no_other_entry_matches(make_client, session, iocs):
+    analyst = await make_client("analyst")
+    suffix = await create(analyst, "domain_suffix", "corp.example")  # corp, vpn, corp_url
+    exact = await create(analyst, "domain", "vpn.corp.example")  # vpn is covered twice
+    await session.execute(
+        update(Ioc).where(Ioc.id == iocs["corp_url"].id).values(expires_at=NOW - dt.timedelta(days=1))
+    )
+    await session.commit()
+    before = await last_event_id(session)
+
+    r = await analyst.delete(f"{URL}/{suffix}")
+    assert r.status_code == 204, r.text
+    current = await statuses(session, iocs)
+    assert current["corp"] == "active"
+    assert current["corp_url"] == "expired"  # past its TTL while allowlisted
+    assert current["vpn"] == "allowlisted"  # the exact entry still matches
+    assert current["fp"] == "false_positive"
+    assert set(await updated_events(session, before)) == {str(iocs["corp"].id), str(iocs["corp_url"].id)}
+    audit = (await session.execute(select(AuditLog).where(AuditLog.action == "allowlist.delete"))).scalars().one()
+    assert audit.target_type == "allowlist_entry" and audit.target_id == suffix
+    assert audit.details == {"type": "domain_suffix", "value": "corp.example", "restored_iocs": 2}
+    assert await session.scalar(select(func.count()).where(AllowlistEntry.id == uuid.UUID(suffix))) == 0
+
+    assert (await analyst.delete(f"{URL}/{exact}")).status_code == 204
+    assert (await statuses(session, iocs))["vpn"] == "active"
+
+
+async def test_expired_entries_do_not_keep_iocs_allowlisted(make_client, session, iocs):
+    analyst = await make_client("analyst")
+    suffix = await create(analyst, "domain_suffix", "corp.example")
+    await make_allowlist_entry(session, "domain", "vpn.corp.example", expires_at=NOW - dt.timedelta(hours=1))
+    await session.commit()
+    assert (await analyst.delete(f"{URL}/{suffix}")).status_code == 204
+    assert (await statuses(session, iocs))["vpn"] == "active"
+
+
+async def test_delete_unknown_or_malformed_id(make_client):
+    analyst = await make_client("analyst")
+    r = await analyst.delete(f"{URL}/{uuid.uuid4()}")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    assert (await analyst.delete(f"{URL}/not-a-uuid")).status_code == 422
+
+
+async def test_viewer_cannot_delete(make_client, session):
+    entry = await make_allowlist_entry(session, "domain", "benign.example")
+    await session.commit()
+    viewer = await make_client("viewer")
+    assert (await viewer.delete(f"{URL}/{entry.id}")).status_code == 403
