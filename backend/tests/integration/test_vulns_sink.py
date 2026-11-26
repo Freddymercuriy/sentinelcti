@@ -8,9 +8,10 @@ from sqlalchemy import select
 
 from app.feeds import base
 from app.models import EventOutbox, Vulnerability
+from app.vulns.kev import parse_kev_entry
 from app.vulns.sink import vulnerability_sink
 from app.vulns.stix import stix_id
-from tests.helpers.vulns_factories import get_source
+from tests.helpers.vulns_factories import get_source, load_fixture
 
 NOW = dt.datetime(2026, 11, 25, 10, 0, tzinfo=dt.UTC)
 PAN_CPE = {"criteria": "cpe:2.3:o:paloaltonetworks:pan-os:10.2.0:-:*:*:*:*:*:*", "vulnerable": True}
@@ -27,6 +28,10 @@ NVD_PAN_OS = base.VulnerabilityObservation(
     cpe_criteria=(PAN_CPE,),
     reference_urls=("https://security.paloaltonetworks.com/CVE-2024-3400",),
 )
+
+
+def kev_observation(cve_id):
+    return parse_kev_entry(next(e for e in load_fixture("kev_catalog.json")["vulnerabilities"] if e["cveID"] == cve_id))
 
 
 async def sink_ctx(session, key="nvd", now=NOW):
@@ -103,3 +108,65 @@ async def test_an_update_merges_only_provided_fields_and_is_counted_once(session
     unchanged = await vulnerability_sink(await sink_ctx(session, now=later + dt.timedelta(hours=1)), [rescored])
     assert (unchanged.created, unchanged.updated) == (0, 0)
     assert (await session.get(Vulnerability, "CVE-2024-3400")).stix["modified"] == "2026-11-25T11:00:00.000Z"
+
+
+async def test_nvd_owns_description_and_cwes_and_kev_only_fills_empty_ones(session):
+    kev = kev_observation("CVE-2024-3400")
+    await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [kev])
+    row = await session.get(Vulnerability, "CVE-2024-3400")
+    assert row.description.startswith("Palo Alto Networks PAN-OS GlobalProtect feature contains")
+    assert row.cwe_ids == ["CWE-20", "CWE-77"] and row.stix["description"] == row.description
+
+    await vulnerability_sink(await sink_ctx(session, "nvd"), [NVD_PAN_OS])
+    assert (row.description, row.cwe_ids) == (NVD_PAN_OS.description, ["CWE-77"])
+
+    again = await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [kev])  # hourly full-list re-delivery
+    assert (again.created, again.updated) == (0, 0)
+    assert (row.description, row.cwe_ids) == (NVD_PAN_OS.description, ["CWE-77"])
+    assert row.stix["description"] == NVD_PAN_OS.description
+
+
+async def test_kev_added_is_announced_once_when_a_known_cve_enters_kev(session):
+    await vulnerability_sink(await sink_ctx(session, "nvd"), [NVD_PAN_OS])
+    kev = kev_observation("CVE-2024-3400")
+    first = await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [kev])
+    await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [kev])
+    rescored = dataclasses.replace(NVD_PAN_OS, cvss_score=Decimal("9.9"))  # NVD reports kev=None: never reverts
+    await vulnerability_sink(await sink_ctx(session, "nvd"), [rescored])
+
+    assert (first.created, first.updated) == (0, 1)
+    row = await session.get(Vulnerability, "CVE-2024-3400")
+    assert (row.kev, row.kev_date_added, row.kev_due_date) == (True, dt.date(2024, 4, 12), dt.date(2024, 4, 19))
+    assert (row.kev_ransomware, row.kev_vendor, row.kev_product) == ("Known", "Palo Alto Networks", "PAN-OS")
+    assert row.kev_required_action.startswith("Apply mitigations per vendor instructions")
+    assert [e.event_type for e in await events(session)] == ["vuln.created", "vuln.kev_added"]
+    [added] = await events(session, "vuln.kev_added")
+    assert (added.entity_type, added.entity_id) == ("vulnerability", "CVE-2024-3400")
+    assert added.payload == {
+        "cve_id": "CVE-2024-3400",
+        "cvss_score": 10.0,
+        "cvss_severity": "critical",
+        "kev": True,
+        "kev_ransomware": "Known",
+        "cwe_ids": ["CWE-77"],
+        "vendors": ["paloaltonetworks"],
+        "products": ["pan-os"],
+        "kev_date_added": "2024-04-12",
+        "kev_due_date": "2024-04-19",
+        "kev_name": "Palo Alto Networks PAN-OS Command Injection Vulnerability",
+    }
+
+
+async def test_a_cve_first_seen_in_kev_is_created_and_kev_added(session):
+    counts = await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [kev_observation("CVE-2023-4966")])
+    assert counts.created == 1
+    assert [(e.event_type, e.entity_id) for e in await events(session)] == [
+        ("vuln.created", "CVE-2023-4966"),
+        ("vuln.kev_added", "CVE-2023-4966"),
+    ]
+    [created] = await events(session, "vuln.created")
+    assert (created.payload["kev"], created.payload["vendors"], created.payload["products"]) == (
+        True,
+        ["citrix"],
+        ["netscaleradcandnetscalergateway"],
+    )

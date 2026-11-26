@@ -23,9 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.events import emit
 from app.feeds.base import SinkContext, SinkCounts, VulnerabilityObservation
 from app.models import Vulnerability
-from app.vulns.payloads import vuln_payload
+from app.vulns.payloads import kev_payload, vuln_payload
 from app.vulns.stix import stix_vulnerability
 
+AUTHORITATIVE_SOURCE = "nvd"
+FILL_ONLY_FIELDS = frozenset({"description", "cwe_ids"})  # for every source except NVD
 _FIELDS = tuple(f.name for f in dataclasses.fields(VulnerabilityObservation) if f.name != "cve_id")
 _LIST_FIELDS = frozenset({"cwe_ids", "cpe_criteria", "reference_urls"})
 
@@ -70,9 +72,10 @@ async def vulnerability_sink(ctx: SinkContext, items: Sequence[VulnerabilityObse
     rows: dict[str, Vulnerability] = {
         row.cve_id: row for row in await session.scalars(select(Vulnerability).where(Vulnerability.cve_id.in_(ids)))
     }
+    was_kev = {cve_id: bool(row.kev) for cve_id, row in rows.items()}
     created: set[str] = set()
     changed: set[str] = set()
-    fill_only: frozenset[str] = frozenset()
+    fill_only = frozenset() if ctx.source.key == AUTHORITATIVE_SOURCE else FILL_ONLY_FIELDS
     for obs in valid:
         row = rows.get(obs.cve_id)
         if row is None:
@@ -88,6 +91,8 @@ async def vulnerability_sink(ctx: SinkContext, items: Sequence[VulnerabilityObse
             row.stix = stix_vulnerability(row, now=ctx.now, previous=row.stix or None)
         if cve_id in created:
             await _announce(session, "vuln.created", row, vuln_payload(row))
+        if row.kev and not was_kev.get(cve_id, False):
+            await _announce(session, "vuln.kev_added", row, kev_payload(row))
     await session.flush()
 
     counts.created += len(created)
