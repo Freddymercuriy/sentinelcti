@@ -110,3 +110,11 @@ class MatchUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: MatchStatus
+
+
+class TechniqueOut(BaseModel):
+    id: str
+    name: str
+    tactics: list[str]
+    is_subtechnique: bool
+    url: str | None
