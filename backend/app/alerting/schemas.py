@@ -178,3 +178,60 @@ class RuleTestOut(BaseModel):
     risk_score: int
     severity: str
     reasons: list[str]
+
+
+# --------------------------------------------------------------------------- dashboard
+
+FeedStatus = Literal["ok", "failing", "disabled", "missing_key", "never_run"]
+TimeseriesMetric = Literal["alerts", "iocs", "exposures", "kev"]
+
+
+class DashboardAlerts(BaseModel):
+    open_by_severity: dict[str, int]
+    new_24h: int
+
+
+class DashboardIocs(BaseModel):
+    active: int
+    new_24h: int
+    by_type: dict[str, int]
+
+
+class DashboardVulns(BaseModel):
+    kev_total: int
+    kev_added_7d: int
+    open_matches: int
+    critical_open_matches: int
+
+
+class DashboardExposures(BaseModel):
+    open: int
+    new_7d: int
+
+
+class FeedHealth(BaseModel):
+    key: str
+    name: str
+    status: FeedStatus
+    last_success_at: dt.datetime | None
+
+
+class DashboardSummary(BaseModel):
+    alerts: DashboardAlerts
+    iocs: DashboardIocs
+    vulns: DashboardVulns
+    exposures: DashboardExposures
+    feeds: list[FeedHealth]
+    generated_at: dt.datetime
+
+
+class TimeseriesPoint(BaseModel):
+    date: dt.date
+    total: int
+    breakdown: dict[str, int]
+
+
+class Timeseries(BaseModel):
+    metric: TimeseriesMetric
+    days: int
+    points: list[TimeseriesPoint]

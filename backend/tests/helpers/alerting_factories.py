@@ -12,19 +12,25 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core import events
+from app.core import events, integrations
 from app.models import (
     AlertRule,
+    Asset,
     AttackTechnique,
+    Breach,
+    Exposure,
     FeedSource,
+    Integration,
     Notification,
     NotificationChannel,
     Vulnerability,
     VulnerabilityMatch,
 )
 from app.models.intel import ioc_id
+from tests.helpers.factories import make_exposure
 
 
 def utcnow() -> dt.datetime:
@@ -274,12 +280,63 @@ async def seed_attack_catalogue(session: AsyncSession) -> None:
 
 
 async def make_feed_source(session: AsyncSession, key: str = "nvd", **kw: Any) -> FeedSource:
-    values: dict[str, Any] = {"key": key, "name": key.upper(), "interval_seconds": 3600}
+    """Insert or update the ``feed_sources`` row for ``key``.
+
+    An upsert because feat/vulns seeds one row per feed key (``key`` is UNIQUE); tests stay valid after the
+    merge as long as they set every column they depend on.
+    """
+    values: dict[str, Any] = {"name": key.upper(), "interval_seconds": 3600}
     values.update(kw)
-    source = FeedSource(**values)
-    session.add(source)
+    source = await session.scalar(select(FeedSource).where(FeedSource.key == key))
+    if source is None:
+        source = FeedSource(key=key, **values)
+        session.add(source)
+    else:
+        for column, value in values.items():
+            setattr(source, column, value)
     await session.flush()
     return source
+
+
+async def make_integration(
+    session: AsyncSession,
+    name: str,
+    *,
+    kind: str | None = None,
+    has_secret: bool = True,
+    enabled: bool = True,
+) -> Integration:
+    """Insert or update the ``integrations`` row ``name``, with an encrypted dummy secret unless ``has_secret`` is off."""
+    integ = await session.scalar(select(Integration).where(Integration.name == name))
+    if integ is None:
+        integ = Integration(kind=kind or name, name=name)
+        session.add(integ)
+    integ.enabled = enabled
+    if has_secret:
+        await integrations.set_secret(integ, f"dummy-{name}-key-{uuid.uuid4().hex[:8]}")
+    else:
+        integrations.clear_secret(integ)
+    await session.flush()
+    return integ
+
+
+async def make_exposure_row(
+    session: AsyncSession,
+    *,
+    asset: Asset,
+    breach: Breach,
+    severity: str = "high",
+    status: str = "new",
+    first_detected_at: dt.datetime | None = None,
+    **kw: Any,
+) -> Exposure:
+    """``make_exposure`` with a chosen severity and detection time (the foundation factory fixes severity)."""
+    exposure = await make_exposure(session, asset=asset, breach=breach, status=status, **kw)
+    exposure.severity = severity
+    if first_detected_at is not None:
+        exposure.first_detected_at = first_detected_at
+    await session.flush()
+    return exposure
 
 
 async def make_vulnerability(session: AsyncSession, cve_id: str = "CVE-2024-3400", **kw: Any) -> Vulnerability:

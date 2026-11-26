@@ -15,7 +15,7 @@ TOP_TECHNIQUES_DAYS = 30
 TOP_TECHNIQUES_LIMIT = 10
 
 
-def _zero_filled(keys: tuple[str, ...], rows: Any) -> dict[str, int]:
+def zero_filled(keys: tuple[str, ...], rows: Any) -> dict[str, int]:
     out = dict.fromkeys(keys, 0)
     for key, count in rows:
         out[key] = int(count)
@@ -26,7 +26,7 @@ async def open_by_severity(session: AsyncSession) -> dict[str, int]:
     rows = await session.execute(
         select(Alert.severity, func.count()).where(Alert.status.in_(OPEN_ALERT_STATUSES)).group_by(Alert.severity)
     )
-    return _zero_filled(SEVERITIES, rows.all())
+    return zero_filled(SEVERITIES, rows.all())
 
 
 async def created_since(session: AsyncSession, since: dt.datetime) -> int:
@@ -35,7 +35,7 @@ async def created_since(session: AsyncSession, since: dt.datetime) -> int:
 
 async def by_status(session: AsyncSession) -> dict[str, int]:
     rows = await session.execute(select(Alert.status, func.count()).group_by(Alert.status))
-    return _zero_filled(ALERT_STATUSES, rows.all())
+    return zero_filled(ALERT_STATUSES, rows.all())
 
 
 async def top_techniques(
