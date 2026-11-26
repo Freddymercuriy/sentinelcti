@@ -11,13 +11,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.api.pagination import Cursor, Limit, Page, decode_cursor, encode_cursor, escape_like
+from app.core.risk import score_vulnerability
 from app.db import get_session
-from app.models import Vulnerability, VulnerabilityMatch
+from app.models import Asset, Vulnerability, VulnerabilityMatch, utcnow
 from app.security.deps import require
 from app.security.rbac import Principal
-from app.vulns.schemas import Severity, VulnSummary
+from app.vulns.schemas import Severity, VulnStats, VulnSummary
 
 router = APIRouter(prefix="/vulnerabilities", tags=["vulnerabilities"])
+
+KEV_RECENT_DAYS = 7
 
 
 def _open_matches() -> Any:
@@ -98,3 +101,42 @@ async def list_vulnerabilities(
     rows = list((await session.execute(stmt)).all())
     next_cursor = _cursor(rows[limit - 1][0]) if len(rows) > limit else None
     return Page(items=[VulnSummary.from_model(row, count) for row, count in rows[:limit]], next_cursor=next_cursor)
+
+
+@router.get("/stats", response_model=VulnStats)
+async def vulnerability_stats(
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require("vulns:read")),
+) -> VulnStats:
+    recent = utcnow().date() - dt.timedelta(days=KEV_RECENT_DAYS)
+    kev_total, kev_recent = (
+        await session.execute(
+            select(
+                func.count().filter(Vulnerability.kev.is_(True)),
+                func.count().filter(Vulnerability.kev.is_(True), Vulnerability.kev_date_added > recent),
+            )
+        )
+    ).one()
+    open_rows = (
+        await session.execute(
+            select(Vulnerability.cvss_score, Vulnerability.kev, Vulnerability.kev_ransomware, Asset.criticality)
+            .select_from(VulnerabilityMatch)
+            .join(Vulnerability, Vulnerability.cve_id == VulnerabilityMatch.cve_id)
+            .join(Asset, Asset.id == VulnerabilityMatch.asset_id)
+            .where(VulnerabilityMatch.status == "open")
+        )
+    ).all()
+    critical = sum(
+        1
+        for cvss, kev, ransomware, criticality in open_rows
+        if score_vulnerability(
+            cvss=float(cvss) if cvss is not None else None,
+            criticality=criticality,
+            kev=bool(kev),
+            ransomware_known=ransomware == "Known",
+        ).severity
+        == "critical"
+    )
+    return VulnStats(
+        kev_total=kev_total, kev_added_7d=kev_recent, open_matches=len(open_rows), critical_open_matches=critical
+    )

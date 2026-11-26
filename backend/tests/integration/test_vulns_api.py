@@ -6,7 +6,7 @@ from decimal import Decimal
 from tests.helpers.factories import make_asset
 from tests.helpers.vulns_factories import make_match, make_vulnerability
 
-NOW = dt.datetime(2026, 11, 25, 10, 0, tzinfo=dt.UTC)
+NOW = dt.datetime.now(dt.UTC).replace(microsecond=0)  # the API's 7-day KEV window uses the real clock
 SUMMARY_FIELDS = {
     "cve_id",
     "description",
@@ -180,3 +180,20 @@ async def test_invalid_filters_are_rejected(make_client):
     ):
         r = await analyst.get("/api/v1/vulnerabilities", params=params)
         assert (r.status_code, r.json()["error"]["code"]) == (422, "validation_error"), params
+
+
+async def test_stats_count_kev_entries_and_open_matches_by_risk_severity(make_client, session):
+    log4shell, pan_os, citrix, old = await catalogue(session)
+    firewall = await make_asset(session, type="hostname", value="fw1.example.com", criticality=5)
+    lab = await make_asset(session, type="hostname", value="lab1.example.com", criticality=1)
+    await make_match(session, pan_os, firewall)  # 10.0 + KEV on criticality 5: risk 100, critical
+    await make_match(session, old, firewall)  # 7.2 on criticality 5: 79, high
+    await make_match(session, pan_os, lab)  # 10.0 + KEV on criticality 1: 85, high
+    await make_match(session, citrix, firewall)  # unknown CVSS (5.0) + KEV: 70, high
+    await make_match(session, log4shell, firewall, status="mitigated")  # not open
+    await session.commit()
+
+    r = await (await make_client("viewer")).get("/api/v1/vulnerabilities/stats")
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"kev_total": 3, "kev_added_7d": 1, "open_matches": 4, "critical_open_matches": 1}

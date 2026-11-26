@@ -57,6 +57,13 @@ class VulnSummary(BaseModel):
         return cls(**cls.fields_of(row, open_matches))
 
 
+class VulnStats(BaseModel):
+    kev_total: int
+    kev_added_7d: int
+    open_matches: int
+    critical_open_matches: int  # open matches whose platform risk severity (app.core.risk) is critical
+
+
 class MatchOut(BaseModel):
     id: uuid.UUID
     asset_id: uuid.UUID
