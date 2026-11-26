@@ -114,3 +114,13 @@ async def release_entry(session: AsyncSession, entry_type: str, value: str, *, n
     """Re-evaluate the allowlisted IOCs a just-deleted (flushed) entry matched; returns how many were restored."""
     rows = await matching_iocs(session, entry_type, value, statuses=("allowlisted",))
     return await _restore_unmatched(session, rows, now=now)
+
+
+async def release_lapsed(session: AsyncSession, *, now: dt.datetime) -> int:
+    """Nightly: restore allowlisted IOCs that no live entry matches any more (their entries expired)."""
+    rows = (
+        await session.execute(
+            select(_C.id, _C.type, _C.value, _C.expires_at).where(_C.status == "allowlisted").order_by(_C.id)
+        )
+    ).all()
+    return await _restore_unmatched(session, rows, now=now)
