@@ -17,7 +17,9 @@ OpenSearch over its REST API with httpx. It is active only when ``settings.opens
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Iterable, Sequence
@@ -26,16 +28,21 @@ from types import TracebackType
 from typing import Any
 
 import httpx
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.core.http import FetchResult, ResponseTooLarge, request_with_retries
 from app.intel.search import sources_column
-from app.models import Ioc
+from app.models import EventOutbox, Ioc, utcnow
+
+logger = logging.getLogger(__name__)
 
 MAPPING_VERSION = 1
 BULK_CHUNK = 500
+INDEXED_EVENTS = ("ioc.created", "ioc.updated")
+CATCH_UP_MARGIN = dt.timedelta(minutes=5)  # clock skew between the rebuild and the dispatcher hosts
+REINDEX_LOCK_KEY = int.from_bytes(hashlib.sha256(b"sentinel:ioc-reindex").digest()[:8], "big", signed=True)
 _INDEX_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,200}$")
 _KEYWORD_FIELDS = (
     "id",
@@ -124,6 +131,12 @@ def document_for(ioc: Any, sources: Sequence[str] | None) -> dict[str, Any]:
         "malware_families": list(ioc.malware_families or []),
         "attack_techniques": list(ioc.attack_techniques or []),
     }
+
+
+def _checked(name: str) -> str:
+    if not _INDEX_NAME.match(name):
+        raise ValueError("invalid OpenSearch index name")
+    return name
 
 
 def _error_type(result: FetchResult) -> str:
@@ -258,6 +271,22 @@ class OpenSearchClient:
             )
         return [self.base_index]
 
+    async def create_index(self, name: str) -> None:
+        """Create a concrete index with the mapping (no alias: a rebuild attaches it once fully loaded)."""
+        await self._request("PUT", f"/{_checked(name)}", json_body=INDEX_BODY)
+
+    async def delete_index(self, name: str) -> None:
+        await self._request("DELETE", f"/{_checked(name)}", allow=(404,))
+
+    async def refresh(self, name: str) -> None:
+        await self._request("POST", f"/{_checked(name)}/_refresh")
+
+    async def swap_alias(self, new_index: str, old_indices: Sequence[str]) -> None:
+        """Point the alias at ``new_index`` only, atomically (a single ``_aliases`` call)."""
+        actions: list[dict[str, Any]] = [{"remove": {"index": name, "alias": self.alias}} for name in old_indices]
+        actions.append({"add": {"index": _checked(new_index), "alias": self.alias}})
+        await self._request("POST", "/_aliases", json_body={"actions": actions})
+
     # ------------------------------------------------------------------ documents
 
     async def index_documents(self, docs: Sequence[dict[str, Any]], *, index: str | None = None) -> BulkResult:
@@ -353,3 +382,75 @@ async def index_iocs(session: AsyncSession, client: OpenSearchClient, ids: Itera
     docs = await load_documents(session, wanted)
     result = await client.index_documents(list(docs.values()))
     return result + await client.delete_documents([str(i) for i in wanted if i not in docs])
+
+
+# --------------------------------------------------------------------------- full rebuild
+
+
+@dataclass(frozen=True)
+class ReindexResult:
+    status: str  # "ok" | "skipped" (another rebuild holds the lock) | "disabled"
+    index: str | None = None
+    indexed: int = 0
+    caught_up: int = 0
+    removed: tuple[str, ...] = ()
+
+
+async def _catch_up_ids(session: AsyncSession, since: dt.datetime) -> list[uuid.UUID]:
+    """IOCs whose outbox events were delivered after ``since`` or are still in flight (possibly written to the
+    index the alias pointed at before the swap)."""
+    rows = await session.execute(
+        select(EventOutbox.entity_id)
+        .where(
+            EventOutbox.event_type.in_(INDEXED_EVENTS),
+            or_(EventOutbox.status == "pending", EventOutbox.processed_at >= since),
+        )
+        .group_by(EventOutbox.entity_id)
+        .order_by(func.min(EventOutbox.id))
+    )
+    ids: list[uuid.UUID] = []
+    for (entity_id,) in rows:
+        try:
+            ids.append(uuid.UUID(entity_id))
+        except ValueError:
+            continue
+    return ids
+
+
+async def reindex_all(
+    session: AsyncSession, client: OpenSearchClient, *, now: dt.datetime | None = None, batch_size: int = 1000
+) -> ReindexResult:
+    """Full rebuild with zero downtime.
+
+    1. fresh concrete index ``<alias>-v1-<UTC stamp>`` with the mapping, loaded from Postgres in id order;
+    2. refresh, then swap the alias to it atomically (searches never see a partial index);
+    3. catch-up: re-sync IOCs whose ``ioc.created``/``ioc.updated`` events were delivered during the load or are
+       still pending, because those writes may have landed in the old index;
+    4. drop the indices the alias pointed at before.
+    A failure before the swap deletes the new index and leaves the alias untouched. A transaction-scoped advisory
+    lock makes concurrent rebuilds skip.
+    """
+    if not await session.scalar(select(func.pg_try_advisory_xact_lock(REINDEX_LOCK_KEY))):
+        return ReindexResult(status="skipped")
+    started = now or utcnow()
+    new_index = f"{client.base_index}-{started.astimezone(dt.UTC):%Y%m%d%H%M%S}"
+    await client.create_index(new_index)
+    try:
+        indexed = 0
+        async for docs in iter_documents(session, batch_size=batch_size):
+            indexed += (await client.index_documents(docs, index=new_index)).indexed
+        await client.refresh(new_index)
+        old = [name for name in await client.alias_indices() if name != new_index]
+        await client.swap_alias(new_index, old)
+    except BaseException:
+        try:
+            await client.delete_index(new_index)
+        except OpenSearchError:
+            logger.warning("could not remove the partial OpenSearch index", extra={"index": new_index})
+        raise
+    caught = await _catch_up_ids(session, started - CATCH_UP_MARGIN)
+    await index_iocs(session, client, caught)
+    for name in old:
+        await client.delete_index(name)
+    logger.info("OpenSearch rebuild finished", extra={"index": new_index, "indexed": indexed, "caught_up": len(caught)})
+    return ReindexResult(status="ok", index=new_index, indexed=indexed, caught_up=len(caught), removed=tuple(old))
