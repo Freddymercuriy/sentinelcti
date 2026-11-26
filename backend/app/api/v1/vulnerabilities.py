@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,11 +16,12 @@ from app.db import get_session
 from app.models import Asset, Vulnerability, VulnerabilityMatch, utcnow
 from app.security.deps import require
 from app.security.rbac import Principal
-from app.vulns.schemas import Severity, VulnStats, VulnSummary
+from app.vulns.schemas import MatchOut, Severity, VulnDetail, VulnStats, VulnSummary
 
 router = APIRouter(prefix="/vulnerabilities", tags=["vulnerabilities"])
 
 KEV_RECENT_DAYS = 7
+CveId = Annotated[str, Path(min_length=9, max_length=32, pattern=r"^[Cc][Vv][Ee]-[0-9]{4}-[0-9]{4,}$")]
 
 
 def _open_matches() -> Any:
@@ -140,3 +141,42 @@ async def vulnerability_stats(
     return VulnStats(
         kev_total=kev_total, kev_added_7d=kev_recent, open_matches=len(open_rows), critical_open_matches=critical
     )
+
+
+def _match_out(match: VulnerabilityMatch, asset: Asset) -> MatchOut:
+    return MatchOut(
+        id=match.id,
+        asset_id=match.asset_id,
+        asset_value=asset.value,
+        asset_type=asset.type,
+        criticality=asset.criticality,
+        match_type=match.match_type,
+        matched_on=match.matched_on,
+        status=match.status,
+        first_matched_at=match.first_matched_at,
+    )
+
+
+async def _get_vulnerability(session: AsyncSession, cve_id: str) -> Vulnerability:
+    row = await session.get(Vulnerability, cve_id.upper())
+    if row is None:
+        raise ApiError(404, "not_found", "Vulnerability not found")
+    return row
+
+
+@router.get("/{cve_id}", response_model=VulnDetail)
+async def get_vulnerability(
+    cve_id: CveId,
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require("vulns:read")),
+) -> VulnDetail:
+    row = await _get_vulnerability(session, cve_id)
+    matches = (
+        await session.execute(
+            select(VulnerabilityMatch, Asset)
+            .join(Asset, Asset.id == VulnerabilityMatch.asset_id)
+            .where(VulnerabilityMatch.cve_id == row.cve_id)
+            .order_by(Asset.criticality.desc(), VulnerabilityMatch.first_matched_at, VulnerabilityMatch.id)
+        )
+    ).all()
+    return VulnDetail.from_row(row, [_match_out(match, asset) for match, asset in matches])

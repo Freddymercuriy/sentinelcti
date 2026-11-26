@@ -76,6 +76,36 @@ class MatchOut(BaseModel):
     first_matched_at: dt.datetime
 
 
+class VulnDetail(VulnSummary):
+    cvss_vector: str | None
+    cwe_ids: list[str]
+    cpe_criteria: list[dict[str, Any]]
+    reference_urls: list[str]
+    kev_required_action: str | None
+    kev_vendor: str | None
+    kev_product: str | None
+    kev_name: str | None
+    matches: list[MatchOut]
+
+    @classmethod
+    def from_row(cls, row: Vulnerability, matches: list[MatchOut]) -> VulnDetail:
+        return cls(
+            **cls.fields_of(row, sum(1 for m in matches if m.status == "open"))
+            | {
+                "description": row.description,
+                "cvss_vector": row.cvss_vector,
+                "cwe_ids": list(row.cwe_ids or []),
+                "cpe_criteria": list(row.cpe_criteria or []),
+                "reference_urls": list(row.reference_urls or []),
+                "kev_required_action": row.kev_required_action,
+                "kev_vendor": row.kev_vendor,
+                "kev_product": row.kev_product,
+                "kev_name": row.kev_name,
+                "matches": matches,
+            }
+        )
+
+
 class MatchUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

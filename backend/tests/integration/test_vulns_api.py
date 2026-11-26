@@ -197,3 +197,72 @@ async def test_stats_count_kev_entries_and_open_matches_by_risk_severity(make_cl
 
     assert r.status_code == 200, r.text
     assert r.json() == {"kev_total": 3, "kev_added_7d": 1, "open_matches": 4, "critical_open_matches": 1}
+
+
+DETAIL_FIELDS = {
+    "cvss_vector",
+    "cwe_ids",
+    "cpe_criteria",
+    "reference_urls",
+    "kev_required_action",
+    "kev_vendor",
+    "kev_product",
+    "kev_name",
+    "matches",
+}
+PAN_CPE = {"criteria": "cpe:2.3:o:paloaltonetworks:pan-os:10.2.0:-:*:*:*:*:*:*", "vulnerable": True}
+
+
+async def test_detail_has_the_full_record_and_matches_with_asset_context(make_client, session):
+    pan_os = await make_vulnerability(
+        session,
+        "CVE-2024-3400",
+        description="A command injection vulnerability in PAN-OS GlobalProtect. " * 8,
+        cwe_ids=["CWE-77"],
+        cpe_criteria=[PAN_CPE],
+        reference_urls=["https://security.paloaltonetworks.com/CVE-2024-3400"],
+        kev=True,
+        kev_required_action="Apply mitigations per vendor instructions.",
+        kev_vendor="Palo Alto Networks",
+        kev_product="PAN-OS",
+        kev_name="Palo Alto Networks PAN-OS Command Injection Vulnerability",
+    )
+    lab = await make_asset(session, type="hostname", value="lab1.example.com", criticality=2)
+    firewall = await make_asset(session, type="ipv4", value="198.51.100.7", criticality=5)
+    lab_match = await make_match(session, pan_os, lab, status="mitigated", match_type="vendor_product")
+    fw_match = await make_match(session, pan_os, firewall, matched_on=PAN_CPE["criteria"])
+    await session.commit()
+    viewer = await make_client("viewer")
+
+    r = await viewer.get("/api/v1/vulnerabilities/cve-2024-3400")
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == SUMMARY_FIELDS | DETAIL_FIELDS
+    assert body["description"] == pan_os.description and len(body["description"]) > 300
+    assert (body["cwe_ids"], body["cpe_criteria"], body["open_matches"]) == (["CWE-77"], [PAN_CPE], 1)
+    assert body["reference_urls"] == ["https://security.paloaltonetworks.com/CVE-2024-3400"]
+    assert (body["kev_vendor"], body["kev_product"]) == ("Palo Alto Networks", "PAN-OS")
+    assert body["kev_required_action"] == "Apply mitigations per vendor instructions."
+    assert body["cvss_vector"] == pan_os.cvss_vector
+    first, second = body["matches"]  # most critical asset first
+    assert {k: v for k, v in first.items() if k != "first_matched_at"} == {
+        "id": str(fw_match.id),
+        "asset_id": str(firewall.id),
+        "asset_value": "198.51.100.7",
+        "asset_type": "ipv4",
+        "criticality": 5,
+        "match_type": "cpe",
+        "matched_on": PAN_CPE["criteria"],
+        "status": "open",
+    }
+    assert dt.datetime.fromisoformat(first["first_matched_at"]) == fw_match.first_matched_at
+    assert (second["id"], second["status"], second["match_type"]) == (str(lab_match.id), "mitigated", "vendor_product")
+
+
+async def test_unknown_or_malformed_cve_ids(make_client):
+    viewer = await make_client("viewer")
+    missing = await viewer.get("/api/v1/vulnerabilities/CVE-2099-0001")
+    assert (missing.status_code, missing.json()["error"]["code"]) == (404, "not_found")
+    malformed = await viewer.get("/api/v1/vulnerabilities/CVE-2024-1")
+    assert (malformed.status_code, malformed.json()["error"]["code"]) == (422, "validation_error")
