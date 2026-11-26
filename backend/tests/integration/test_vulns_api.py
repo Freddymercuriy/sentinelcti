@@ -1,0 +1,137 @@
+"""/api/v1/vulnerabilities (docs/API.md, "Vulnerabilities")."""
+
+import datetime as dt
+from decimal import Decimal
+
+from tests.helpers.factories import make_asset
+from tests.helpers.vulns_factories import make_match, make_vulnerability
+
+NOW = dt.datetime(2026, 11, 25, 10, 0, tzinfo=dt.UTC)
+SUMMARY_FIELDS = {
+    "cve_id",
+    "description",
+    "cvss_score",
+    "cvss_severity",
+    "cvss_version",
+    "kev",
+    "kev_date_added",
+    "kev_due_date",
+    "kev_ransomware",
+    "published",
+    "last_modified",
+    "open_matches",
+}
+
+
+async def catalogue(session):
+    """Four CVEs: two NVD-dated ones, a KEV-only one without dates (NULL last_modified) and an old one."""
+    log4shell = await make_vulnerability(
+        session,
+        "CVE-2021-44228",
+        description="Apache Log4j2 JNDI features do not protect against attacker controlled LDAP endpoints. " * 6,
+        cvss_score=Decimal("10.0"),
+        cvss_severity="critical",
+        kev=True,
+        kev_date_added=dt.date(2021, 12, 10),
+        kev_due_date=dt.date(2021, 12, 24),
+        kev_ransomware="Known",
+        last_modified=NOW - dt.timedelta(days=1),
+    )
+    pan_os = await make_vulnerability(
+        session,
+        "CVE-2024-3400",
+        description="Command injection in the GlobalProtect feature of PAN-OS.",
+        cvss_score=Decimal("10.0"),
+        cvss_severity="critical",
+        kev=True,
+        kev_date_added=(NOW - dt.timedelta(days=2)).date(),
+        last_modified=NOW - dt.timedelta(hours=1),
+    )
+    citrix = await make_vulnerability(
+        session,
+        "CVE-2023-4966",
+        description="Citrix NetScaler buffer overflow (KEV short description).",
+        cvss_version=None,
+        cvss_score=None,
+        cvss_vector=None,
+        cvss_severity=None,
+        published=None,
+        last_modified=None,
+        kev=True,
+        kev_date_added=(NOW - dt.timedelta(days=20)).date(),
+    )
+    old = await make_vulnerability(
+        session,
+        "CVE-2015-3246",
+        description="libuser race condition allows local privilege escalation.",
+        cvss_version="2.0",
+        cvss_score=Decimal("7.2"),
+        cvss_severity="high",
+        last_modified=NOW - dt.timedelta(days=400),
+    )
+    return log4shell, pan_os, citrix, old
+
+
+async def test_vulnerabilities_are_listed_newest_modification_first_with_open_match_counts(make_client, session):
+    log4shell, pan_os, _, _ = await catalogue(session)
+    firewall = await make_asset(session, type="hostname", value="fw1.example.com", criticality=5)
+    web = await make_asset(session, type="hostname", value="web1.example.com")
+    await make_match(session, pan_os, firewall)
+    await make_match(session, log4shell, firewall)
+    await make_match(session, log4shell, web, status="mitigated")
+    await session.commit()
+    viewer = await make_client("viewer")
+
+    r = await viewer.get("/api/v1/vulnerabilities")
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [v["cve_id"] for v in body["items"]] == ["CVE-2024-3400", "CVE-2021-44228", "CVE-2015-3246", "CVE-2023-4966"]
+    assert body["next_cursor"] is None
+    first = body["items"][0]
+    assert set(first) == SUMMARY_FIELDS
+    assert (first["cvss_score"], first["cvss_severity"], first["cvss_version"], first["kev"]) == (
+        10.0,
+        "critical",
+        "3.1",
+        True,
+    )
+    assert first["open_matches"] == 1 and body["items"][1]["open_matches"] == 1
+    log4j = body["items"][1]
+    assert len(log4j["description"]) <= 300 and log4j["description"].endswith("…")
+    assert (log4j["kev_date_added"], log4j["kev_due_date"], log4j["kev_ransomware"]) == (
+        "2021-12-10",
+        "2021-12-24",
+        "Known",
+    )
+    citrix = body["items"][3]
+    assert (citrix["last_modified"], citrix["cvss_score"], citrix["open_matches"]) == (None, None, 0)
+
+
+async def test_keyset_pages_walk_the_whole_list_including_undated_cves(make_client, session):
+    await catalogue(session)
+    for n in range(3):
+        await make_vulnerability(session, f"CVE-2022-000{n + 1}", last_modified=None, published=None)
+    await session.commit()
+    viewer = await make_client("viewer")
+
+    seen, cursor = [], None
+    for _ in range(10):
+        params = {"limit": 2} | ({"cursor": cursor} if cursor else {})
+        body = (await viewer.get("/api/v1/vulnerabilities", params=params)).json()
+        seen += [v["cve_id"] for v in body["items"]]
+        cursor = body["next_cursor"]
+        if cursor is None:
+            break
+
+    assert seen == [
+        "CVE-2024-3400",
+        "CVE-2021-44228",
+        "CVE-2015-3246",
+        "CVE-2023-4966",
+        "CVE-2022-0003",
+        "CVE-2022-0002",
+        "CVE-2022-0001",
+    ]
+    bad = await viewer.get("/api/v1/vulnerabilities", params={"cursor": "not-a-cursor"})
+    assert (bad.status_code, bad.json()["error"]["code"]) == (422, "invalid_cursor")
