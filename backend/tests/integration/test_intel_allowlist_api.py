@@ -6,7 +6,7 @@ import uuid
 import pytest
 from sqlalchemy import func, select, update
 
-from app.intel.sink import indicator_sink
+from app.intel.sink import SINK_LOCK_KEY, indicator_sink
 from app.models import AllowlistEntry, AuditLog, EventOutbox, Ioc
 from tests.helpers.intel_factories import make_allowlist_entry, make_intel_ioc, make_sink_context, obs
 
@@ -269,3 +269,28 @@ async def test_viewer_cannot_delete(make_client, session):
     await session.commit()
     viewer = await make_client("viewer")
     assert (await viewer.delete(f"{URL}/{entry.id}")).status_code == 403
+
+
+# --------------------------------------------------------------------------- contention with feed imports
+
+
+async def test_writes_fail_fast_while_a_feed_import_holds_the_ingest_lock(
+    make_client, session, sessionmaker, monkeypatch
+):
+    from app.api.v1 import allowlist as allowlist_api
+
+    monkeypatch.setattr(allowlist_api, "LOCK_TIMEOUT_MS", 200)
+    entry = await make_allowlist_entry(session, "domain", "benign.example")
+    await session.commit()
+    analyst = await make_client("analyst")
+    async with sessionmaker() as importer:
+        await importer.execute(select(func.pg_advisory_xact_lock(SINK_LOCK_KEY)))  # a running sink batch
+        post = await analyst.post(URL, json={"type": "domain", "value": "new.example", "reason": REASON})
+        delete = await analyst.delete(f"{URL}/{entry.id}")
+        await importer.rollback()
+    for r in (post, delete):
+        assert r.status_code == 503, r.text
+        assert r.json()["error"]["code"] == "busy" and r.headers["retry-after"]
+    assert (
+        await analyst.post(URL, json={"type": "domain", "value": "new.example", "reason": REASON})
+    ).status_code == 201

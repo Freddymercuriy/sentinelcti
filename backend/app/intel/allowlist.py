@@ -21,6 +21,7 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, and_, case, cast, func, literal, null, select, update
 from sqlalchemy.dialects.postgresql import CIDR, INET
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.pagination import escape_like
@@ -33,6 +34,7 @@ from app.models.intel import value_hash
 MIN_CIDR_PREFIX = {4: 8, 6: 16}
 UPDATE_CHUNK = 1000
 IP_TYPES = ("ipv4", "ipv6")
+LOCK_NOT_AVAILABLE = "55P03"  # SQLSTATE raised when lock_timeout expires
 _C = IOC_TABLE.c
 
 
@@ -46,9 +48,21 @@ def canonical_entry_value(entry_type: str, value: str) -> str:
     return canonical
 
 
-async def serialize_with_ingest(session: AsyncSession) -> None:
-    """Take the indicator sink's transaction-scoped advisory lock."""
-    await session.execute(select(func.pg_advisory_xact_lock(SINK_LOCK_KEY)))
+class IngestBusy(Exception):
+    """The indicator sink's lock was not granted within the timeout (a feed import is writing)."""
+
+
+async def serialize_with_ingest(session: AsyncSession, *, timeout_ms: int | None = None) -> None:
+    """Take the indicator sink's transaction-scoped advisory lock; with ``timeout_ms`` the wait is bounded (the
+    ``lock_timeout`` then applies to the rest of the transaction) and ``IngestBusy`` is raised on expiry."""
+    if timeout_ms is not None:
+        await session.execute(select(func.set_config("lock_timeout", f"{int(timeout_ms)}ms", True)))
+    try:
+        await session.execute(select(func.pg_advisory_xact_lock(SINK_LOCK_KEY)))
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) == LOCK_NOT_AVAILABLE:
+            raise IngestBusy from exc
+        raise
 
 
 def candidate_filter(entry_type: str, value: str) -> ColumnElement[bool]:

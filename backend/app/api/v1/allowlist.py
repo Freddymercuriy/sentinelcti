@@ -12,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import ApiError
 from app.core import audit
 from app.db import get_session
-from app.intel.allowlist import apply_entry, canonical_entry_value, release_entry, serialize_with_ingest
+from app.intel.allowlist import (
+    IngestBusy,
+    apply_entry,
+    canonical_entry_value,
+    release_entry,
+    serialize_with_ingest,
+)
 from app.intel.canonical import InvalidIndicator
 from app.intel.schemas import AllowlistCreate, AllowlistOut
 from app.models import AllowlistEntry, utcnow
@@ -20,6 +26,22 @@ from app.security.deps import require
 from app.security.rbac import Principal
 
 router = APIRouter(prefix="/allowlist", tags=["allowlist"])
+
+LOCK_TIMEOUT_MS = 10_000  # longest wait for a running feed batch before answering 503
+RETRY_AFTER_SECONDS = 10
+
+
+async def _lock_ingest(session: AsyncSession) -> None:
+    """Serialize with the indicator sink so a feed batch cannot re-add a value being allowlisted (bounded wait)."""
+    try:
+        await serialize_with_ingest(session, timeout_ms=LOCK_TIMEOUT_MS)
+    except IngestBusy:
+        raise ApiError(
+            503,
+            "busy",
+            "A feed import is writing indicators; retry shortly",
+            headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+        ) from None
 
 
 def _aware(value: dt.datetime | None) -> dt.datetime | None:
@@ -53,7 +75,7 @@ async def create_entry(
     expires_at = _aware(body.expires_at)
     if expires_at is not None and expires_at <= now:
         raise ApiError(422, "invalid_value", "expires_at must be in the future")
-    await serialize_with_ingest(session)  # ingest batches never interleave with allowlist changes
+    await _lock_ingest(session)
     if await session.scalar(
         select(AllowlistEntry.id).where(AllowlistEntry.type == body.type, AllowlistEntry.value == value)
     ):
@@ -87,7 +109,7 @@ async def delete_entry(
     session: AsyncSession = Depends(get_session),
     principal: Principal = Depends(require("allowlist:write")),
 ) -> Response:
-    await serialize_with_ingest(session)
+    await _lock_ingest(session)
     entry = await session.get(AllowlistEntry, entry_id, with_for_update=True)
     if entry is None:
         raise ApiError(404, "not_found", "Allowlist entry not found")
