@@ -110,7 +110,7 @@ async def _detail(session: AsyncSession, ioc: Ioc) -> IocDetail:
         ttl_seconds=ioc.ttl_seconds,
         attributes=ioc.attributes or {},
         stix=ioc.stix or {},
-        sightings=sightings,  # type: ignore[arg-type]
+        sightings=sightings,
     )
 
 

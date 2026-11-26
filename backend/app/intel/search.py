@@ -100,7 +100,7 @@ async def search_iocs(
     keyset = created_keyset(decode_cursor(cursor), Ioc.last_seen, Ioc.id)
     if keyset is not None:
         stmt = stmt.where(keyset)
-    rows = [(ioc, list(sources or [])) for ioc, sources in (await session.execute(stmt)).tuples()]
+    rows = [(ioc, list(sources or [])) for ioc, sources in await session.execute(stmt)]
     next_cursor = None
     if len(rows) > limit:
         last = rows[limit - 1][0]

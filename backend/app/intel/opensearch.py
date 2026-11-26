@@ -313,7 +313,7 @@ class OpenSearchClient:
         ok = BulkResult()
         failed: list[tuple[Action, str]] = []
         for action, item in zip(actions, items, strict=True):
-            body = next(iter(item.values()), {}) if isinstance(item, dict) else {}
+            body: Any = next(iter(item.values()), {}) if isinstance(item, dict) else {}
             error = body.get("error") if isinstance(body, dict) else "malformed"
             if error:
                 failed.append((action, str(error.get("type", "error")) if isinstance(error, dict) else "error"))
