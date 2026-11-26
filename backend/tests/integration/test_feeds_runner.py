@@ -380,3 +380,13 @@ async def test_run_outcomes_are_logged_with_counts_and_sanitized_errors(session,
     assert finished.counts == {"fetched": 1, "created": 1, "updated": 0, "rejected": 0, "allowlisted": 0}
     failure = logged["feed run failed"]
     assert (failure.run_id, failure.status, failure.error) == (str(failed.run_id), "failed", "RuntimeError: feed down")
+
+
+async def test_plugins_are_loaded_for_auxiliary_runs_too(session, registry, realtime, monkeypatch):
+    def load_plugins():  # what discovery does in a fresh worker: the sinks register on import
+        registry.sinks["vulnerability"] = recording_sink()
+
+    monkeypatch.setattr(base, "load_plugins", load_plugins)
+    aux = scripted("nvd", [base.Batch(vulnerabilities=[vuln("CVE-2024-3400")])])()
+    outcome = await runner.run_feed("nvd", connector=aux, now=NOW)
+    assert (outcome.status, outcome.created, outcome.error) == ("success", 1, None)

@@ -162,6 +162,7 @@ async def _run(
     http = client or outbound_client()
     stream: Any = None
     try:
+        base.load_plugins()  # sinks register on import, also for auxiliary (override) runs
         impl = override if override is not None else _registered_connector(key)
         ctx = base.FeedContext(
             source_key=key,
@@ -220,7 +221,6 @@ async def _credentials(session: AsyncSession, source: FeedSource) -> tuple[str |
 
 
 def _registered_connector(key: str) -> base.Connector:
-    base.load_plugins()
     cls = base.CONNECTORS.get(key)
     if cls is None:
         raise FeedRunError(f"no connector registered for feed source '{key}'")
