@@ -5,17 +5,17 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
-from app.api.pagination import Cursor, Limit, Page, decode_cursor, encode_cursor
+from app.api.pagination import Cursor, Limit, Page, decode_cursor, encode_cursor, escape_like
 from app.db import get_session
 from app.models import Vulnerability, VulnerabilityMatch
 from app.security.deps import require
 from app.security.rbac import Principal
-from app.vulns.schemas import VulnSummary
+from app.vulns.schemas import Severity, VulnSummary
 
 router = APIRouter(prefix="/vulnerabilities", tags=["vulnerabilities"])
 
@@ -28,6 +28,10 @@ def _open_matches() -> Any:
         .correlate(Vulnerability)
         .scalar_subquery()
     )
+
+
+def _has_open_match() -> Any:
+    return exists().where(VulnerabilityMatch.cve_id == Vulnerability.cve_id, VulnerabilityMatch.status == "open")
 
 
 def _keyset(cursor: dict[str, Any] | None) -> ColumnElement[bool] | None:
@@ -57,6 +61,12 @@ def _cursor(row: Vulnerability) -> str:
 
 @router.get("", response_model=Page[VulnSummary])
 async def list_vulnerabilities(
+    q: str | None = Query(default=None, min_length=1, max_length=100, description="CVE id or description text"),
+    kev: bool | None = None,
+    min_cvss: float | None = Query(default=None, ge=0, le=10),
+    severity: list[Severity] | None = Query(default=None, description="Repeatable"),
+    matched: bool | None = Query(default=None, description="Has (true) / has no (false) open asset match"),
+    added_after: dt.date | None = Query(default=None, description="Listed in KEV on or after this date"),
     limit: Limit = 50,
     cursor: Cursor = None,
     session: AsyncSession = Depends(get_session),
@@ -67,6 +77,21 @@ async def list_vulnerabilities(
         .order_by(Vulnerability.last_modified.desc().nulls_last(), Vulnerability.cve_id.desc())
         .limit(limit + 1)
     )
+    if q:
+        pattern = f"%{escape_like(q)}%"
+        stmt = stmt.where(
+            or_(Vulnerability.cve_id.ilike(pattern, escape="\\"), Vulnerability.description.ilike(pattern, escape="\\"))
+        )
+    if kev is not None:
+        stmt = stmt.where(Vulnerability.kev.is_(kev))
+    if min_cvss is not None:
+        stmt = stmt.where(Vulnerability.cvss_score >= min_cvss)
+    if severity:
+        stmt = stmt.where(Vulnerability.cvss_severity.in_(severity))
+    if matched is not None:
+        stmt = stmt.where(_has_open_match() if matched else ~_has_open_match())
+    if added_after is not None:
+        stmt = stmt.where(Vulnerability.kev_date_added >= added_after)
     keyset = _keyset(decode_cursor(cursor))
     if keyset is not None:
         stmt = stmt.where(keyset)

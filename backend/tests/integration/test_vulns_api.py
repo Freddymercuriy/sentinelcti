@@ -135,3 +135,48 @@ async def test_keyset_pages_walk_the_whole_list_including_undated_cves(make_clie
     ]
     bad = await viewer.get("/api/v1/vulnerabilities", params={"cursor": "not-a-cursor"})
     assert (bad.status_code, bad.json()["error"]["code"]) == (422, "invalid_cursor")
+
+
+async def ids(client, **params):
+    r = await client.get("/api/v1/vulnerabilities", params=params)
+    assert r.status_code == 200, r.text
+    return [v["cve_id"] for v in r.json()["items"]]
+
+
+async def test_list_filters(make_client, session):
+    log4shell, pan_os, _, _ = await catalogue(session)
+    firewall = await make_asset(session, type="hostname", value="fw1.example.com")
+    await make_match(session, pan_os, firewall)
+    await make_match(session, log4shell, firewall, status="false_positive")
+    await session.commit()
+    analyst = await make_client("analyst")
+
+    assert await ids(analyst, q="cve-2024-34") == ["CVE-2024-3400"]
+    assert await ids(analyst, q="NETSCALER") == ["CVE-2023-4966"]
+    assert await ids(analyst, q="100%") == []  # LIKE wildcards are literal
+    assert await ids(analyst, kev="true") == ["CVE-2024-3400", "CVE-2021-44228", "CVE-2023-4966"]
+    assert await ids(analyst, kev="false") == ["CVE-2015-3246"]
+    assert await ids(analyst, min_cvss="9.5") == ["CVE-2024-3400", "CVE-2021-44228"]
+    assert await ids(analyst, min_cvss="7.2") == ["CVE-2024-3400", "CVE-2021-44228", "CVE-2015-3246"]
+    assert await ids(analyst, severity="high") == ["CVE-2015-3246"]
+    assert await ids(analyst, severity=["high", "critical"]) == ["CVE-2024-3400", "CVE-2021-44228", "CVE-2015-3246"]
+    assert await ids(analyst, matched="true") == ["CVE-2024-3400"]  # open matches only
+    assert await ids(analyst, matched="false") == ["CVE-2021-44228", "CVE-2015-3246", "CVE-2023-4966"]
+    since = (NOW - dt.timedelta(days=20)).date().isoformat()
+    assert await ids(analyst, added_after=since) == ["CVE-2024-3400", "CVE-2023-4966"]  # KEV date, inclusive
+    assert await ids(analyst, kev="true", min_cvss="9", added_after=since) == ["CVE-2024-3400"]
+
+
+async def test_invalid_filters_are_rejected(make_client):
+    analyst = await make_client("analyst")
+    for params in (
+        {"min_cvss": "11"},
+        {"min_cvss": "-1"},
+        {"severity": "severe"},
+        {"added_after": "last week"},
+        {"q": "x" * 101},
+        {"limit": "0"},
+        {"limit": "201"},
+    ):
+        r = await analyst.get("/api/v1/vulnerabilities", params=params)
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "validation_error"), params
