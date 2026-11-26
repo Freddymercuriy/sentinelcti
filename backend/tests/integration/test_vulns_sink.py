@@ -7,11 +7,12 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.feeds import base
-from app.models import EventOutbox, Vulnerability
+from app.models import EventOutbox, Vulnerability, VulnerabilityMatch
 from app.vulns.kev import parse_kev_entry
 from app.vulns.sink import vulnerability_sink
 from app.vulns.stix import stix_id
-from tests.helpers.vulns_factories import get_source, load_fixture
+from tests.helpers.factories import make_asset
+from tests.helpers.vulns_factories import get_source, load_fixture, make_software
 
 NOW = dt.datetime(2026, 11, 25, 10, 0, tzinfo=dt.UTC)
 PAN_CPE = {"criteria": "cpe:2.3:o:paloaltonetworks:pan-os:10.2.0:-:*:*:*:*:*:*", "vulnerable": True}
@@ -170,3 +171,41 @@ async def test_a_cve_first_seen_in_kev_is_created_and_kev_added(session):
         ["citrix"],
         ["netscaleradcandnetscalergateway"],
     )
+
+
+async def test_malformed_observations_are_rejected_and_duplicates_in_a_batch_merge(session):
+    listed = dataclasses.replace(NVD_PAN_OS, kev=True, kev_date_added=dt.date(2024, 4, 12), cvss_score=None)
+    items = [
+        base.VulnerabilityObservation(cve_id="CVE-24-1"),
+        base.VulnerabilityObservation(cve_id="not-a-cve"),
+        dataclasses.replace(NVD_PAN_OS, cve_id="CVE-2024-0001", cvss_score=Decimal("11.0")),
+        NVD_PAN_OS,
+        listed,
+    ]
+
+    counts = await vulnerability_sink(await sink_ctx(session), items)
+
+    assert (counts.created, counts.updated, counts.rejected) == (1, 0, 3)
+    rows = list((await session.execute(select(Vulnerability))).scalars())
+    assert [(r.cve_id, r.cvss_score, r.kev, r.kev_date_added) for r in rows] == [
+        ("CVE-2024-3400", Decimal("10.0"), True, dt.date(2024, 4, 12))
+    ]
+    assert [e.event_type for e in await events(session)] == ["vuln.created", "vuln.kev_added"]
+
+
+async def test_the_batch_cves_are_matched_against_the_asset_inventory(session):
+    firewall = await make_asset(session, type="hostname", value="fw1.example.com", criticality=5)
+    await make_software(session, firewall, "Palo Alto Networks", "PAN-OS", "10.2.0")
+
+    await vulnerability_sink(await sink_ctx(session), [NVD_PAN_OS])
+
+    [match] = list((await session.execute(select(VulnerabilityMatch))).scalars())
+    assert (match.cve_id, match.asset_id, match.match_type, match.status) == (
+        "CVE-2024-3400",
+        firewall.id,
+        "cpe",
+        "open",
+    )
+    assert [e.event_type for e in await events(session)] == ["vuln.created", "vuln.asset_match"]
+    [matched] = await events(session, "vuln.asset_match")
+    assert (matched.payload["asset_id"], matched.payload["match_type"]) == (str(firewall.id), "cpe")

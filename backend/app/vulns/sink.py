@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Sequence
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -23,6 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.events import emit
 from app.feeds.base import SinkContext, SinkCounts, VulnerabilityObservation
 from app.models import Vulnerability
+from app.vulns.common import CVE_ID
+from app.vulns.matching import match_vulnerabilities
 from app.vulns.payloads import kev_payload, vuln_payload
 from app.vulns.stix import stix_vulnerability
 
@@ -30,6 +33,12 @@ AUTHORITATIVE_SOURCE = "nvd"
 FILL_ONLY_FIELDS = frozenset({"description", "cwe_ids"})  # for every source except NVD
 _FIELDS = tuple(f.name for f in dataclasses.fields(VulnerabilityObservation) if f.name != "cve_id")
 _LIST_FIELDS = frozenset({"cwe_ids", "cpe_criteria", "reference_urls"})
+
+
+def _is_valid(obs: VulnerabilityObservation) -> bool:
+    if not isinstance(obs.cve_id, str) or not CVE_ID.match(obs.cve_id):
+        return False
+    return obs.cvss_score is None or Decimal(0) <= obs.cvss_score <= Decimal(10)
 
 
 def _stored_form(name: str, value: Any) -> Any:
@@ -65,7 +74,14 @@ def _new_row(cve_id: str) -> Vulnerability:
 
 async def vulnerability_sink(ctx: SinkContext, items: Sequence[VulnerabilityObservation]) -> SinkCounts:
     counts = SinkCounts()
-    valid = list(items)
+    valid: list[VulnerabilityObservation] = []
+    for obs in items:
+        if _is_valid(obs):
+            valid.append(obs)
+        else:
+            counts.rejected += 1
+    if not valid:
+        return counts
 
     session = ctx.session
     ids = list(dict.fromkeys(obs.cve_id for obs in valid))
@@ -94,6 +110,7 @@ async def vulnerability_sink(ctx: SinkContext, items: Sequence[VulnerabilityObse
         if row.kev and not was_kev.get(cve_id, False):
             await _announce(session, "vuln.kev_added", row, kev_payload(row))
     await session.flush()
+    await match_vulnerabilities(session, [rows[cve_id] for cve_id in ids], now=ctx.now)
 
     counts.created += len(created)
     counts.updated += len(changed - created)
