@@ -1,0 +1,16 @@
+[
+  {
+    "DomainName": "corp.example.com",
+    "PwnCount": 9,
+    "PwnCountExcludingSpamLists": 8,
+    "PwnCountExcludingSpamListsAtLastSubscriptionRenewal": 8,
+    "NextSubscriptionRenewal": "2027-02-14T09:30:00"
+  },
+  {
+    "DomainName": "mail.example.org",
+    "PwnCount": null,
+    "PwnCountExcludingSpamLists": null,
+    "PwnCountExcludingSpamListsAtLastSubscriptionRenewal": null,
+    "NextSubscriptionRenewal": null
+  }
+]
