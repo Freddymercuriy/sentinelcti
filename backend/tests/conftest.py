@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -162,9 +163,15 @@ async def fake_redis():
 async def app(db, fake_redis):
     from app.main import create_app
 
-    application = create_app()
-    async with LifespanManager(application):
-        yield application
+    root = logging.getLogger()
+    saved_level, saved_handlers = root.level, root.handlers[:]
+    application = create_app()  # configure_logging() reconfigures the root logger for the whole process
+    try:
+        async with LifespanManager(application):
+            yield application
+    finally:  # keep later tests independent of whether an earlier test built the app
+        root.setLevel(saved_level)
+        root.handlers[:] = saved_handlers
 
 
 @pytest_asyncio.fixture

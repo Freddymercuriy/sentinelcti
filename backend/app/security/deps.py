@@ -57,7 +57,7 @@ def _check_csrf(request: Request, data: SessionData) -> None:
 
 async def resolve_principal(request: Request) -> Principal | None:
     if hasattr(request.state, "principal"):
-        return request.state.principal  # type: ignore[no-any-return]
+        return request.state.principal
     s = get_settings()
     principal: Principal | None = None
     auth = request.headers.get("authorization", "")

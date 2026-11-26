@@ -58,3 +58,14 @@ def _load_task_modules() -> dict[str, Any]:
 
 
 celery_app.conf.beat_schedule = _load_task_modules()
+
+
+@celery_app.on_after_finalize.connect
+def _refresh_beat_schedule(sender: Celery, **_: Any) -> None:
+    """Collect the schedule again once every module has finished importing.
+
+    The import-time pass above misses a ``tasks`` module that was imported before this one, because that
+    module is still half-initialised at that point. ``celery worker`` and ``celery beat`` finalize the app
+    before they read ``beat_schedule``, so this pass always sees complete modules.
+    """
+    sender.conf.beat_schedule = _load_task_modules()
