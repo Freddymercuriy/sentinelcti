@@ -1,8 +1,12 @@
 """/api/v1/vulnerabilities (docs/API.md, "Vulnerabilities")."""
 
 import datetime as dt
+import uuid
 from decimal import Decimal
 
+from sqlalchemy import select
+
+from app.models import AuditLog, VulnerabilityMatch
 from tests.helpers.factories import make_asset
 from tests.helpers.vulns_factories import make_match, make_vulnerability
 
@@ -266,3 +270,61 @@ async def test_unknown_or_malformed_cve_ids(make_client):
     assert (missing.status_code, missing.json()["error"]["code"]) == (404, "not_found")
     malformed = await viewer.get("/api/v1/vulnerabilities/CVE-2024-1")
     assert (malformed.status_code, malformed.json()["error"]["code"]) == (422, "validation_error")
+
+
+async def test_analysts_triage_a_match_and_the_change_is_audited(make_client, session):
+    pan_os = await make_vulnerability(session, "CVE-2024-3400")
+    log4shell = await make_vulnerability(session, "CVE-2021-44228")
+    firewall = await make_asset(session, type="hostname", value="fw1.example.com", criticality=5)
+    match = await make_match(session, pan_os, firewall)
+    other = await make_match(session, log4shell, firewall)
+    await session.commit()
+    match_id, firewall_id, other_id = match.id, firewall.id, other.id
+    analyst = await make_client("analyst")
+    url = f"/api/v1/vulnerabilities/CVE-2024-3400/matches/{match.id}"
+
+    r = await analyst.patch(url, json={"status": "accepted_risk"})
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["id"], body["status"], body["asset_value"], body["criticality"]) == (
+        str(match.id),
+        "accepted_risk",
+        "fw1.example.com",
+        5,
+    )
+    session.expire_all()
+    assert (await session.get(VulnerabilityMatch, match_id)).status == "accepted_risk"
+    [entry] = list((await session.execute(select(AuditLog).where(AuditLog.action == "vuln_match.update"))).scalars())
+    assert (entry.target_type, entry.target_id, entry.actor_id) == (
+        "vulnerability_match",
+        str(match_id),
+        str(analyst.login.user_id),
+    )
+    assert entry.details == {
+        "cve_id": "CVE-2024-3400",
+        "asset_id": str(firewall_id),
+        "status": {"from": "open", "to": "accepted_risk"},
+    }
+
+    elsewhere = await analyst.patch(
+        f"/api/v1/vulnerabilities/CVE-2024-3400/matches/{other_id}", json={"status": "open"}
+    )
+    unknown = await analyst.patch(
+        f"/api/v1/vulnerabilities/CVE-2024-3400/matches/{uuid.uuid4()}", json={"status": "open"}
+    )
+    assert (elsewhere.status_code, unknown.status_code) == (404, 404)
+    for bad in ({"status": "fixed"}, {"status": "open", "note": "x"}, {}):
+        r = await analyst.patch(url, json=bad)
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "validation_error"), bad
+
+
+async def test_viewers_read_but_cannot_triage_and_service_clients_see_nothing(make_client, session):
+    pan_os = await make_vulnerability(session, "CVE-2024-3400")
+    match = await make_match(session, pan_os, await make_asset(session))
+    await session.commit()
+    viewer, service = await make_client("viewer"), await make_client("service_reader")
+    url = f"/api/v1/vulnerabilities/CVE-2024-3400/matches/{match.id}"
+    assert (await viewer.patch(url, json={"status": "mitigated"})).status_code == 403
+    for path in ("", "/stats", "/CVE-2024-3400"):
+        assert (await service.get(f"/api/v1/vulnerabilities{path}")).status_code == 403

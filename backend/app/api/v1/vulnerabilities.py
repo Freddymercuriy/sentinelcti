@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query
@@ -11,12 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.api.pagination import Cursor, Limit, Page, decode_cursor, encode_cursor, escape_like
+from app.core import audit
 from app.core.risk import score_vulnerability
 from app.db import get_session
 from app.models import Asset, Vulnerability, VulnerabilityMatch, utcnow
 from app.security.deps import require
 from app.security.rbac import Principal
-from app.vulns.schemas import MatchOut, Severity, VulnDetail, VulnStats, VulnSummary
+from app.vulns.schemas import MatchOut, MatchUpdate, Severity, VulnDetail, VulnStats, VulnSummary
 
 router = APIRouter(prefix="/vulnerabilities", tags=["vulnerabilities"])
 
@@ -180,3 +182,40 @@ async def get_vulnerability(
         )
     ).all()
     return VulnDetail.from_row(row, [_match_out(match, asset) for match, asset in matches])
+
+
+@router.patch("/{cve_id}/matches/{match_id}", response_model=MatchOut)
+async def update_match(
+    cve_id: CveId,
+    match_id: uuid.UUID,
+    body: MatchUpdate,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("vulns:write")),
+) -> MatchOut:
+    found = (
+        await session.execute(
+            select(VulnerabilityMatch, Asset)
+            .join(Asset, Asset.id == VulnerabilityMatch.asset_id)
+            .where(VulnerabilityMatch.id == match_id, VulnerabilityMatch.cve_id == cve_id.upper())
+            .with_for_update(of=VulnerabilityMatch)
+        )
+    ).one_or_none()
+    if found is None:
+        raise ApiError(404, "not_found", "Match not found")
+    match, asset = found
+    previous = match.status
+    match.status = body.status
+    await audit.record(
+        session,
+        action="vuln_match.update",
+        actor=principal,
+        target_type="vulnerability_match",
+        target_id=str(match.id),
+        details={
+            "cve_id": match.cve_id,
+            "asset_id": str(match.asset_id),
+            "status": {"from": previous, "to": body.status},
+        },
+    )
+    await session.commit()
+    return _match_out(match, asset)
