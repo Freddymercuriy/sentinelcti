@@ -5,16 +5,15 @@ from __future__ import annotations
 import datetime as dt
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.core import audit
 from app.db import get_session
-from app.intel.allowlist import canonical_entry_value
+from app.intel.allowlist import apply_entry, canonical_entry_value, serialize_with_ingest
 from app.intel.canonical import InvalidIndicator
 from app.intel.schemas import AllowlistCreate, AllowlistOut
-from app.intel.sink import SINK_LOCK_KEY
 from app.models import AllowlistEntry, utcnow
 from app.security.deps import require
 from app.security.rbac import Principal
@@ -26,11 +25,6 @@ def _aware(value: dt.datetime | None) -> dt.datetime | None:
     if value is None:
         return None
     return value.replace(tzinfo=dt.UTC) if value.tzinfo is None else value
-
-
-async def _serialize_with_ingest(session: AsyncSession) -> None:
-    """Same advisory lock as the indicator sink: ingest batches never interleave with allowlist changes."""
-    await session.execute(select(func.pg_advisory_xact_lock(SINK_LOCK_KEY)))
 
 
 @router.get("", response_model=list[AllowlistOut])
@@ -58,7 +52,7 @@ async def create_entry(
     expires_at = _aware(body.expires_at)
     if expires_at is not None and expires_at <= now:
         raise ApiError(422, "invalid_value", "expires_at must be in the future")
-    await _serialize_with_ingest(session)
+    await serialize_with_ingest(session)  # ingest batches never interleave with allowlist changes
     if await session.scalar(
         select(AllowlistEntry.id).where(AllowlistEntry.type == body.type, AllowlistEntry.value == value)
     ):
@@ -68,6 +62,7 @@ async def create_entry(
     )
     session.add(entry)
     await session.flush()
+    allowlisted = await apply_entry(session, entry.type, entry.value, now=now)
     await audit.record(
         session,
         action="allowlist.create",
@@ -78,7 +73,7 @@ async def create_entry(
             "type": entry.type,
             "value": entry.value,
             "expires_at": expires_at.isoformat() if expires_at else None,
-            "allowlisted_iocs": 0,
+            "allowlisted_iocs": allowlisted,
         },
     )
     await session.commit()

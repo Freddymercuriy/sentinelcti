@@ -6,8 +6,9 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from app.models import AllowlistEntry, AuditLog
-from tests.helpers.intel_factories import make_allowlist_entry
+from app.intel.sink import indicator_sink
+from app.models import AllowlistEntry, AuditLog, EventOutbox, Ioc
+from tests.helpers.intel_factories import make_allowlist_entry, make_intel_ioc, make_sink_context, obs
 
 URL = "/api/v1/allowlist"
 NOW = dt.datetime.now(dt.UTC).replace(microsecond=0)
@@ -128,3 +129,78 @@ async def test_duplicates_conflict_after_canonicalization(make_client):
     ).status_code == 201
     r = await analyst.post(URL, json={"type": "domain", "value": "DUP[.]example.", "reason": REASON})
     assert r.status_code == 409 and r.json()["error"]["code"] == "duplicate"
+
+
+# --------------------------------------------------------------------------- retroactive apply
+
+HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+@pytest.fixture
+async def iocs(session):
+    """Active IOCs covering every entry type, near misses, and non-active IOCs that must stay untouched."""
+    specs = {
+        "ip": ("ipv4", "45.61.49.78", {}),
+        "ip_other": ("ipv4", "45.61.50.1", {}),
+        "ip6": ("ipv6", "2606:4700:4700::1111", {}),
+        "corp": ("domain", "corp.example", {}),
+        "vpn": ("domain", "vpn.corp.example", {}),
+        "lookalike": ("domain", "evilcorp.example", {}),
+        "embedded": ("domain", "corp.example.evil.example", {}),
+        "corp_url": ("url", "https://cdn.corp.example/app.js", {}),
+        "ip_url": ("url", "http://45.61.49.78/payload.bin", {}),
+        "feed": ("url", "https://updates.example.com/feed/v2.xml", {}),
+        "feed_other": ("url", "https://updates.example.com/other", {}),
+        "hash": ("sha256", HASH, {}),
+        "fp": ("domain", "fp.corp.example", {"status": "false_positive"}),
+        "expired": ("domain", "old.corp.example", {"status": "expired", "last_seen": NOW - dt.timedelta(days=90)}),
+    }
+    out = {key: await make_intel_ioc(session, t, v, **kw) for key, (t, v, kw) in specs.items()}
+    await session.commit()
+    return out
+
+
+async def statuses(session, iocs):
+    by_id = {row.id: row.status for row in await session.execute(select(Ioc.id, Ioc.status))}
+    return {key: by_id[ioc.id] for key, ioc in iocs.items()}
+
+
+async def updated_events(session):
+    rows = await session.execute(select(EventOutbox).where(EventOutbox.event_type == "ioc.updated"))
+    return {e.entity_id: e.payload for e in rows.scalars()}
+
+
+@pytest.mark.parametrize(
+    ("entry_type", "value", "expected"),
+    [
+        ("ipv4", "45.61.49.78", {"ip"}),
+        ("cidr", "45.61.49.0/24", {"ip"}),  # CIDR entries cover IP indicators (URL hosts: domain_suffix only)
+        ("ipv6", "2606:4700:4700::1111", {"ip6"}),
+        ("cidr", "2606:4700::/32", {"ip6"}),
+        ("domain", "corp.example", {"corp"}),
+        ("domain_suffix", "corp.example", {"corp", "vpn", "corp_url"}),
+        ("url", "https://updates.example.com/feed/v2.xml", {"feed"}),
+        ("url_prefix", "https://updates.example.com/feed", {"feed"}),
+        ("sha256", HASH.upper(), {"hash"}),
+    ],
+)
+async def test_create_allowlists_matching_active_iocs(make_client, session, iocs, entry_type, value, expected):
+    analyst = await make_client("analyst")
+    r = await analyst.post(URL, json={"type": entry_type, "value": value, "reason": REASON})
+    assert r.status_code == 201, r.text
+
+    current = await statuses(session, iocs)
+    assert {key for key, status in current.items() if status == "allowlisted"} == expected
+    assert current["fp"] == "false_positive" and current["expired"] == "expired"
+    assert await updated_events(session) == {str(iocs[k].id): {"ioc_id": str(iocs[k].id)} for k in expected}
+    audit = (await session.execute(select(AuditLog).where(AuditLog.action == "allowlist.create"))).scalars().one()
+    assert audit.details["allowlisted_iocs"] == len(expected)
+
+
+async def test_entries_created_through_the_api_filter_ingest(make_client, session):
+    analyst = await make_client("analyst")
+    r = await analyst.post(URL, json={"type": "domain_suffix", "value": "CORP.example", "reason": REASON})
+    assert r.status_code == 201, r.text
+    ctx = await make_sink_context(session, "urlhaus")
+    counts = await indicator_sink(ctx, [obs("url", "hxxps://cdn.corp[.]example/x.js"), obs("domain", "evil.example")])
+    assert (counts.allowlisted, counts.created) == (1, 1)
