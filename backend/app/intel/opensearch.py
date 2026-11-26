@@ -19,15 +19,20 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from collections.abc import Sequence
+import uuid
+from collections.abc import AsyncIterator, Iterable, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any
 
 import httpx
+from sqlalchemy import Select, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.core.http import FetchResult, ResponseTooLarge, request_with_retries
+from app.intel.search import sources_column
+from app.models import Ioc
 
 MAPPING_VERSION = 1
 BULK_CHUNK = 500
@@ -294,3 +299,57 @@ class OpenSearchClient:
             kinds = ", ".join(sorted({kind for _, kind in failed}))
             raise OpenSearchError(f"OpenSearch bulk: {len(failed)} of {len(actions)} actions failed ({kinds})")
         return ok
+
+
+# --------------------------------------------------------------------------- Postgres -> documents
+
+_DOC_COLUMNS = (
+    Ioc.id,
+    Ioc.type,
+    Ioc.value,
+    Ioc.status,
+    Ioc.confidence,
+    Ioc.tlp,
+    Ioc.first_seen,
+    Ioc.last_seen,
+    Ioc.expires_at,
+    Ioc.tags,
+    Ioc.threat_types,
+    Ioc.malware_families,
+    Ioc.attack_techniques,
+)
+
+
+def _documents_query() -> Select[*tuple[Any, ...]]:
+    return select(*_DOC_COLUMNS, sources_column().label("sources"))
+
+
+async def load_documents(session: AsyncSession, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, dict[str, Any]]:
+    rows = await session.execute(_documents_query().where(Ioc.id.in_(ids)))
+    return {row.id: document_for(row, row.sources) for row in rows}
+
+
+async def iter_documents(session: AsyncSession, *, batch_size: int = 1000) -> AsyncIterator[list[dict[str, Any]]]:
+    """Every IOC as an index document, in id order (keyset pagination, one query per batch)."""
+    after: uuid.UUID | None = None
+    while True:
+        stmt = _documents_query().order_by(Ioc.id).limit(batch_size)
+        if after is not None:
+            stmt = stmt.where(Ioc.id > after)
+        rows = (await session.execute(stmt)).all()
+        if not rows:
+            return
+        yield [document_for(row, row.sources) for row in rows]
+        if len(rows) < batch_size:
+            return
+        after = rows[-1].id
+
+
+async def index_iocs(session: AsyncSession, client: OpenSearchClient, ids: Iterable[uuid.UUID]) -> BulkResult:
+    """Mirror the given IOCs from Postgres: upsert the rows that exist, delete the documents of vanished ones."""
+    wanted = list(dict.fromkeys(ids))
+    if not wanted:
+        return BulkResult()
+    docs = await load_documents(session, wanted)
+    result = await client.index_documents(list(docs.values()))
+    return result + await client.delete_documents([str(i) for i in wanted if i not in docs])
