@@ -331,7 +331,8 @@ async def _finish_success(
     await close_record(session, record, outcome="success", result_summary=_summary(run, batches=batches))
     await session.commit()
     outcome = _outcome(key, run, "success")
-    logger.info("feed run finished", extra={"source_key": key, "run_id": str(run.id), **_summary(run)})
+    # Counts are nested: "created" is a reserved LogRecord attribute and would raise once INFO is enabled.
+    logger.info("feed run finished", extra={"source_key": key, "run_id": str(run.id), "counts": _summary(run)})
     await _announce(outcome)
     return outcome
 

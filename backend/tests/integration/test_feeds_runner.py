@@ -1,6 +1,7 @@
 """Feed runner lifecycle with fake connectors and sinks (no network)."""
 
 import datetime as dt
+import logging
 from types import SimpleNamespace
 
 import httpx
@@ -14,6 +15,13 @@ from app.models import EventOutbox, FeedRun, ProcessingRecord
 from tests.helpers.vulns_factories import get_source, make_feed_run, make_user, set_integration_secret
 
 NOW = dt.datetime(2026, 11, 25, 10, 0, tzinfo=dt.UTC)
+
+
+@pytest.fixture(autouse=True)
+def info_logging(caplog):
+    """``create_app()`` switches logging to INFO for the rest of the session; behave the same in any order."""
+    caplog.set_level(logging.INFO)
+    return caplog
 
 
 @pytest.fixture
@@ -357,3 +365,18 @@ async def test_auxiliary_connector_runs_leave_schedule_cursor_and_health_alone(s
     assert await failed_events(session) == []
     run = await session.get(FeedRun, outcome.run_id)
     assert (run.status, run.error) == ("failed", "RuntimeError: nvd down")
+
+
+async def test_run_outcomes_are_logged_with_counts_and_sanitized_errors(session, registry, realtime, info_logging):
+    registry.sinks["vulnerability"] = recording_sink()
+    registry.connectors["cisa_kev"] = scripted("cisa_kev", [base.Batch(vulnerabilities=[vuln("CVE-2024-3400")])])
+    ok = await runner.run_feed("cisa_kev", now=NOW)
+    registry.connectors["cisa_kev"] = scripted("cisa_kev", [RuntimeError("feed down")])
+    failed = await runner.run_feed("cisa_kev", now=NOW)
+
+    logged = {r.getMessage(): r for r in info_logging.records if r.name == "app.feeds.runner"}
+    finished = logged["feed run finished"]
+    assert (finished.source_key, finished.run_id) == ("cisa_kev", str(ok.run_id))
+    assert finished.counts == {"fetched": 1, "created": 1, "updated": 0, "rejected": 0, "allowlisted": 0}
+    failure = logged["feed run failed"]
+    assert (failure.run_id, failure.status, failure.error) == (str(failed.run_id), "failed", "RuntimeError: feed down")
