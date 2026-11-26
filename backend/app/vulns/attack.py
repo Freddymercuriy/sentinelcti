@@ -9,12 +9,30 @@ than removing, and stored IOC/alert tags may still reference old ids.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Any
 
-from app.vulns.common import FeedFormatError, clean_text
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.http import outbound_client
+from app.db import get_sessionmaker
+from app.models import AttackTechnique
+from app.vulns.common import FeedFormatError, Sleep, clean_text, get_json
+
+if TYPE_CHECKING:
+    import httpx
+
+logger = logging.getLogger(__name__)
+
+ATTACK_URL = (
+    "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json"
+)
+MAX_BUNDLE_BYTES = 200 * 1024 * 1024  # the bundle is ~55 MB and grows with every release
 TECHNIQUE_ID = re.compile(r"^T\d{4}(\.\d{3})?$")
 KILL_CHAIN = "mitre-attack"
 
@@ -85,3 +103,62 @@ def parse_bundle(doc: Any) -> tuple[list[Technique], int]:
     if not techniques:
         raise FeedFormatError("ATT&CK bundle contains no techniques")
     return sorted(techniques.values(), key=lambda t: t.id), rejected
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    fetched: int  # attack-pattern objects in the bundle
+    created: int
+    updated: int
+    rejected: int  # attack-patterns without a usable ATT&CK id or name
+
+    def as_dict(self) -> dict[str, int]:
+        return asdict(self)
+
+
+def _columns(technique: Technique) -> dict[str, Any]:
+    return {
+        "name": technique.name,
+        "tactics": list(technique.tactics),
+        "is_subtechnique": technique.is_subtechnique,
+        "deprecated": technique.deprecated,
+        "url": technique.url,
+        "attack_version": technique.attack_version,
+    }
+
+
+async def upsert_techniques(session: AsyncSession, techniques: Sequence[Technique]) -> tuple[int, int]:
+    """Insert new and update changed techniques (the caller commits); returns ``(created, updated)``."""
+    existing = {row.id: row for row in await session.scalars(select(AttackTechnique))}
+    created = updated = 0
+    for technique in techniques:
+        values = _columns(technique)
+        row = existing.get(technique.id)
+        if row is None:
+            session.add(AttackTechnique(id=technique.id, **values))
+            created += 1
+        elif any(getattr(row, name) != value for name, value in values.items()):
+            for name, value in values.items():
+                setattr(row, name, value)
+            updated += 1
+    return created, updated
+
+
+async def sync_attack(
+    *, client: httpx.AsyncClient | None = None, url: str = ATTACK_URL, sleep: Sleep = asyncio.sleep
+) -> SyncResult:
+    """Download the enterprise-attack bundle and upsert the catalogue in one transaction."""
+    http = client or outbound_client()
+    try:
+        doc = await get_json(http, url, headers={"Accept": "application/json"}, sleep=sleep, max_bytes=MAX_BUNDLE_BYTES)
+    finally:
+        if client is None:
+            await http.aclose()
+    techniques, rejected = parse_bundle(doc)
+    del doc
+    async with get_sessionmaker()() as session:
+        created, updated = await upsert_techniques(session, techniques)
+        await session.commit()
+    result = SyncResult(fetched=len(techniques) + rejected, created=created, updated=updated, rejected=rejected)
+    logger.info("ATT&CK catalogue synced", extra={"counts": result.as_dict()})
+    return result
