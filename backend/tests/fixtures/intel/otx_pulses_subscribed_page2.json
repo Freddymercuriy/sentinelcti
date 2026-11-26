@@ -1,0 +1,59 @@
+{
+    "results": [
+        {
+            "id": "6743f1d09c8e2a5b4d1f0e77",
+            "name": "Amber pulse: targeted intrusion set",
+            "description": "Shared under TLP:AMBER with the subscribed group.",
+            "author_name": "PartnerCERT",
+            "modified": "2026-11-24T18:01:55.002000",
+            "created": "2026-11-24T18:01:55.002000",
+            "revision": 1,
+            "tlp": "amber",
+            "public": 0,
+            "adversary": "UNC0000",
+            "indicators": [
+                {
+                    "id": 3688000001,
+                    "indicator": "185.220.101.42",
+                    "type": "IPv4",
+                    "created": "2026-11-24T18:01:55",
+                    "content": "",
+                    "title": "",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": "command_and_control"
+                },
+                {
+                    "id": 3688000002,
+                    "indicator": "10.20.30.40",
+                    "type": "IPv4",
+                    "created": "2026-11-24T18:01:55",
+                    "content": "",
+                    "title": "Internal staging host",
+                    "description": "",
+                    "expiration": null,
+                    "is_active": 1,
+                    "role": null
+                }
+            ],
+            "tags": [
+                "apt"
+            ],
+            "targeted_countries": [],
+            "malware_families": [],
+            "attack_ids": [],
+            "references": [],
+            "industries": [],
+            "extract_source": [],
+            "more_indicators": false
+        }
+    ],
+    "count": 3,
+    "prefetch_pulse_ids": false,
+    "t": 0,
+    "t2": 0.0041,
+    "t3": 1.9121,
+    "previous": "https://otx.alienvault.com/api/v1/pulses/subscribed?limit=50&modified_since=2026-11-24T12%3A00%3A00&page=1",
+    "next": null
+}

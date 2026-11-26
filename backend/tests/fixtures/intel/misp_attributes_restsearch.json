@@ -1,0 +1,316 @@
+{
+    "response": {
+        "Attribute": [
+            {
+                "id": "1544021",
+                "event_id": "2381",
+                "object_id": "0",
+                "object_relation": null,
+                "category": "Network activity",
+                "type": "ip-dst",
+                "to_ids": true,
+                "uuid": "5f1c7e0a-2b3d-4c5e-8f90-a1b2c3d4e5f6",
+                "timestamp": "1795597200",
+                "distribution": "5",
+                "sharing_group_id": "0",
+                "comment": "C2 reported by Jane Analyst (jane.analyst@example.org)",
+                "deleted": false,
+                "disable_correlation": false,
+                "first_seen": null,
+                "last_seen": null,
+                "value": "185.225.74.12",
+                "Event": {
+                    "org_id": "1",
+                    "distribution": "1",
+                    "id": "2381",
+                    "info": "Emotet epoch 5 C2 list - shared by Jane Analyst",
+                    "orgc_id": "2",
+                    "uuid": "a3c1b2d4-6e7f-4a8b-9c0d-1e2f3a4b5c6d"
+                },
+                "Tag": [
+                    {
+                        "id": "2",
+                        "name": "tlp:green",
+                        "colour": "#339900",
+                        "numerical_value": null,
+                        "is_galaxy": false,
+                        "local": 0
+                    },
+                    {
+                        "id": "88",
+                        "name": "misp-galaxy:malpedia=\"Emotet\"",
+                        "colour": "#0088cc",
+                        "numerical_value": null,
+                        "is_galaxy": true,
+                        "local": 0
+                    },
+                    {
+                        "id": "91",
+                        "name": "misp-galaxy:mitre-attack-pattern=\"Application Layer Protocol - T1071\"",
+                        "colour": "#0088cc",
+                        "numerical_value": null,
+                        "is_galaxy": true,
+                        "local": 0
+                    }
+                ]
+            },
+            {
+                "id": "1544022",
+                "event_id": "2381",
+                "object_id": "0",
+                "object_relation": null,
+                "category": "Network activity",
+                "type": "ip-src|port",
+                "to_ids": true,
+                "uuid": "6a2d8f1b-3c4e-4d5f-9a01-b2c3d4e5f6a7",
+                "timestamp": "1795595400",
+                "distribution": "5",
+                "sharing_group_id": "0",
+                "comment": "",
+                "deleted": false,
+                "disable_correlation": false,
+                "first_seen": "2026-11-24T21:00:00.000000+00:00",
+                "last_seen": "2026-11-25T08:00:00.000000+00:00",
+                "value": "45.142.212.61|8443",
+                "Event": {
+                    "org_id": "1",
+                    "distribution": "1",
+                    "id": "2381",
+                    "info": "Emotet epoch 5 C2 list - shared by Jane Analyst",
+                    "orgc_id": "2",
+                    "uuid": "a3c1b2d4-6e7f-4a8b-9c0d-1e2f3a4b5c6d"
+                },
+                "Tag": [
+                    {
+                        "id": "2",
+                        "name": "tlp:green",
+                        "colour": "#339900",
+                        "numerical_value": null,
+                        "is_galaxy": false,
+                        "local": 0
+                    }
+                ]
+            },
+            {
+                "id": "1544023",
+                "event_id": "2382",
+                "object_id": "0",
+                "object_relation": null,
+                "category": "Network activity",
+                "type": "domain|ip",
+                "to_ids": true,
+                "uuid": "7b3e9a2c-4d5f-4e60-8b12-c3d4e5f6a7b8",
+                "timestamp": "1795594500",
+                "distribution": "1",
+                "sharing_group_id": "0",
+                "comment": "",
+                "deleted": false,
+                "disable_correlation": false,
+                "first_seen": null,
+                "last_seen": null,
+                "value": "secure-docs.example.net|91.92.240.17",
+                "Event": {
+                    "org_id": "1",
+                    "distribution": "1",
+                    "id": "2382",
+                    "info": "Phishing campaign against finance sector",
+                    "orgc_id": "3",
+                    "uuid": "b4d2c3e5-7f80-4b9c-8d1e-2f3a4b5c6d7e"
+                },
+                "Tag": [
+                    {
+                        "id": "5",
+                        "name": "tlp:amber",
+                        "colour": "#FFC000",
+                        "numerical_value": null,
+                        "is_galaxy": false,
+                        "local": 0
+                    },
+                    {
+                        "id": "120",
+                        "name": "phishing",
+                        "colour": "#a1a1a1",
+                        "numerical_value": null,
+                        "is_galaxy": false,
+                        "local": 0
+                    },
+                    {
+                        "id": "121",
+                        "name": "osint:source-type=\"blog-post\"",
+                        "colour": "#00223b",
+                        "numerical_value": null,
+                        "is_galaxy": false,
+                        "local": 0
+                    }
+                ]
+            },
+            {
+                "id": "1544024",
+                "event_id": "2382",
+                "object_id": "0",
+                "object_relation": null,
+                "category": "Payload delivery",
+                "type": "url",
+                "to_ids": true,
+                "uuid": "8c4fab3d-5e60-4f71-9c23-d4e5f6a7b8c9",
+                "timestamp": "1795592700",
+                "distribution": "1",
+                "sharing_group_id": "0",
+                "comment": "",
+                "deleted": false,
+                "disable_correlation": false,
+                "first_seen": null,
+                "last_seen": null,
+                "value": "https://secure-docs.example.net/view/statement.html",
+                "Event": {
+                    "org_id": "1",
+                    "distribution": "1",
+                    "id": "2382",
+                    "info": "Phishing campaign against finance sector",
+                    "orgc_id": "3",
+                    "uuid": "b4d2c3e5-7f80-4b9c-8d1e-2f3a4b5c6d7e"
+                },
+                "Tag": [
+                    {
+                        "id": "5",
+                        "name": "tlp:amber",
+                        "colour": "#FFC000",
+                        "numerical_value": null,
+                        "is_galaxy": false,
+                        "local": 0
+                    }
+                ]
+            },
+            {
+                "id": "1544025",
+                "event_id": "2383",
+                "object_id": "0",
+                "object_relation": null,
+                "category": "Payload delivery",
+                "type": "filename|sha256",
+                "to_ids": true,
+                "uuid": "9d50bc4e-6f71-4082-8d34-e5f6a7b8c9d0",
+                "timestamp": "1795590000",
+                "distribution": "1",
+                "sharing_group_id": "0",
+                "comment": "",
+                "deleted": false,
+                "disable_correlation": false,
+                "first_seen": null,
+                "last_seen": null,
+                "value": "Payroll_Hans_Mueller.xlsm|cca1a1f85ee5c99d124bd9df98342eae40343b8757838bb7f1e1385fe8b836d8",
+                "Event": {
+                    "org_id": "1",
+                    "distribution": "1",
+                    "id": "2383",
+                    "info": "Maldoc wave",
+                    "orgc_id": "3",
+                    "uuid": "c5e3d4f6-8091-4cad-9e2f-3a4b5c6d7e8f"
+                },
+                "Tag": [
+                    {
+                        "id": "1",
+                        "name": "tlp:white",
+                        "colour": "#ffffff",
+                        "numerical_value": null,
+                        "is_galaxy": false,
+                        "local": 0
+                    }
+                ]
+            },
+            {
+                "id": "1544026",
+                "event_id": "2383",
+                "object_id": "0",
+                "object_relation": null,
+                "category": "Payload delivery",
+                "type": "email-src",
+                "to_ids": true,
+                "uuid": "ae61cd5f-7082-4193-9e45-f6a7b8c9d0e1",
+                "timestamp": "1795590000",
+                "distribution": "1",
+                "sharing_group_id": "0",
+                "comment": "",
+                "deleted": false,
+                "disable_correlation": false,
+                "first_seen": null,
+                "last_seen": null,
+                "value": "hans.mueller@example.de",
+                "Event": {
+                    "org_id": "1",
+                    "distribution": "1",
+                    "id": "2383",
+                    "info": "Maldoc wave",
+                    "orgc_id": "3",
+                    "uuid": "c5e3d4f6-8091-4cad-9e2f-3a4b5c6d7e8f"
+                },
+                "Tag": []
+            },
+            {
+                "id": "1544027",
+                "event_id": "2384",
+                "object_id": "0",
+                "object_relation": null,
+                "category": "Network activity",
+                "type": "hostname",
+                "to_ids": true,
+                "uuid": "bf72de60-8193-42a4-8f56-a7b8c9d0e1f2",
+                "timestamp": "1795588200",
+                "distribution": "0",
+                "sharing_group_id": "0",
+                "comment": "",
+                "deleted": false,
+                "disable_correlation": false,
+                "first_seen": null,
+                "last_seen": null,
+                "value": "beacon.red-team-infra.example.com",
+                "Event": {
+                    "org_id": "1",
+                    "distribution": "0",
+                    "id": "2384",
+                    "info": "Restricted: ongoing incident",
+                    "orgc_id": "1",
+                    "uuid": "d6f4e507-91a2-4dbe-8f30-4b5c6d7e8f90"
+                },
+                "Tag": [
+                    {
+                        "id": "4",
+                        "name": "tlp:red",
+                        "colour": "#CC0033",
+                        "numerical_value": null,
+                        "is_galaxy": false,
+                        "local": 0
+                    }
+                ]
+            },
+            {
+                "id": "1544028",
+                "event_id": "2384",
+                "object_id": "0",
+                "object_relation": null,
+                "category": "Network activity",
+                "type": "AS",
+                "to_ids": true,
+                "uuid": "c083ef71-92a4-43b5-9067-b8c9d0e1f2a3",
+                "timestamp": "1795588200",
+                "distribution": "0",
+                "sharing_group_id": "0",
+                "comment": "",
+                "deleted": false,
+                "disable_correlation": false,
+                "first_seen": null,
+                "last_seen": null,
+                "value": "AS9009",
+                "Event": {
+                    "org_id": "1",
+                    "distribution": "0",
+                    "id": "2384",
+                    "info": "Restricted: ongoing incident",
+                    "orgc_id": "1",
+                    "uuid": "d6f4e507-91a2-4dbe-8f30-4b5c6d7e8f90"
+                },
+                "Tag": []
+            }
+        ]
+    }
+}
