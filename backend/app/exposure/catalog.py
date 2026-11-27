@@ -87,9 +87,7 @@ def _upsert(rows: list[dict[str, Any]]) -> Any:
 
 async def upsert_breach(session: AsyncSession, record: BreachRecord) -> Breach:
     await session.execute(_upsert([_row(record)]))
-    breach = await session.get(Breach, record.name, populate_existing=True)
-    assert breach is not None  # noqa: S101 - just upserted in this transaction
-    return breach
+    return await session.get_one(Breach, record.name, populate_existing=True)
 
 
 async def sync_breaches(session: AsyncSession, *, client: HibpClient | None = None) -> dict[str, int]:
