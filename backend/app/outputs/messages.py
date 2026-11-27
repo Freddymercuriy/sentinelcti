@@ -50,6 +50,8 @@ class Message:
     asset: str | None = None
     attack_techniques: tuple[str, ...] = ()
     details: dict[str, Any] = field(default_factory=dict)
+    # (filename, bytes, mime) — only the email channel uses attachments (opt-in report files).
+    attachments: tuple[tuple[str, bytes, str], ...] = field(default=(), repr=False, compare=False)
 
     def as_payload(self) -> dict[str, Any]:
         """JSON summary sent to webhooks and Splunk (``details`` only when present)."""
