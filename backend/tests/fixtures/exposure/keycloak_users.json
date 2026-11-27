@@ -1,0 +1,23 @@
+[
+  {
+    "id": "6f1e2a8c-3b0d-4c55-9f4e-2d7a9c1b5e30",
+    "username": "jane.doe",
+    "firstName": "Jane",
+    "lastName": "Doe",
+    "email": "jane.doe@corp.example.com",
+    "emailVerified": true,
+    "createdTimestamp": 1700000000000,
+    "enabled": true,
+    "totp": false,
+    "disableableCredentialTypes": [],
+    "requiredActions": [],
+    "notBefore": 0,
+    "access": {
+      "manageGroupMembership": true,
+      "view": true,
+      "mapRoles": true,
+      "impersonate": false,
+      "manage": true
+    }
+  }
+]

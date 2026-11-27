@@ -1,0 +1,8 @@
+{
+  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJ0ZXN0LWtpZCJ9.eyJleHAiOjE3OTk5OTk5OTksImlhdCI6MTc5OTk5OTY5OSwianRpIjoiOGQ0ZjU1ZTEtMjFkYi00ZDdlLWE4YjEtOWM2YzM1ZjMwYjE3IiwiaXNzIjoiaHR0cHM6Ly9zc28uY29ycC5leGFtcGxlLmNvbS9yZWFsbXMvY29ycCIsInN1YiI6IjFhMmIzYzRkLTVlNmYtNDc4OC05OWFhLWJiY2NkZGVlZmYwMCIsInR5cCI6IkJlYXJlciIsImF6cCI6InNlbnRpbmVsLXJlc2V0In0.c2lnbmF0dXJl",
+  "expires_in": 300,
+  "refresh_expires_in": 0,
+  "token_type": "Bearer",
+  "not-before-policy": 0,
+  "scope": "email profile"
+}
