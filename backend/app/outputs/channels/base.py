@@ -84,9 +84,12 @@ def http_failure(service: str, result: FetchResult, detail: str = "") -> Deliver
     return DeliveryError(f"{service} returned HTTP {result.status_code}{suffix}")
 
 
+ConfigModel = type[BaseModel]
+
+
 class Channel(ABC):
     type: ClassVar[str]
-    config_model: ClassVar[type[BaseModel]]
+    config_model: ClassVar[ConfigModel]
     secret_required: ClassVar[bool] = False
     accepts_secret: ClassVar[bool] = True
 
@@ -96,7 +99,7 @@ class Channel(ABC):
 
     @classmethod
     async def validate_config(cls, config: Mapping[str, Any] | None, secret: str | None) -> dict[str, Any]:
-        model = parse_config(cls.config_model, config)
+        model: BaseModel = parse_config(cls.config_model, config)
         cls.check_secret(secret or None)
         await cls.check_destination(model, secret or None)
         return model.model_dump(exclude_none=True)
