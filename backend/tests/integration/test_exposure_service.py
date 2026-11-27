@@ -421,3 +421,19 @@ async def test_run_check_returns_none_for_refused_checks(session):
     assert await service.run_check(session, asset.id, record.id) is None
     stored = await session.get(ProcessingRecord, record.id, populate_existing=True)
     assert stored.outcome == "failed"
+
+
+async def test_unknown_breach_lookups_are_capped_and_names_validated(session, published):
+    asset = await monitored_domain(session)
+    await hibp_key(session)
+    record = await hibp_record(session, asset)
+    await session.commit()
+    names = [f"Unknown{i:03d}" for i in range(service.MAX_BREACH_LOOKUPS + 5)] + ["../admin"]
+    with respx.mock() as router:
+        router.get(f"{HIBP}/breacheddomain/{DOMAIN}").respond(200, json={"jane.doe": names})
+        lookups = router.get(url__regex=rf"^{HIBP}/breach/.+").respond(404)
+
+        result = await service.check_domain(session, asset.id, record)
+
+    assert lookups.call_count == service.MAX_BREACH_LOOKUPS
+    assert (result.outcome, result.summary["unresolved"]) == ("partial", len(names))

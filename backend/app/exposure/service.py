@@ -103,9 +103,8 @@ async def _resolve_breaches(session: AsyncSession, client: hibp.HibpClient, name
     if not names:
         return {}
     known = {b.name: b for b in (await session.scalars(select(Breach).where(Breach.name.in_(names)))).all()}
-    for name in sorted(names - known.keys())[:MAX_BREACH_LOOKUPS]:
-        if not hibp.BREACH_NAME_RE.fullmatch(name):
-            continue
+    unknown = sorted(name for name in names - known.keys() if hibp.BREACH_NAME_RE.fullmatch(name))
+    for name in unknown[:MAX_BREACH_LOOKUPS]:
         try:
             found = await client.breach(name)
         except hibp.HibpError as exc:

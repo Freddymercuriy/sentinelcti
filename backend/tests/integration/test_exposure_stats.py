@@ -94,3 +94,14 @@ async def test_empty_database(session):
 
     assert (result.open, result.new_7d, result.top_breaches) == (0, 0, [])
     assert set(result.by_status.values()) == {0}
+
+
+async def test_counters_match_the_dashboard_summary(session):
+    from app.alerting import dashboard
+
+    await seeded(session)
+
+    ours = await stats.exposure_stats(session, NOW)
+    theirs = (await dashboard.summary(session, now=NOW)).exposures
+
+    assert (ours.open, ours.new_7d) == (theirs.open, theirs.new_7d)
