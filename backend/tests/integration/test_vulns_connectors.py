@@ -42,7 +42,8 @@ async def test_a_kev_run_goes_through_the_registered_connector_and_sink(session,
     kev_rows = select(func.count()).select_from(Vulnerability).where(Vulnerability.kev.is_(True))
     assert await session.scalar(kev_rows) == 6
     types = list((await session.execute(select(EventOutbox.event_type))).scalars())
-    assert (types.count("vuln.created"), types.count("vuln.kev_added")) == (6, 6)
+    # Only CVE-2026-132224, listed the day before NOW, is announced; the other five are catalogue history.
+    assert (types.count("vuln.created"), types.count("vuln.kev_added")) == (6, 1)
     assert (await get_source(session, "cisa_kev")).cursor["catalog_version"] == "2026.11.24"
 
     again = await run_feed("cisa_kev", now=NOW + dt.timedelta(hours=1))

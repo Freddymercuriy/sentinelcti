@@ -149,7 +149,7 @@ SINKS: dict[str, Sink] = {}
 
 
 def register_connector[C](cls: C) -> C:
-    CONNECTORS[cls.key] = cls  # type: ignore[attr-defined]
+    CONNECTORS[cls.key] = cls  # type: ignore[attr-defined,assignment]
     return cls
 
 

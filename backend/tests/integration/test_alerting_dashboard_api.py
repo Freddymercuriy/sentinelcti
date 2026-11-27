@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from decimal import Decimal
 
 import pytest
 
@@ -14,6 +15,32 @@ PATHS = ["/api/v1/dashboard/summary", "/api/v1/dashboard/timeseries?metric=alert
 
 def utcnow() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
+
+
+async def test_summary_numbers_match_the_module_stats_endpoints(make_client, session):
+    """The dashboard reuses each module's own counters, so a card never contradicts the module's page."""
+    now = utcnow()
+    kiosk = await make_asset(session, type="hostname", value="kiosk01.example.com", criticality=1)
+    # CVSS 9.1 on a criticality-1 asset is not a critical risk; a KEV listing exactly 7 days old is not "added_7d".
+    await make_vulnerability(session, "CVE-2024-6387", cvss_score=Decimal("9.1"))
+    await make_vulnerability(
+        session, "CVE-2023-20198", cvss_score=Decimal("5.0"), kev=True, kev_date_added=now.date() - dt.timedelta(days=7)
+    )
+    await make_vuln_match(session, cve_id="CVE-2024-6387", asset_id=kiosk.id)
+    await make_vuln_match(session, cve_id="CVE-2023-20198", asset_id=kiosk.id)
+    # New to the platform now, although the feed first saw it three days ago.
+    await make_ioc(session, type="ipv4", value="203.0.113.45", last_seen=now - dt.timedelta(days=3))
+    await session.commit()
+
+    client = await make_client("viewer")
+    summary = (await client.get("/api/v1/dashboard/summary")).json()
+    vuln_stats = (await client.get("/api/v1/vulnerabilities/stats")).json()
+    ioc_stats = (await client.get("/api/v1/iocs/stats")).json()
+
+    assert summary["vulns"] == vuln_stats
+    assert summary["iocs"]["active"] == ioc_stats["active"] == 1
+    assert summary["iocs"]["new_24h"] == ioc_stats["new_24h"] == 1
+    assert {kind: n for kind, n in summary["iocs"]["by_type"].items() if n} == ioc_stats["by_type"]
 
 
 async def test_summary_returns_the_documented_shape(make_client, session):

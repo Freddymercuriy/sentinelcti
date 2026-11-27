@@ -19,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.pagination import created_cursor, created_keyset, decode_cursor, escape_like
 from app.models import FeedSource, Ioc, IocSighting
 
+NEW_IOC_HOURS = 24
+
 
 @dataclass(frozen=True)
 class IocFilters:
@@ -116,14 +118,21 @@ async def sources_for(session: AsyncSession, ioc: Ioc) -> list[str]:
     return list(await session.scalar(select(sources_column()).where(Ioc.id == ioc.id)) or [])
 
 
-async def stats(session: AsyncSession, now: dt.datetime) -> dict[str, Any]:
-    active = await session.scalar(select(func.count()).select_from(Ioc).where(Ioc.status == "active"))
-    new_24h = await session.scalar(
-        select(func.count()).select_from(Ioc).where(Ioc.created_at >= now - dt.timedelta(hours=24))
-    )
-    by_type = await session.execute(
+async def active_by_type(session: AsyncSession) -> dict[str, int]:
+    """Active IOCs per type, types with none omitted: ``/iocs/stats`` ``by_type`` and the dashboard."""
+    rows = await session.execute(
         select(Ioc.type, func.count()).where(Ioc.status == "active").group_by(Ioc.type).order_by(Ioc.type)
     )
+    return {t: int(n) for t, n in rows.all()}
+
+
+async def created_since(session: AsyncSession, since: dt.datetime) -> int:
+    """IOCs new to the platform since ``since``, any status: ``/iocs/stats`` ``new_24h`` and the dashboard."""
+    return int(await session.scalar(select(func.count()).select_from(Ioc).where(Ioc.created_at >= since)) or 0)
+
+
+async def stats(session: AsyncSession, now: dt.datetime) -> dict[str, Any]:
+    by_type = await active_by_type(session)
     by_source = await session.execute(
         select(FeedSource.key, func.count(func.distinct(IocSighting.ioc_id)))
         .join(IocSighting, IocSighting.source_id == FeedSource.id)
@@ -133,9 +142,9 @@ async def stats(session: AsyncSession, now: dt.datetime) -> dict[str, Any]:
         .order_by(FeedSource.key)
     )
     return {
-        "active": int(active or 0),
-        "new_24h": int(new_24h or 0),
-        "by_type": {t: int(n) for t, n in by_type.all()},
+        "active": sum(by_type.values()),
+        "new_24h": await created_since(session, now - dt.timedelta(hours=NEW_IOC_HOURS)),
+        "by_type": by_type,
         "by_source": {k: int(n) for k, n in by_source.all()},
     }
 

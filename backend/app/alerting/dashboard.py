@@ -6,11 +6,10 @@ exposures, feed_sources (+ integrations for key presence). Definitions, kept ide
 
 * alerts: ``open_by_severity`` counts new | acknowledged | in_progress, zero-filled; ``new_24h`` counts alerts
   created in the last 24 h, any status (shared with ``GET /alerts/stats`` via ``app.alerting.stats``).
-* iocs: ``active`` = status ``active`` (the expiry job flips expired rows); ``by_type`` splits the active
-  count, zero-filled; ``new_24h`` = IOCs whose ``first_seen`` is in the last 24 h, any status.
-* vulns: ``kev_total`` = KEV CVEs; ``kev_added_7d`` = ``kev_date_added`` on or after the UTC date 7 days ago;
-  ``open_matches`` = matches with status ``open``; ``critical_open_matches`` = open matches on a CVE with
-  CVSS >= 9.0 (the v3/v4 "critical" band).
+* iocs: the ``GET /iocs/stats`` counters from ``app.intel.search``: ``active`` = status ``active``, ``by_type``
+  splits it (zero-filled here), ``new_24h`` = IOCs new to the platform (``created_at``) in the last 24 h.
+* vulns: ``app.vulns.stats.vulnerability_stats``, the ``GET /vulnerabilities/stats`` counters: ``kev_added_7d`` =
+  listed within the last 7 days; ``critical_open_matches`` = open matches whose platform risk is critical.
 * exposures: ``open`` = new | triaged | reset_requested (still needs action); ``new_7d`` = first detected in the
   last 7 days, any status.
 * feeds: one entry per ``feed_sources`` row ordered by key, status per ``feed_status``.
@@ -24,7 +23,6 @@ does not depend on the database session ``TimeZone``. Counted per day: alerts by
 from __future__ import annotations
 
 import datetime as dt
-from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import Date, Select, cast, func, literal_column, select
@@ -43,13 +41,14 @@ from app.alerting.schemas import (
     TimeseriesMetric,
     TimeseriesPoint,
 )
-from app.models import Alert, Exposure, FeedSource, Integration, Ioc, Vulnerability, VulnerabilityMatch
+from app.intel import search as ioc_search
+from app.models import Alert, Exposure, FeedSource, Integration, Ioc, Vulnerability
 from app.models.alerting import SEVERITIES
 from app.models.exposure import SEVERITIES as EXPOSURE_SEVERITIES
 from app.models.intel import IOC_TYPES
+from app.vulns.stats import vulnerability_stats
 
 OPEN_EXPOSURE_STATUSES = ("new", "triaged", "reset_requested")
-CRITICAL_CVSS = Decimal("9.0")
 RECENT_HOURS = 24
 RECENT_DAYS = 7
 TIMESERIES_DEFAULT_DAYS = 14
@@ -95,36 +94,13 @@ async def summary(session: AsyncSession, *, now: dt.datetime) -> DashboardSummar
 
 
 async def _iocs(session: AsyncSession, now: dt.datetime) -> DashboardIocs:
-    rows = await session.execute(select(Ioc.type, func.count()).where(Ioc.status == "active").group_by(Ioc.type))
-    by_type = stats.zero_filled(IOC_TYPES, rows.all())
-    since = now - dt.timedelta(hours=RECENT_HOURS)
-    # first_seen <= last_seen, so the redundant bound lets Postgres narrow the scan with ix_iocs_last_seen.
-    new = await session.scalar(
-        select(func.count()).select_from(Ioc).where(Ioc.first_seen >= since, Ioc.last_seen >= since)
-    )
-    return DashboardIocs(active=sum(by_type.values()), new_24h=int(new or 0), by_type=by_type)
+    by_type = stats.zero_filled(IOC_TYPES, (await ioc_search.active_by_type(session)).items())
+    new = await ioc_search.created_since(session, now - dt.timedelta(hours=RECENT_HOURS))
+    return DashboardIocs(active=sum(by_type.values()), new_24h=new, by_type=by_type)
 
 
 async def _vulns(session: AsyncSession, now: dt.datetime) -> DashboardVulns:
-    kev_since = (now - dt.timedelta(days=RECENT_DAYS)).astimezone(dt.UTC).date()
-    kev_total, kev_recent = (
-        await session.execute(
-            select(func.count(), func.count().filter(Vulnerability.kev_date_added >= kev_since))
-            .select_from(Vulnerability)
-            .where(Vulnerability.kev.is_(True))
-        )
-    ).one()
-    open_matches, critical_open = (
-        await session.execute(
-            select(func.count(), func.count().filter(Vulnerability.cvss_score >= CRITICAL_CVSS))
-            .select_from(VulnerabilityMatch)
-            .join(Vulnerability, Vulnerability.cve_id == VulnerabilityMatch.cve_id)
-            .where(VulnerabilityMatch.status == "open")
-        )
-    ).one()
-    return DashboardVulns(
-        kev_total=kev_total, kev_added_7d=kev_recent, open_matches=open_matches, critical_open_matches=critical_open
-    )
+    return DashboardVulns(**(await vulnerability_stats(session, now)).model_dump())
 
 
 async def _exposures(session: AsyncSession, now: dt.datetime) -> DashboardExposures:

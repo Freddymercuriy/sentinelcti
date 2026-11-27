@@ -13,16 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import ApiError
 from app.api.pagination import Cursor, Limit, Page, decode_cursor, encode_cursor, escape_like
 from app.core import audit
-from app.core.risk import score_vulnerability
 from app.db import get_session
 from app.models import Asset, Vulnerability, VulnerabilityMatch, utcnow
 from app.security.deps import require
 from app.security.rbac import Principal
+from app.vulns import stats as vuln_stats
 from app.vulns.schemas import MatchOut, MatchUpdate, Severity, VulnDetail, VulnStats, VulnSummary
 
 router = APIRouter(prefix="/vulnerabilities", tags=["vulnerabilities"])
 
-KEV_RECENT_DAYS = 7
 CveId = Annotated[str, Path(min_length=9, max_length=32, pattern=r"^[Cc][Vv][Ee]-[0-9]{4}-[0-9]{4,}$")]
 
 
@@ -111,38 +110,7 @@ async def vulnerability_stats(
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(require("vulns:read")),
 ) -> VulnStats:
-    recent = utcnow().date() - dt.timedelta(days=KEV_RECENT_DAYS)
-    kev_total, kev_recent = (
-        await session.execute(
-            select(
-                func.count().filter(Vulnerability.kev.is_(True)),
-                func.count().filter(Vulnerability.kev.is_(True), Vulnerability.kev_date_added > recent),
-            )
-        )
-    ).one()
-    open_rows = (
-        await session.execute(
-            select(Vulnerability.cvss_score, Vulnerability.kev, Vulnerability.kev_ransomware, Asset.criticality)
-            .select_from(VulnerabilityMatch)
-            .join(Vulnerability, Vulnerability.cve_id == VulnerabilityMatch.cve_id)
-            .join(Asset, Asset.id == VulnerabilityMatch.asset_id)
-            .where(VulnerabilityMatch.status == "open")
-        )
-    ).all()
-    critical = sum(
-        1
-        for cvss, kev, ransomware, criticality in open_rows
-        if score_vulnerability(
-            cvss=float(cvss) if cvss is not None else None,
-            criticality=criticality,
-            kev=bool(kev),
-            ransomware_known=ransomware == "Known",
-        ).severity
-        == "critical"
-    )
-    return VulnStats(
-        kev_total=kev_total, kev_added_7d=kev_recent, open_matches=len(open_rows), critical_open_matches=critical
-    )
+    return await vuln_stats.vulnerability_stats(session, utcnow())
 
 
 def _match_out(match: VulnerabilityMatch, asset: Asset) -> MatchOut:

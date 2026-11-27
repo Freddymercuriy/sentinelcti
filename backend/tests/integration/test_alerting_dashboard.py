@@ -67,15 +67,18 @@ async def test_summary_alerts_open_by_severity_and_created_in_the_last_24h(sessi
     assert alerts.new_24h == 4
 
 
-async def test_summary_iocs_active_by_type_and_first_seen_in_the_last_24h(session):
-    await make_ioc(session, type="ipv4", value="203.0.113.45", last_seen=NOW - HOUR)
-    await make_ioc(session, type="domain", value="update-check.bad.example", last_seen=NOW - 2 * HOUR)
-    await make_ioc(session, type="domain", value="cdn-sync.bad.example", last_seen=NOW - 3 * DAY)
-    resighted = await make_ioc(session, type="url", value="http://203.0.113.104:42269/i", last_seen=NOW - 30 * MINUTE)
-    resighted.first_seen = NOW - 10 * DAY  # an old indicator reported again is not new
-    await make_ioc(session, type="sha256", value=EICAR_SHA256, status="expired", last_seen=NOW - 4 * HOUR)
-    await make_ioc(session, type="md5", value=EICAR_MD5, status="false_positive", last_seen=NOW - 20 * DAY)
-    await make_ioc(session, type="domain", value="cdn.example.com", status="allowlisted", last_seen=NOW - 25 * HOUR)
+async def test_summary_iocs_active_by_type_and_new_to_the_platform_in_the_last_24h(session):
+    # new_24h counts by created_at, exactly like GET /iocs/stats: new to the platform, whatever the feed reports.
+    async def ioc(kind, value, *, created, last_seen, **kw):
+        return await make_ioc(session, type=kind, value=value, last_seen=last_seen, created_at=created, **kw)
+
+    await ioc("ipv4", "203.0.113.45", created=NOW - HOUR, last_seen=NOW - HOUR)
+    await ioc("domain", "update-check.bad.example", created=NOW - 2 * HOUR, last_seen=NOW - 2 * HOUR)
+    await ioc("domain", "cdn-sync.bad.example", created=NOW - 3 * DAY, last_seen=NOW - 3 * DAY)
+    await ioc("url", "http://203.0.113.104:42269/i", created=NOW - 10 * DAY, last_seen=NOW - 30 * MINUTE)  # re-reported
+    await ioc("sha256", EICAR_SHA256, created=NOW - 4 * HOUR, last_seen=NOW - 4 * HOUR, status="expired")
+    await ioc("md5", EICAR_MD5, created=NOW - 20 * DAY, last_seen=NOW - 20 * DAY, status="false_positive")
+    await ioc("domain", "cdn.example.com", created=NOW - 25 * HOUR, last_seen=NOW - 25 * HOUR, status="allowlisted")
     await session.commit()
 
     iocs = (await dashboard.summary(session, now=NOW)).iocs
@@ -103,7 +106,8 @@ async def test_summary_vulns_kev_totals_and_open_matches(session):
 
     vulns = (await dashboard.summary(session, now=NOW)).vulns
 
-    assert vulns.model_dump() == {"kev_total": 3, "kev_added_7d": 2, "open_matches": 3, "critical_open_matches": 2}
+    # As GET /vulnerabilities/stats: listed within the last 7 days (TODAY - 7 is out); critical by platform risk.
+    assert vulns.model_dump() == {"kev_total": 3, "kev_added_7d": 1, "open_matches": 3, "critical_open_matches": 2}
 
 
 async def test_summary_exposures_open_and_detected_in_the_last_7d(session):

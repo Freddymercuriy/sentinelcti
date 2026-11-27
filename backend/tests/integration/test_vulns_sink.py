@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.feeds import base
 from app.models import EventOutbox, Vulnerability, VulnerabilityMatch
+from app.vulns import sink as vulns_sink
 from app.vulns.kev import parse_kev_entry
 from app.vulns.sink import vulnerability_sink
 from app.vulns.stix import stix_id
@@ -128,12 +129,13 @@ async def test_nvd_owns_description_and_cwes_and_kev_only_fills_empty_ones(sessi
 
 
 async def test_kev_added_is_announced_once_when_a_known_cve_enters_kev(session):
-    await vulnerability_sink(await sink_ctx(session, "nvd"), [NVD_PAN_OS])
+    listed = dt.datetime(2024, 4, 13, 9, 0, tzinfo=dt.UTC)  # the day after CISA listed CVE-2024-3400
+    await vulnerability_sink(await sink_ctx(session, "nvd", now=listed), [NVD_PAN_OS])
     kev = kev_observation("CVE-2024-3400")
-    first = await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [kev])
-    await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [kev])
+    first = await vulnerability_sink(await sink_ctx(session, "cisa_kev", now=listed), [kev])
+    await vulnerability_sink(await sink_ctx(session, "cisa_kev", now=listed), [kev])
     rescored = dataclasses.replace(NVD_PAN_OS, cvss_score=Decimal("9.9"))  # NVD reports kev=None: never reverts
-    await vulnerability_sink(await sink_ctx(session, "nvd"), [rescored])
+    await vulnerability_sink(await sink_ctx(session, "nvd", now=listed), [rescored])
 
     assert (first.created, first.updated) == (0, 1)
     row = await session.get(Vulnerability, "CVE-2024-3400")
@@ -159,7 +161,10 @@ async def test_kev_added_is_announced_once_when_a_known_cve_enters_kev(session):
 
 
 async def test_a_cve_first_seen_in_kev_is_created_and_kev_added(session):
-    counts = await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [kev_observation("CVE-2023-4966")])
+    listed = dt.datetime(2023, 10, 19, 12, 0, tzinfo=dt.UTC)  # the day after CISA listed CVE-2023-4966
+    counts = await vulnerability_sink(
+        await sink_ctx(session, "cisa_kev", now=listed), [kev_observation("CVE-2023-4966")]
+    )
     assert counts.created == 1
     assert [(e.event_type, e.entity_id) for e in await events(session)] == [
         ("vuln.created", "CVE-2023-4966"),
@@ -173,6 +178,24 @@ async def test_a_cve_first_seen_in_kev_is_created_and_kev_added(session):
     )
 
 
+async def test_old_kev_entries_are_stored_without_announcing_kev_added(session):
+    """The first sync loads the whole catalogue (about 1,800 CVEs); only recent listings are news for alerting."""
+    window = dt.timedelta(days=vulns_sink.KEV_ANNOUNCE_DAYS)
+    edge = dataclasses.replace(kev_observation("CVE-2023-4966"), kev_date_added=NOW.date() - window)
+    stale = dataclasses.replace(
+        kev_observation("CVE-2023-20198"), kev_date_added=NOW.date() - window - dt.timedelta(days=1)
+    )
+    log4shell = kev_observation("CVE-2021-44228")  # listed 2021-12-10
+
+    counts = await vulnerability_sink(await sink_ctx(session, "cisa_kev"), [edge, stale, log4shell])
+
+    assert counts.created == 3
+    rows = [await session.get(Vulnerability, cve) for cve in ("CVE-2023-4966", "CVE-2023-20198", "CVE-2021-44228")]
+    assert all(row.kev for row in rows)
+    assert len(await events(session, "vuln.created")) == 3
+    assert [e.entity_id for e in await events(session, "vuln.kev_added")] == ["CVE-2023-4966"]
+
+
 async def test_malformed_observations_are_rejected_and_duplicates_in_a_batch_merge(session):
     listed = dataclasses.replace(NVD_PAN_OS, kev=True, kev_date_added=dt.date(2024, 4, 12), cvss_score=None)
     items = [
@@ -183,7 +206,8 @@ async def test_malformed_observations_are_rejected_and_duplicates_in_a_batch_mer
         listed,
     ]
 
-    counts = await vulnerability_sink(await sink_ctx(session), items)
+    day_after_listing = dt.datetime(2024, 4, 13, 9, 0, tzinfo=dt.UTC)  # so the KEV listing is still news
+    counts = await vulnerability_sink(await sink_ctx(session, now=day_after_listing), items)
 
     assert (counts.created, counts.updated, counts.rejected) == (1, 0, 3)
     rows = list((await session.execute(select(Vulnerability))).scalars())

@@ -211,7 +211,7 @@ Configuration per channel type:
 | `ioc.updated` | intel (internal, re-index) | `{ioc_id}` |
 | `ioc.asset_match` | intel | `ioc.created` fields + `{asset_id}` |
 | `vuln.created` | vulns (vulnerability sink) | `{cve_id, cvss_score, cvss_severity, kev, kev_ransomware, cwe_ids, vendors, products}` |
-| `vuln.kev_added` | vulns | `vuln.created` fields + `{kev_date_added, kev_due_date, kev_name}` |
+| `vuln.kev_added` | vulns | `vuln.created` fields + `{kev_date_added, kev_due_date, kev_name}`. Only for CVEs that CISA listed in the last 14 days, so the first catalogue sync does not flood alerting. |
 | `vuln.asset_match` | vulns | `vuln.created` fields + `{asset_id, match_type}` |
 | `exposure.detected` | exposure | `{exposure_id, asset_id, breach_name, data_classes, is_sensitive, is_verified, is_stealer_log, breach_added_days_ago, email_masked, risk_score, severity}` |
 | `feed.failed` | feeds runner (`app.feeds`) | `{source_key, run_id, consecutive_failures, error}` |

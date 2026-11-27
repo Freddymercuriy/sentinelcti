@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
@@ -30,6 +31,7 @@ from app.vulns.payloads import kev_payload, vuln_payload
 from app.vulns.stix import stix_vulnerability
 
 AUTHORITATIVE_SOURCE = "nvd"
+KEV_ANNOUNCE_DAYS = 14  # vuln.kev_added only for CVEs CISA listed this recently (see _recently_listed)
 FILL_ONLY_FIELDS = frozenset({"description", "cwe_ids"})  # for every source except NVD
 _FIELDS = tuple(f.name for f in dataclasses.fields(VulnerabilityObservation) if f.name != "cve_id")
 _LIST_FIELDS = frozenset({"cwe_ids", "cpe_criteria", "reference_urls"})
@@ -66,6 +68,13 @@ def _merge(row: Vulnerability, obs: VulnerabilityObservation, fill_only: frozens
 
 async def _announce(session: AsyncSession, event_type: str, row: Vulnerability, payload: dict[str, Any]) -> None:
     await emit(session, event_type, entity_type="vulnerability", entity_id=row.cve_id, payload=payload)
+
+
+def _recently_listed(row: Vulnerability, now: dt.datetime) -> bool:
+    """A KEV listing is news only when recent, so the first catalogue sync (~1,800 CVEs) does not flood alerting."""
+    if row.kev_date_added is None:
+        return True
+    return row.kev_date_added >= now.astimezone(dt.UTC).date() - dt.timedelta(days=KEV_ANNOUNCE_DAYS)
 
 
 def _new_row(cve_id: str) -> Vulnerability:
@@ -107,7 +116,7 @@ async def vulnerability_sink(ctx: SinkContext, items: Sequence[VulnerabilityObse
             row.stix = stix_vulnerability(row, now=ctx.now, previous=row.stix or None)
         if cve_id in created:
             await _announce(session, "vuln.created", row, vuln_payload(row))
-        if row.kev and not was_kev.get(cve_id, False):
+        if row.kev and not was_kev.get(cve_id, False) and _recently_listed(row, ctx.now):
             await _announce(session, "vuln.kev_added", row, kev_payload(row))
     await session.flush()
     await match_vulnerabilities(session, [rows[cve_id] for cve_id in ids], now=ctx.now)
