@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from pathlib import Path
 from typing import Any
@@ -10,8 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import integrations
-from app.models import Asset, Breach, Integration, ProcessingRecord
-from tests.helpers.factories import make_asset, make_processing_record
+from app.models import Asset, Breach, Exposure, Integration, ProcessingRecord
+from tests.helpers.factories import make_asset, make_exposure, make_processing_record
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "exposure"
 HIBP = "https://haveibeenpwned.com/api/v3"
@@ -72,3 +73,27 @@ async def seed_catalog(session: AsyncSession, names: list[str] | None = None) ->
     entries = [e for e in load_fixture("hibp_breaches.json") if names is None or e["Name"] in names]
     records = [r for r in (hibp.parse_breach(e) for e in entries) if r is not None]
     return [await catalog.upsert_breach(session, r) for r in records]
+
+
+async def exposure_row(
+    session: AsyncSession,
+    *,
+    asset: Asset,
+    breach: Breach,
+    email: str | None = None,
+    status: str = "new",
+    severity: str = "high",
+    risk_score: int = 75,
+    first_detected_at: dt.datetime | None = None,
+    **kw: Any,
+) -> Exposure:
+    """``make_exposure`` with a chosen severity, score and detection time (the foundation factory fixes them)."""
+    if status == "accepted_risk":
+        kw.setdefault("accepted_until", dt.datetime.now(dt.UTC) + dt.timedelta(days=30))
+    exposure = await make_exposure(session, asset=asset, breach=breach, email=email, status=status, **kw)
+    exposure.severity, exposure.risk_score = severity, risk_score
+    exposure.score_breakdown = {"model": "exposure", "base": 75, "asset_criticality": 3, "asset_factor": 0.9}
+    if first_detected_at is not None:
+        exposure.first_detected_at = first_detected_at
+    await session.flush()
+    return exposure

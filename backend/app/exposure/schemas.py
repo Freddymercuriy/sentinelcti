@@ -9,6 +9,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.privacy import ProcessingBasis
+from app.exposure.catalog import sanitize_description
+from app.models import Breach
 
 ExposureStatus = Literal[
     "new", "triaged", "reset_requested", "reset_completed", "closed", "false_positive", "accepted_risk"
@@ -33,6 +35,23 @@ class BreachOut(BaseModel):
     is_sensitive: bool
     is_stealer_log: bool
     description: str | None
+
+    @classmethod
+    def from_model(cls, breach: Breach) -> BreachOut:
+        """Catalogue row -> API shape; the stored description is sanitized again on the way out."""
+        return cls(
+            name=breach.name,
+            title=breach.title,
+            domain=breach.domain,
+            breach_date=breach.breach_date,
+            added_date=breach.added_date,
+            pwn_count=breach.pwn_count,
+            data_classes=list(breach.data_classes),
+            is_verified=breach.is_verified,
+            is_sensitive=breach.is_sensitive,
+            is_stealer_log=breach.is_stealer_log,
+            description=sanitize_description(breach.description_sanitized),
+        )
 
     @classmethod
     def restricted(cls) -> BreachOut:
