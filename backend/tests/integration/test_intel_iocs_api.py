@@ -272,7 +272,11 @@ async def test_status_changes(make_client, session, corpus):
     assert r.status_code == 200 and r.json()["status"] == "false_positive"
     r = await analyst.patch(url, json={"status": "active"})
     assert r.status_code == 200 and r.json()["status"] == "active"
-    audits = (await session.execute(select(AuditLog).where(AuditLog.action == "ioc.status"))).scalars().all()
+    audits = (
+        (await session.execute(select(AuditLog).where(AuditLog.action == "ioc.status").order_by(AuditLog.id)))
+        .scalars()
+        .all()
+    )
     assert [a.details for a in audits] == [
         {"from": "active", "to": "false_positive"},
         {"from": "false_positive", "to": "active"},

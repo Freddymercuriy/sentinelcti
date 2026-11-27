@@ -11,10 +11,11 @@ import datetime as dt
 import logging
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -152,7 +153,7 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
 
     async def run(name: str, stmt: Any) -> None:
         result = await session.execute(stmt)
-        counts[name] = int(result.rowcount or 0)
+        counts[name] = int(cast(CursorResult[Any], result).rowcount or 0)
 
     counts.update(
         {
