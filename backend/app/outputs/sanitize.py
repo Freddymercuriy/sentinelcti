@@ -31,7 +31,7 @@ def mask_emails(text: str) -> str:
     return EMAIL_RE.sub(lambda m: mask_email(m.group(0)), text)
 
 
-def _origin(url: str) -> str | None:
+def url_origin(url: str) -> str | None:
     try:
         parts = urlsplit(url)
         if parts.scheme and parts.hostname:
@@ -51,9 +51,9 @@ def sanitize_error(
     else:
         text = str(error)
     for secret in sorted((s for s in secrets if s), key=len, reverse=True):
-        origin = _origin(secret) if "://" in secret else None
+        origin = url_origin(secret) if "://" in secret else None
         text = text.replace(secret, origin or REDACTED)
-    text = _URL_RE.sub(lambda m: _origin(m.group(0)) or m.group(1), text)
+    text = _URL_RE.sub(lambda m: url_origin(m.group(0)) or m.group(1), text)
     text = _AUTH_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{(m.group(3) + ' ') if m.group(3) else ''}{REDACTED}", text)
     text = _KV_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
     text = mask_emails(text)
