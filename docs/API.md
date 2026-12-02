@@ -85,8 +85,8 @@ Kinds: `nvd`, `abusech`, `otx`, `misp`, `hibp`, `keycloak_admin`, `entra`, `okta
 - `PATCH /vulnerabilities/{cve_id}/matches/{match_id}` `{status: open|mitigated|accepted_risk|false_positive}` (`vulns:write`)
 
 ### Feeds
-- `GET /feeds` (`feeds:read`) → `[{key, name, enabled, reliability, default_confidence, interval_seconds, requires_key, has_key, default_tlp, last_run_at, last_success_at, consecutive_failures, status: ok|failing|disabled|missing_key|never_run, last_run: FeedRun | null}]`
-- `PATCH /feeds/{key}` `{enabled?, interval_seconds?, reliability?, default_confidence?, default_tlp?}` (`feeds:configure`)
+- `GET /feeds?module=intel|regional` (`feeds:read`; no `module` = all sources) → `[{key, name, enabled, reliability, default_confidence, interval_seconds, requires_key, has_key, default_tlp, last_run_at, last_success_at, consecutive_failures, status: ok|failing|disabled|missing_key|never_run, last_run: FeedRun | null}]`
+- `PATCH /feeds/{key}` `{enabled?, interval_seconds?, reliability?, default_confidence?, default_tlp?}` (`feeds:configure`). Enabling a regional source whose connector is not registered → 409 `connector_unavailable`.
 - `POST /feeds/{key}/run` (`feeds:run`) → 202 `{queued: true}`
 - `GET /feeds/{key}/runs?limit=` (`feeds:read`) → `[FeedRun]`
 - `FeedRun` = `{id, trigger, status, started_at, finished_at, fetched, created, updated, rejected, allowlisted, error}`
@@ -204,6 +204,66 @@ Configuration per channel type:
   - Events: `alert.created`, `alert.updated` (data = `AlertSummary`), `feed.run_finished` (`{source_key, status, created, updated}`), `exposure.detected` (`{id, severity}`).
   - A `: keepalive` comment is sent every 15 s.
 
+## Module 8: Central Asia threat feed (Stage 1)
+
+Router `app/api/v1/regional.py`, prefix `/regional`. Published threat information only, from admin-approved sources.
+No endpoint takes an e-mail, phone number or handle as a lookup key; items are masked before storage. Every change is
+audited (`regional.source.*`, `regional.candidate.*`, `regional.dictionary.*`, `regional.settings.*`).
+
+Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$`;
+`country` one of `UZ`, `KZ`, `KG`, `TJ`, `TM`; `interval_seconds` 900–604800. `config` is validated per connector
+(see below) and must not hold secrets (422 `invalid_config`; the message never echoes the input).
+
+### Sources and candidates
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `GET /regional/sources` | `regional:read` | `[RegionalSource]`, sorted by name |
+| `POST /regional/sources` | `regional:configure` | `{key, name, connector, config?, reliability, source_type, legal_ref, country_focus, language?, publication_policy?, interval_seconds?, lia_ref?, source_family?, attribution?, notes?}` → 201, created **disabled**; 409 if the key exists |
+| `PATCH /regional/sources/{key}` | `regional:configure` | any of the create fields except `key` and `connector`; a new `config` resets the cursor |
+| `POST /regional/sources/{key}/enable` | `regional:configure` | 409 `connector_unavailable` while the connector is not registered (all of Stage 1) |
+| `POST /regional/sources/{key}/disable` | `regional:configure` | |
+| `GET /regional/candidates?status=proposed|approved|rejected` | `regional:read` | `[Candidate]` |
+| `POST /regional/candidates/{id}/approve` | `regional:configure` | `{legal_ref, reliability?, publication_policy?, key?, name?, config?, interval_seconds?, lia_ref?}` → `Candidate` with `source_key`; creates a disabled source; 409 unless `proposed` |
+| `POST /regional/candidates/{id}/reject` | `regional:configure` | `{note}` (1–500) → `Candidate`; 409 unless `proposed` |
+
+- `RegionalSource` = `{key, name, connector, connector_available, enabled, status, reliability, interval_seconds, config, lawful_basis, purpose, lia_ref, last_run_at, last_success_at, consecutive_failures, last_run: FeedRun | null, profile}`
+- `profile` = `{source_type, country_focus, language, publication_policy, legal_ref, approved_by, approved_at, source_family, attribution, notes}`; `publication_policy` defaults from the settings by reliability; `source_family` defaults to the web host without `www.` or `telegram:<channel>`.
+- `Candidate` = `{id, key, name, url, connector, source_type, country_focus, language, suggested_reliability, evidence_url, rationale, status, decided_by, decided_at, decision_note, source_key}`
+- `source_type`: `cert`, `regulator`, `vendor_research`, `news`, `regional_media`, `aggregator`, `telegram_channel`, `onion_site`. `publication_policy`: `auto`, `auto_labeled`, `review`, `never`.
+
+`config` per connector:
+
+| Connector | `config` |
+|---|---|
+| rss | `{url}` (https, public address: SSRF-checked) |
+| html | `{url, list_selector?, item_selector?, title_selector?, link_selector?, date_selector?, max_items? (1–200)}` (selectors optional until the connector ships) |
+| gdelt | `{query (≤ 200), countries: FIPS subset of UZ, KZ, KG, TI, TX}` |
+| ransomwarelive | `{countries: subset of the five ISO codes}` |
+| telegram_web | `{channel}` (public channel name, `^[A-Za-z][A-Za-z0-9_]{3,31}$`) |
+| telegram_mtproto | `{channel, invite_approved_ref?}` |
+| onion | `{base_url: http://<56 base32 chars>.onion/, list_paths: [1–10 paths]}`; never proposed as a candidate |
+
+### Dictionary
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `GET /regional/dictionary?kind=&country=&q=&enabled=&limit=&cursor=` | `regional:read` | `Page[Term]`, ordered by kind and normalized value; `limit` default 100 |
+| `POST /regional/dictionary` | `regional:dictionary` | `{kind, value, country?, lang?, script?, weight? (1–100, default 50), sector?, aliases?, enabled?, source_ref?}` → 201; `actor` and `campaign` need `source_ref`; 409 on a duplicate (kind, normalized, country); 422 `invalid_term` |
+| `PATCH /regional/dictionary/{id}` | `regional:dictionary` | the create fields except `kind` |
+| `DELETE /regional/dictionary/{id}` | `regional:dictionary` | 204; seeded terms → 409 `seeded_term` (disable them instead) |
+| `POST /regional/dictionary/test` | `regional:read` | `{text}` (≤ 5000) → `{matches: [{kind, term_id, value, country, weight, span: [start, end], matched}], scores: {country or "*": 0–100}, threshold, relevant}`; nothing is stored, logged or audited |
+
+- `Term` = `{id, kind, value, normalized, country, lang, script, weight, sector, aliases, enabled, source_ref, created_by, created_at, updated_at, seeded}`; `kind`: `country`, `city`, `tld`, `org`, `actor`, `campaign`, `keyword`.
+
+### Items and settings
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `GET /regional/items?status=&source=&country=&since=&limit=&cursor=` | `regional:read` | `Page[Item]`, newest `fetched_at` first |
+| `GET /regional/settings` | `regional:read` | `Settings` |
+| `PUT /regional/settings` | `regional:configure` | `{publication_policy_by_reliability: {A..F}, thresholds: {immediate_min_severity, region_min_score 1–100}, digest: {time HH:MM, timezone (IANA), enabled}, global_critical_enabled, llm: {enabled, telegram_content_allowed, daily_budget_usd}, legal_ref?}`; switching `telegram_content_allowed` on needs `legal_ref` (422 `legal_ref_required`) |
+
+- `Item` = `{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, last_seen_at, status, countries, category, severity, contains_personal_data, redaction_counts}`. Text fields are masked; `redaction_counts` holds counts per category (`email`, `phone`, `card`, `national_id`, `passport`, `secret`, `address`), never values.
+- `Settings` = the `PUT` body without `legal_ref`, plus `llm.telegram_legal_ref`, `updated_by`, `updated_at`.
+
 ## Domain events (transactional outbox → `app.core.events`)
 | Event | Emitted by | Payload |
 |---|---|---|
@@ -215,5 +275,6 @@ Configuration per channel type:
 | `vuln.asset_match` | vulns | `vuln.created` fields + `{asset_id, match_type}` |
 | `exposure.detected` | exposure | `{exposure_id, asset_id, breach_name, data_classes, is_sensitive, is_verified, is_stealer_log, breach_added_days_ago, email_masked, risk_score, severity}` |
 | `feed.failed` | feeds runner (`app.feeds`) | `{source_key, run_id, consecutive_failures, error}` |
+| `regional.item_created` | regional (`app.regional.sink`, report sink) | `{item_id, source_key, status}`; ids only, no text. No consumer in Stage 1 |
 
 Realtime-only messages (Redis pub/sub `sentinel:events`, via `publish_realtime`): `alert.created`, `alert.updated`, `feed.run_finished`, `exposure.detected`.

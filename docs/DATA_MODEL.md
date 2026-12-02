@@ -159,7 +159,7 @@ Constraint: `CHECK (NOT monitor_hibp OR (type = 'domain' AND verified_at IS NOT 
 | Column | Type | Notes |
 |---|---|---|
 | id | uuid PK | |
-| check_type | text CHECK | `feed_ingest`, `hibp_domain_search`, `manual_lookup`, `asm_scan`, `brand_scan`, `leak_watch`, `identity_risk_check`, `report_generation` |
+| check_type | text CHECK | `feed_ingest`, `hibp_domain_search`, `manual_lookup`, `asm_scan`, `brand_scan`, `leak_watch`, `identity_risk_check`, `report_generation`; Module 8 (migration 0002): `regional_watch`, `darkweb_watch`, `media_analysis` |
 | subject_type | text CHECK | `feed_source`, `asset`, `identifier_hmac`, `report` |
 | subject_ref | text | minimized: feed key, asset id or HMAC; never a raw identifier |
 | lawful_basis | text NOT NULL CHECK | `consent`, `contract`, `legal_obligation`, `vital_interests`, `public_task`, `legitimate_interests` |
@@ -191,6 +191,10 @@ Constraints:
 | reports | 90 d |
 | processing_records | 3 y |
 | audit_log | 1 y hot + archive (7 y) |
+| regional_items | 180 d (Module 8; `retention_until` is set at insert, the purge also applies a later, shorter policy) |
+| regional_tombstones | 14 d |
+
+The `processing_records` purge skips records that `regional_items` still reference (the FK is NOT NULL).
 
 ### audit_log — I/PD (insert-only)
 | Column | Type | Notes |
@@ -226,8 +230,11 @@ Indexes: (ts), (target_type, target_id), (actor_id, ts).
 | Column | Type | Notes |
 |---|---|---|
 | id | uuid PK | |
-| key | text UNIQUE | `nvd`, `cisa_kev`, `urlhaus`, `malwarebazaar`, `threatfox`, `otx`, `misp` |
+| key | text UNIQUE, CHECK `^[a-z0-9][a-z0-9_]{0,47}$` | the source; built-in feeds: `nvd`, `cisa_kev`, `urlhaus`, `malwarebazaar`, `threatfox`, `otx`, `misp` |
 | name | text | |
+| connector | text NOT NULL CHECK | the implementation; one connector serves many sources. Built-in feeds use `connector = key`; Module 8 adds `rss`, `html`, `gdelt`, `ransomwarelive`, `telegram_web`, `telegram_mtproto`, `onion` (migration 0002) |
+| module | text CHECK, default `intel` | `intel` or `regional` |
+| config | jsonb NOT NULL, default `{}` | non-secret connector settings (URL, channel, query), validated per connector; secrets stay in `integrations` |
 | enabled | bool | |
 | reliability | char(1) CHECK A–F | Admiralty source grade |
 | default_confidence | smallint 0–100 | |
@@ -238,6 +245,8 @@ Indexes: (ts), (target_type, target_id), (actor_id, ts).
 | lawful_basis, purpose, lia_ref | text | copied into each run's processing record |
 | last_run_at, last_success_at | timestamptz | |
 | consecutive_failures | int | |
+
+Each source has its own cursor, schedule, runs, processing records and advisory lock (the lock key is the first 8 bytes of `sha256("sentinel:feed-source:" + key)` as a signed int8). Runs of `module = 'regional'` sources record `check_type = 'regional_watch'`.
 
 ### feed_runs — I
 `id`, `source_id` FK, `processing_record_id` FK **NOT NULL**, `trigger` (`schedule` | `manual`), `triggered_by` NULL, `started_at`, `finished_at`, `status` (`running` | `success` | `partial` | `failed`), counters (`fetched`, `created`, `updated`, `rejected`, `allowlisted`), `error` (sanitized, ≤ 2 KB).
@@ -392,6 +401,103 @@ Indexes:
 
 ### reports — I
 `id`, `definition_id` FK NULL (NULL = ad hoc), `report_type`, `format`, `status` (`pending`, `done`, `failed`), `storage_key`, `sha256`, `size_bytes`, `period_start`, `period_end`, `generated_by` NULL, `created_at`, `expires_at`.
+
+## Module 8 — Central Asia threat feed (Stage 1, migration 0002)
+
+Published threat information about UZ, KZ, KG, TJ and TM, from admin-approved sources only. Country columns are
+`text[]` with CHECK `<@ ARRAY['UZ','KZ','KG','TJ','TM']`. `legal_ref` columns: 2–64 chars,
+`^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$`.
+
+### regional_source_profiles — I
+1:1 with a `feed_sources` row of `module = 'regional'`; created only when an admin creates or approves a source.
+
+| Column | Type | Notes |
+|---|---|---|
+| source_id | uuid PK, FK feed_sources ON DELETE CASCADE | |
+| source_type | text CHECK | `cert`, `regulator`, `vendor_research`, `news`, `regional_media`, `aggregator`, `telegram_channel`, `onion_site` |
+| country_focus | text[] | empty = whole region or global |
+| language | text NULL | BCP 47-style tag |
+| publication_policy | text CHECK | `auto`, `auto_labeled`, `review`, `never`; defaults from `regional_settings` by reliability |
+| legal_ref | text NOT NULL CHECK | the approval reference |
+| approved_by | uuid FK users NOT NULL | |
+| approved_at | timestamptz NOT NULL | |
+| source_family | text 1–64 | groups sources of one publisher (web host without `www.`, `telegram:<channel>`) for corroboration |
+| attribution, notes | text NULL | notes ≤ 500 |
+
+### regional_source_candidates — P
+Verified proposals (29 seeded). Approval creates the source and its profile.
+
+`id`, `key` UNIQUE (source key pattern), `name`, `url`, `connector` CHECK (regional connectors), `source_type`,
+`country_focus`, `language`, `suggested_reliability` A–F, `evidence_url` NULL, `rationale` ≤ 500, `status`
+(`proposed`, `approved`, `rejected`), `decided_by` FK users ON DELETE SET NULL, `decided_at`, `decision_note` ≤ 500,
+`source_id` FK feed_sources ON DELETE SET NULL. CHECKs: `status <> 'approved' OR source_id IS NOT NULL`;
+`connector <> 'onion'` (onion sources are never proposed).
+
+### regional_dictionary_terms — P
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid PK | seeded terms use stable uuid5 ids |
+| kind | text CHECK | `country`, `city`, `tld`, `org`, `actor`, `campaign`, `keyword` |
+| value | text 1–200 | as entered |
+| normalized | text 1–200 | folded (apostrophes, NFKC, casefold, Cyrillic→Latin); TLDs and domains in punycode |
+| country | text NULL CHECK | NULL = region-wide |
+| lang, script | text NULL | script `latn` or `cyrl` |
+| weight | smallint 1–100 | contribution to the country score |
+| sector | text NULL | |
+| aliases | text[] | other spellings |
+| enabled | bool | |
+| source_ref | text NULL | required for `actor` and `campaign` (CHECK `sourced_terms_need_source_ref`) |
+| created_by | uuid FK users NULL | |
+
+UNIQUE (kind, normalized, country) NULLS NOT DISTINCT. Index (kind, enabled).
+
+### regional_items — P (masked)
+One collected report. `title`, `snippet`, `canonical_url` and `external_id` are masked by `app.core.redact` before
+insert; raw text is never stored.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid PK | |
+| source_id | uuid FK feed_sources ON DELETE CASCADE | |
+| run_id | uuid FK feed_runs NULL, ON DELETE SET NULL | `feed_runs` are purged sooner than items |
+| external_id | text NULL | masked, ≤ 512 |
+| canonical_url | text NULL | http(s), tracking parameters removed, masked |
+| url_sha256, content_sha256 | char(64) hex CHECK | content = sha256 of casefolded `title\nsnippet` |
+| title, snippet | text ≤ 500, ≤ 1000 | cut on word boundaries |
+| language | text NULL | |
+| published_at, fetched_at, last_seen_at | timestamptz | a re-sighting moves `last_seen_at` only |
+| simhash | bigint NULL | Stage 2 |
+| status | text CHECK | `new`, `filtered_out`, `candidate`, `classified`, `review`, `published`, `rejected` |
+| region_hits | jsonb | Stage 2: matcher output |
+| countries, sectors, actors, cves | text[] | Stage 2 |
+| category | text NULL CHECK | `ransomware`, `data_leak`, `phishing_fraud`, `ddos_hacktivism`, `defacement`, `apt_espionage`, `malware_campaign`, `vulnerability`, `access_sale`, `other` |
+| severity | text NULL CHECK | alert severities |
+| is_claim, confidence (0–100), summary_uz (≤ 1200), classifier | | Stage 2+ |
+| contains_personal_data | bool | something was masked |
+| redaction_counts | jsonb | count per placeholder category, never values |
+| incident_id | uuid NULL | no FK until `regional_incidents` (Stage 2) |
+| processing_record_id | uuid FK processing_records NOT NULL | |
+| retention_until | timestamptz NULL | from the `regional_items` policy |
+
+Unique partial indexes: (source_id, external_id) WHERE external_id IS NOT NULL; (source_id, url_sha256) WHERE
+url_sha256 IS NOT NULL. Indexes: (status, fetched_at), (fetched_at, id) for keyset pages, (published_at), GIN
+(countries), (retention_until).
+
+### regional_item_tombstones — I
+Hashes of items that were not relevant, so they are not processed again (Stage 2 writes them). `id` bigint
+identity PK, `source_id` FK ON DELETE CASCADE, `url_sha256` NULL, `content_sha256`, `seen_at`. No text. Indexes
+(source_id, url_sha256), (content_sha256), (seen_at). Retention 14 d.
+
+### regional_settings — I
+Single row, CHECK `id = 1`. `publication_policy_by_reliability` jsonb (default A/B `auto`, C/D `auto_labeled`,
+E/F `review`), `thresholds` jsonb (`immediate_min_severity` `high`, `region_min_score` 40), `digest` jsonb (`09:00`,
+`Asia/Tashkent`, enabled), `global_critical_enabled` bool, `llm` jsonb (`enabled` false, `telegram_content_allowed`
+false, `daily_budget_usd` 0, `telegram_legal_ref` once allowed), `updated_by`, `updated_at`.
+
+### ip_country_ranges — P
+RIPE NCC delegated-extended ranges for the five countries only. `cidr` cidr PK, `country` CHECK, `source_date`
+date. GiST index (`inet_ops`) for `cidr >>= ip` lookups. Filled by `sentinel.regional.refresh_ip_country`, which
+is not scheduled and runs only with `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED=true`.
 
 ## OpenSearch index `sentinel-iocs-v1`
 | Field | Mapping |

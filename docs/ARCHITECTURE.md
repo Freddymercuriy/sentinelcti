@@ -13,6 +13,7 @@ SentinelCTI is an internal SOC platform. It watches external threats against the
 | No profiling of private individuals | No endpoint accepts an arbitrary email, phone number or handle to look up. Module 2 queries *domains*, only verified ones. Module 6 scores only the identifier a user submits to the org's own service, in-line, returning a score + reason codes; identifiers are kept only as keyed HMACs with short retention, never joined across identifiers, and there is no search-by-identifier API. Feed connectors drop email-type indicators. No cross-platform account-discovery integrations. |
 | Lawful basis on every check | A `processing_records` row with NOT NULL `lawful_basis` and `purpose` is written in the same transaction as every check (feed run, HIBP search, ASM scan, identity check, paste watch). Feed runs and exposures reference it through NOT NULL foreign keys, so a check without a basis cannot be stored. |
 | Data minimization and retention | Only fields needed for detection and response are stored (classification per column in DATA_MODEL.md). Raw feed payloads are not persisted; reporter handles are dropped. `retention_policies` + a nightly purge task; audit retention through partition rotation with hash-chain anchors. |
+| Published threat information only (amendment, owner-approved 2026-12-02) | Module 8 (Central Asia threat feed) reads only sources in the admin-approved registry: a `regional_source_profiles` row with a NOT NULL `legal_ref` and approver exists for every regional `feed_sources` row, sources are created disabled, onion candidates are impossible (DB CHECK) and no code path scans, probes, logs into third-party assets or contacts threat actors. Text is masked by `app.core.redact` before it is stored (raw text is never persisted); every collection run writes a `regional_watch` processing record. Telegram content is not sent to external LLMs: `regional_settings.llm.telegram_content_allowed` defaults to false and can only be switched on with a legal reference, audited. |
 
 Single tenant: one organization. Multi-tenancy (MSSP) is out of scope; it could be added later with an `org_id` column and Postgres row-level security.
 
@@ -24,7 +25,7 @@ Single tenant: one organization. Multi-tenancy (MSSP) is out of scope; it could 
 | Web | Next.js (App Router), TypeScript, Tailwind, Recharts | Dark SOC dashboard. Holds no tokens; calls same-origin `/api` with the session cookie; SSE for live updates | Stateless, 2+ replicas |
 | API | FastAPI on uvicorn | OIDC BFF (code + PKCE), server-side sessions, RBAC, CSRF, validation, rate limits, audit, REST `/api/v1`, SSE, STIX export | Stateless, HPA |
 | Workers | Celery 5 | Queues `feeds`, `enrich`, `alerts`, `notify`, `reports`, `maintenance`; idempotent tasks, `acks_late`, retries with jittered backoff | Scale per queue |
-| Scheduler | Celery Beat | Feed pulls, HIBP checks, decay/expiry, retention purge, reports, ATT&CK sync | Exactly 1 replica |
+| Scheduler | Celery Beat | Feed pulls (intel and regional sources alike), HIBP checks, decay/expiry, retention purge, reports, ATT&CK sync | Exactly 1 replica |
 | Redis | Redis 7 | Celery broker, sessions, rate-limit counters, pub/sub for SSE | Sentinel or managed; AOF |
 | PostgreSQL | PostgreSQL 16 | Source of truth, audit log, event outbox | Managed or CloudNativePG; PITR |
 | OpenSearch | OpenSearch 2.x | IOC search index, derived from PG through the outbox; full rebuild task | 3 nodes in prod |
@@ -44,6 +45,9 @@ Single tenant: one organization. Multi-tenancy (MSSP) is out of scope; it could 
 6. It upserts `iocs` on the deterministic id `uuid5(NS, type + ":" + value)`, upserts `ioc_sightings` per (ioc, source), and recomputes confidence and `expires_at`.
 7. It writes `event_outbox` rows (`ioc.created`, `vuln.kev_added`, …) in the same transaction.
 8. The outbox dispatcher fans out to (a) an OpenSearch bulk index and (b) the rule engine, which creates alerts.
+
+### 3.1a Regional threat feed (M8, stage 1)
+`feed_sources` now separates the *source* (`key`, a row) from the *connector type* (`connector`): one connector serves many sources, each with its own non-secret `config`, cursor, schedule, run history, processing record and advisory lock (`app.feeds.locks` hashes the key to a signed int8). Regional sources (`module='regional'`) are created disabled through the registry (`POST /regional/sources` or by approving a seeded candidate), each with a `legal_ref` and approver. A run of a regional source records `check_type='regional_watch'`; its batches carry `ReportObservation`s, which the `report` sink (`app.regional.sink`) turns into `regional_items`: HTML stripped with nh3, personal data and secrets masked with `redact_text`, title/snippet cut on word boundaries, URL canonicalized without tracking parameters and hashed, de-duplicated per source (a re-sighting only moves `last_seen_at`), and announced with `regional.item_created` (ids only). Classification, the region filter (the dictionary matcher in `app.regional.dictionary` is ready), incidents and alerting arrive in stages 2-7.
 
 ### 3.2 Breach exposure (M2)
 1. Beat enqueues `exposure.check_domains` daily.
@@ -92,6 +96,9 @@ Permissions are code-defined, reviewed in PRs, and enforced by a dependency on e
 | channels:write, assets:write, retention:write | ✓ | | | |
 | audit:read, audit:verify | ✓ | | | |
 | iocs:export (STIX/CSV) | ✓ | ✓ | | ✓ |
+| regional:read (registry, dictionary, masked items, settings) | ✓ | ✓ | ✓ | |
+| regional:review (stage 2+), regional:dictionary | ✓ | ✓ | | |
+| regional:configure (sources, candidates, module settings) | ✓ | | | |
 
 ### 4.2 Audit log
 - `audit_log` is insert-only. The app DB role has INSERT and SELECT only. BEFORE UPDATE/DELETE and BEFORE TRUNCATE triggers raise an exception.
