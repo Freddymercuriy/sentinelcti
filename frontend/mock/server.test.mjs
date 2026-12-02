@@ -93,4 +93,120 @@ describe("mock API", () => {
     expect(allowed.llm.telegram_legal_ref).toBe("LEGAL-TG-01");
     mockState.role = "analyst";
   });
+
+  describe("regional incidents (Stage 2)", () => {
+    const list = (qs = "") => fetch(`${base}/api/v1/regional/incidents${qs}`);
+    const items = async (qs = "") => (await list(qs).then((r) => r.json())).items;
+    const as = async (role) => {
+      mockState.role = role;
+      return (await me()).csrf_token;
+    };
+    afterAll(() => {
+      mockState.role = "analyst";
+    });
+
+    it("hides irrelevant incidents by default and applies every filter", async () => {
+      await as("viewer");
+      const all = await items();
+      expect(all.length).toBeGreaterThanOrEqual(6);
+      expect(all.some((i) => i.review_status === "irrelevant")).toBe(false);
+      expect(all.map((i) => i.last_seen_at)).toEqual([...all.map((i) => i.last_seen_at)].sort().reverse());
+      expect(all[0]).not.toHaveProperty("iocs");
+      expect((await items("?review_status=irrelevant")).every((i) => i.review_status === "irrelevant")).toBe(true);
+      expect((await items("?review_status=irrelevant")).length).toBeGreaterThan(0);
+      const kz = await items("?country=KZ");
+      expect(kz.length).toBeGreaterThan(0);
+      expect(kz.every((i) => i.countries.includes("KZ"))).toBe(true);
+      const global = await items("?global_critical=true");
+      expect(global.length).toBeGreaterThan(0);
+      expect(global.every((i) => i.global_critical && i.countries.length === 0 && i.cves.length > 0)).toBe(true);
+      expect((await items("?global_critical=false")).every((i) => !i.global_critical)).toBe(true);
+      expect((await items("?category=ransomware&severity=critical")).every((i) => i.category === "ransomware" && i.severity === "critical")).toBe(true);
+      expect((await items("?q=TELECOM")).map((i) => i.title)).toEqual(["Initial access to a telecom operator offered on a forum"]);
+      const leak = await items("?source=example_leaksite_monitor");
+      expect(leak.length).toBeGreaterThan(0);
+      expect(leak.every((i) => i.is_claim)).toBe(true);
+      const page = await list("?limit=2").then((r) => r.json());
+      expect(page.items).toHaveLength(2);
+      expect(page.next_cursor).toBeTruthy();
+      for (const bad of ["?country=RU", "?category=spam", "?severity=urgent", "?review_status=done", "?global_critical=maybe", "?source=Bad-Key", "?since=yesterday", `?q=${"x".repeat(201)}`]) {
+        expect((await list(bad)).status).toBe(422);
+      }
+    });
+
+    it("shows the masked claimed victim only to reviewers unless the victim was named", async () => {
+      await as("viewer");
+      const [claim] = await items("?q=logistics");
+      const named = (await items("?q=municipal"))[0];
+      const asViewer = await fetch(`${base}/api/v1/regional/incidents/${claim.id}`).then((r) => r.json());
+      expect(asViewer.victim_disclosure).toBe("sector_only");
+      expect(asViewer.claimed_victim).toBeNull();
+      expect((await fetch(`${base}/api/v1/regional/incidents/${named.id}`).then((r) => r.json())).claimed_victim).toBe("Example Municipal Portal");
+      await as("analyst");
+      const asAnalyst = await fetch(`${base}/api/v1/regional/incidents/${claim.id}`).then((r) => r.json());
+      expect(asAnalyst.claimed_victim).toBe("[ORG] Example Logistics");
+      expect(asAnalyst.items.length).toBeGreaterThan(0);
+      expect(asAnalyst.sources.map((s) => s.key)).toEqual(["example_leaksite_monitor"]);
+      const [kev] = await items("?global_critical=true");
+      const kevDetail = await fetch(`${base}/api/v1/regional/incidents/${kev.id}`).then((r) => r.json());
+      expect(kevDetail.cve_links).toEqual([{ cve_id: "CVE-2025-0282", known: true, kev: true }]);
+      expect(kevDetail.confidence_breakdown[0]).toEqual({ family: "cisa_kev", source_key: "cisa_kev", reliability: "A", p: 0.9 });
+      expect((await fetch(`${base}/api/v1/regional/incidents/00000000-0000-4000-a000-000000000000`)).status).toBe(404);
+    });
+
+    it("reviews incidents with regional:review only and validates the body", async () => {
+      const [ddos] = await items("?q=DDoS");
+      const path = `/api/v1/regional/incidents/${ddos.id}/review`;
+      let token = await as("viewer");
+      expect((await post(path, { action: "relevant" }, token)).status).toBe(403);
+      token = await as("analyst");
+      expect((await post(path, { action: "delete" }, token)).status).toBe(422);
+      expect((await post(path, { action: "relevant", extra: 1 }, token)).status).toBe(422);
+      expect((await post(path, { action: "relevant", note: "n".repeat(501) }, token)).status).toBe(422);
+      const relevant = await post(path, { action: "relevant", note: " confirmed by a second outlet " }, token).then((r) => r.json());
+      expect(relevant).toMatchObject({ review_status: "relevant", review_note: "confirmed by a second outlet" });
+      expect(relevant.reviewed_at).toBeTruthy();
+      expect(relevant.items.every((i) => i.status !== "needs_review")).toBe(true);
+      const irrelevant = await post(path, { action: "irrelevant" }, token).then((r) => r.json());
+      expect(irrelevant.review_note).toBeNull();
+      expect(irrelevant.items.every((i) => i.status === "rejected")).toBe(true);
+      expect((await items()).some((i) => i.id === ddos.id)).toBe(false);
+      expect((await items("?review_status=irrelevant")).some((i) => i.id === ddos.id)).toBe(true);
+    });
+
+    it("serves the LLM status to regional:configure only", async () => {
+      await as("analyst");
+      expect((await fetch(`${base}/api/v1/regional/llm/status`)).status).toBe(403);
+      await as("admin");
+      const status = await fetch(`${base}/api/v1/regional/llm/status`).then((r) => r.json());
+      expect(status).toMatchObject({ provider: "ollama", configured: true, reachable: true, model_present: true, error: null });
+      expect(status.today).toEqual(expect.objectContaining({ calls: expect.any(Number), cache_hits: expect.any(Number) }));
+      expect(status.cap_reached).toBe(status.today.calls >= status.max_daily_calls);
+    });
+
+    it("validates the borderline score and the LLM model, provider and call cap", async () => {
+      const token = await as("admin");
+      const { updated_by: _u, updated_at: _t, ...current } = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
+      const { telegram_legal_ref: _l, ...llm } = current.llm;
+      const body = { ...current, llm };
+      const put = (b) => fetch(`${base}/api/v1/regional/settings`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": token }, body: JSON.stringify(b) });
+      const thresholds = (t) => ({ ...body, thresholds: { ...body.thresholds, ...t } });
+      expect((await put(thresholds({ region_min_score: 40, region_borderline_score: 41 }))).status).toBe(422);
+      expect((await put(thresholds({ region_borderline_score: 0 }))).status).toBe(422);
+      expect((await put({ ...body, llm: { ...llm, max_daily_calls: 0 } })).status).toBe(422);
+      expect((await put({ ...body, llm: { ...llm, max_daily_calls: 20001 } })).status).toBe(422);
+      expect((await put({ ...body, llm: { ...llm, provider: "paid-example" } })).status).toBe(422);
+      expect((await put({ ...body, llm: { ...llm, model: "bad model!" } })).status).toBe(422);
+      expect((await put({ ...body, llm: { ...llm, extra: true } })).status).toBe(422);
+      const saved = await put({ ...thresholds({ region_min_score: 50, region_borderline_score: 30 }), llm: { ...llm, model: "example-model:14b", max_daily_calls: 1000 } }).then((r) => r.json());
+      expect(saved.thresholds.region_borderline_score).toBe(30);
+      expect(saved.llm).toMatchObject({ provider: "ollama", model: "example-model:14b", max_daily_calls: 1000 });
+      const status = await fetch(`${base}/api/v1/regional/llm/status`).then((r) => r.json());
+      expect(status).toMatchObject({ model: "example-model:14b", max_daily_calls: 1000 });
+      const { region_borderline_score: _b, ...noBorderline } = body.thresholds;
+      const defaulted = await put({ ...body, thresholds: { ...noBorderline, region_min_score: 41 }, llm: { ...llm, model: null } }).then((r) => r.json());
+      expect(defaulted.thresholds.region_borderline_score).toBe(20);
+      expect(defaulted.llm.model).toBeNull();
+    });
+  });
 });

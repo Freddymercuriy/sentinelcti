@@ -2,15 +2,19 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { NAV } from "@/components/layout/nav";
+import { NAV, activeHref } from "@/components/layout/nav";
 import { TermForm } from "@/components/regional/TermForm";
 import { ConfirmProvider, ToastProvider } from "@/components/ui/Overlay";
 import { createApiClient } from "@/lib/api";
 import { AuthProvider } from "@/lib/auth";
 import { can, type Me, type Permission } from "@/lib/permissions";
-import type { RegionalCandidate, RegionalSettings } from "@/lib/types";
+import type { RegionalCandidate, RegionalIncident, RegionalIncidentDetail, RegionalLlmStatus, RegionalSettings } from "@/lib/types";
+import RegionalIncidentPage from "./incidents/[id]/page";
+import RegionalIncidentsPage from "./page";
 import RegionalSettingsPage from "./settings/page";
 import RegionalSourcesPage from "./sources/page";
+
+vi.mock("next/navigation", () => ({ useParams: () => ({ id: "inc-1" }) }));
 
 const READ: Permission[] = ["regional:read"];
 const me = (role: string, permissions: Permission[]): Me => ({
@@ -45,12 +49,94 @@ const candidate: RegionalCandidate = {
 };
 const settings: RegionalSettings = {
   publication_policy_by_reliability: { A: "auto", B: "auto", C: "auto_labeled", D: "auto_labeled", E: "review", F: "review" },
-  thresholds: { immediate_min_severity: "high", region_min_score: 40 },
+  thresholds: { immediate_min_severity: "high", region_min_score: 40, region_borderline_score: 20 },
   digest: { time: "09:00", timezone: "Asia/Tashkent", enabled: true },
   global_critical_enabled: true,
-  llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null },
+  llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null, provider: "ollama", model: null, max_daily_calls: 500 },
   updated_by: null,
   updated_at: "2026-12-02T09:00:00+00:00",
+};
+const llmStatus: RegionalLlmStatus = {
+  enabled: true,
+  provider: "ollama",
+  model: "example-model:7b",
+  configured: true,
+  reachable: true,
+  model_present: false,
+  version: "0.0.0-example",
+  error: "model_missing",
+  today: { calls: 500, prompt_tokens: 51234, output_tokens: 8120, errors: 3, cache_hits: 9 },
+  max_daily_calls: 500,
+  cap_reached: true,
+  telegram_content_allowed: false,
+};
+const incident: RegionalIncident = {
+  id: "inc-1",
+  title: "Ransomware group claims data theft from a logistics company",
+  category: "ransomware",
+  severity: "critical",
+  countries: ["KZ"],
+  sectors: ["transport"],
+  actors: ["Example Locker"],
+  cves: ["CVE-2025-0282", "CVE-2026-99999"],
+  is_claim: true,
+  global_critical: false,
+  confidence: 0.6,
+  source_count: 2,
+  independent_source_count: 1,
+  review_status: "unreviewed",
+  victim_disclosure: "sector_only",
+  summary_uz: "Ransomware guruhi logistika kompaniyasidan ma'lumot o'g'irlanganini da'vo qilmoqda.",
+  summary_source: "llm",
+  first_seen_at: "2026-12-01T08:00:00+00:00",
+  last_seen_at: "2026-12-02T08:00:00+00:00",
+};
+const globalIncident: RegionalIncident = {
+  ...incident,
+  id: "inc-2",
+  title: "CISA KEV: example appliance buffer overflow",
+  category: "vulnerability",
+  countries: [],
+  is_claim: false,
+  global_critical: true,
+  confidence: 0.9,
+  source_count: 1,
+};
+const detail: RegionalIncidentDetail = {
+  ...incident,
+  iocs: [{ type: "domain", value: "leak-blog.example.net" }],
+  mentions: ["@example_handle"],
+  confidence_breakdown: [{ family: "leakwatch.example", source_key: "example_leaksite_monitor", reliability: "D", p: 0.4 }],
+  cve_links: [
+    { cve_id: "CVE-2025-0282", known: true, kev: true },
+    { cve_id: "CVE-2026-99999", known: false, kev: false },
+  ],
+  claimed_victim: "[ORG] Example Logistics",
+  review_note: null,
+  reviewed_by: null,
+  reviewed_at: null,
+  items: [
+    {
+      id: "item-1",
+      source_key: "example_leaksite_monitor",
+      title: "Example Locker lists a new victim",
+      snippet: "The post names [ORG] and gives a contact [EMAIL].",
+      canonical_url: "https://leakwatch.example/posts/1",
+      language: "en",
+      published_at: null,
+      fetched_at: "2026-12-02T08:00:00+00:00",
+      status: "needs_review",
+      countries: ["KZ"],
+      category: "ransomware",
+      severity: "critical",
+      is_claim: true,
+      classifier: "llm:example-model:7b",
+      contains_personal_data: true,
+    },
+  ],
+  sources: [
+    { key: "example_leaksite_monitor", name: "Example Leak-Site Monitor", connector: "ransomwarelive", reliability: "D", source_type: "aggregator", source_family: "leakwatch.example", publication_policy: "review" },
+  ],
 };
 
 function jsonRes(body: unknown, status = 200) {
@@ -75,6 +161,12 @@ function setup(user: Me, routes: Record<string, unknown>) {
   return { fetchImpl, wrap };
 }
 
+function bodiesOf(fetchImpl: ReturnType<typeof vi.fn>, method: string, path: string) {
+  return fetchImpl.mock.calls
+    .filter(([u, i]) => String(u).includes(path) && (i as RequestInit | undefined)?.method === method)
+    .map(([, i]) => JSON.parse(String((i as RequestInit).body)));
+}
+
 function bodyOf(fetchImpl: ReturnType<typeof vi.fn>, method: string, path: string) {
   const call = fetchImpl.mock.calls.find(([u, i]) => String(u).includes(path) && (i as RequestInit | undefined)?.method === method);
   return call ? JSON.parse(String((call[1] as RequestInit).body)) : undefined;
@@ -86,8 +178,131 @@ describe("regional navigation", () => {
     expect(regional).toBeDefined();
     const visible = (user: Me) => regional!.items.filter((i) => can(user, i.perm)).map((i) => i.href);
     expect(visible(me("other", ["alerts:read"]))).toEqual([]);
-    expect(visible(viewer)).toEqual(["/regional/items", "/regional/sources", "/regional/dictionary"]);
+    expect(visible(viewer)).toEqual(["/regional", "/regional/items", "/regional/sources", "/regional/dictionary"]);
     expect(visible(admin)).toContain("/regional/settings");
+  });
+
+  it("highlights only the most specific entry", () => {
+    expect(activeHref("/regional")).toBe("/regional");
+    expect(activeHref("/regional/incidents/inc-1")).toBe("/regional");
+    expect(activeHref("/regional/sources")).toBe("/regional/sources");
+    expect(activeHref("/regional/items")).toBe("/regional/items");
+    expect(activeHref("/")).toBe("/");
+    expect(activeHref("/alerts")).toBe("/alerts");
+  });
+});
+
+describe("regional incident feed", () => {
+  const incidentUrls = (fetchImpl: ReturnType<typeof vi.fn>) =>
+    fetchImpl.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("/regional/incidents"));
+
+  it("renders the incident badges", async () => {
+    const { wrap } = setup(viewer, { "GET /regional/incidents": { items: [incident, globalIncident], next_cursor: null } });
+    wrap(<RegionalIncidentsPage />);
+    const link = await screen.findByRole("link", { name: incident.title });
+    expect(link).toHaveAttribute("href", "/regional/incidents/inc-1");
+    const [row, globalRow] = screen.getAllByRole("row").slice(1);
+    expect(within(row!).getByText("Claim")).toHaveAttribute("title", "Unverified claim by a threat actor");
+    expect(within(row!).getByText("60%")).toBeInTheDocument();
+    expect(within(row!).getByText("2 (1 independent)")).toBeInTheDocument();
+    expect(within(row!).getByText("KZ")).toBeInTheDocument();
+    expect(within(row!).getByText("unreviewed")).toBeInTheDocument();
+    expect(within(row!).queryByText("Global critical")).not.toBeInTheDocument();
+    expect(within(globalRow!).getByText("Global")).toBeInTheDocument();
+    expect(within(globalRow!).getByText("Global critical")).toBeInTheDocument();
+    expect(within(globalRow!).getByText("90%")).toBeInTheDocument();
+    expect(within(globalRow!).queryByText("Claim")).not.toBeInTheDocument();
+  });
+
+  it("sends the filters to the backend", async () => {
+    const { wrap, fetchImpl } = setup(viewer, { "GET /regional/incidents": { items: [], next_cursor: null } });
+    wrap(<RegionalIncidentsPage />);
+    expect(await screen.findByText("No incidents match")).toBeInTheDocument();
+    expect(incidentUrls(fetchImpl)[0]).not.toContain("review_status");
+    await userEvent.selectOptions(screen.getByLabelText("Country"), "KZ");
+    await userEvent.selectOptions(screen.getByLabelText("Category"), "ransomware");
+    await userEvent.selectOptions(screen.getByLabelText("Severity"), "critical");
+    await userEvent.selectOptions(screen.getByLabelText("Review status"), "irrelevant");
+    await userEvent.selectOptions(screen.getByLabelText("Scope"), "true");
+    await userEvent.type(screen.getByLabelText("Source key"), "example_leaksite_monitor");
+    await userEvent.type(screen.getByLabelText("Search title"), "logistics");
+    await waitFor(() => {
+      const last = new URL(incidentUrls(fetchImpl).at(-1)!, "http://web.example");
+      expect(Object.fromEntries(last.searchParams)).toEqual({
+        country: "KZ",
+        category: "ransomware",
+        severity: "critical",
+        review_status: "irrelevant",
+        global_critical: "true",
+        source: "example_leaksite_monitor",
+        q: "logistics",
+        limit: "50",
+      });
+    });
+  });
+
+  it("is gated by regional:read", () => {
+    const { wrap, fetchImpl } = setup(me("other", ["alerts:read"]), {});
+    wrap(<RegionalIncidentsPage />);
+    expect(screen.getByText("Not permitted")).toBeInTheDocument();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("regional incident page", () => {
+  it("shows the facts without review actions to a viewer", async () => {
+    const { wrap } = setup(viewer, { "GET /regional/incidents/inc-1": { ...detail, claimed_victim: null } });
+    wrap(<RegionalIncidentPage />);
+    expect(await screen.findByRole("heading", { name: incident.title })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark relevant" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark irrelevant" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Claimed victim (masked)")).not.toBeInTheDocument();
+    expect(screen.getByText(detail.summary_uz!)).toBeInTheDocument();
+    expect(screen.getByTitle("Who wrote this summary")).toHaveTextContent("LLM");
+    expect(screen.getByRole("link", { name: "CVE-2025-0282" })).toHaveAttribute("href", "/vulnerabilities?cve=CVE-2025-0282");
+    expect(screen.getByRole("link", { name: "CVE-2026-99999" })).toHaveAttribute("href", "/vulnerabilities?cve=CVE-2026-99999");
+    expect(screen.getAllByText("not in local catalogue")).toHaveLength(1);
+    expect(screen.getByText("leak-blog[.]example[.]net")).toBeInTheDocument();
+    expect(screen.getByText("@example_handle")).toBeInTheDocument();
+    const breakdown = screen.getByRole("table", { name: "Confidence breakdown" });
+    expect(within(breakdown).getByText("leakwatch.example")).toBeInTheDocument();
+    expect(within(breakdown).getByText("40%")).toBeInTheDocument();
+    const reports = screen.getByRole("table", { name: "Reports" });
+    expect(within(reports).getByText("masked")).toBeInTheDocument();
+    expect(within(reports).getByText("LLM example-model:7b")).toBeInTheDocument();
+    expect(within(screen.getByRole("table", { name: "Sources" })).getByText("Example Leak-Site Monitor")).toBeInTheDocument();
+  });
+
+  it("lets an analyst review and replaces the data with the response", async () => {
+    const reviewed: RegionalIncidentDetail = {
+      ...detail,
+      review_status: "irrelevant",
+      review_note: "duplicate of an older claim",
+      reviewed_at: "2026-12-02T10:00:00+00:00",
+    };
+    const { wrap, fetchImpl } = setup(analyst, {
+      "GET /regional/incidents/inc-1": detail,
+      "POST /regional/incidents/inc-1/review": reviewed,
+    });
+    wrap(<RegionalIncidentPage />);
+    expect(await screen.findByText("Claimed victim (masked)")).toBeInTheDocument();
+    expect(screen.getByText("[ORG] Example Logistics")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Mark relevant" }));
+    await waitFor(() => expect(bodiesOf(fetchImpl, "POST", "/regional/incidents/inc-1/review")).toEqual([{ action: "relevant" }]));
+    await userEvent.type(screen.getByLabelText("Review note (optional)"), "  duplicate of an older claim ");
+    await userEvent.click(screen.getByRole("button", { name: "Mark irrelevant" }));
+    await waitFor(() =>
+      expect(bodiesOf(fetchImpl, "POST", "/regional/incidents/inc-1/review")[1]).toEqual({ action: "irrelevant", note: "duplicate of an older claim" }),
+    );
+    expect(await screen.findByText("duplicate of an older claim")).toBeInTheDocument();
+    expect(screen.getAllByText("irrelevant").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Review note (optional)")).toHaveValue("");
+  });
+
+  it("shows a not-found error", async () => {
+    const { wrap } = setup(viewer, {});
+    wrap(<RegionalIncidentPage />);
+    expect(await screen.findByText("Not found")).toBeInTheDocument();
   });
 });
 
@@ -140,6 +355,49 @@ describe("regional sources page", () => {
 });
 
 describe("regional settings page", () => {
+  it("shows the LLM status and sends the Stage 2 fields", async () => {
+    const { wrap, fetchImpl } = setup(admin, {
+      "GET /regional/settings": settings,
+      "PUT /regional/settings": settings,
+      "GET /regional/llm/status": llmStatus,
+    });
+    wrap(<RegionalSettingsPage />);
+    const card = await screen.findByLabelText("LLM status");
+    expect(within(card).getByRole("alert")).toHaveTextContent("Daily call cap reached");
+    expect(within(card).getByText("example-model:7b")).toBeInTheDocument();
+    expect(within(card).getByText("model_missing")).toBeInTheDocument();
+    expect(within(card).getByText("500 / 500")).toBeInTheDocument();
+    expect(within(card).getByText("51,234 prompt / 8,120 output")).toBeInTheDocument();
+
+    const save = screen.getByRole("button", { name: "Save" });
+    const borderline = screen.getByLabelText("Borderline region score");
+    expect(borderline).toHaveValue(20);
+    await userEvent.clear(borderline);
+    await userEvent.type(borderline, "41");
+    expect(screen.getByText("Must not exceed the region score threshold")).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    await userEvent.clear(borderline);
+    await userEvent.type(borderline, "30");
+    expect(save).toBeEnabled();
+
+    const calls = screen.getByLabelText("Max daily calls");
+    await userEvent.clear(calls);
+    await userEvent.type(calls, "20001");
+    expect(save).toBeDisabled();
+    await userEvent.clear(calls);
+    await userEvent.type(calls, "1000");
+    await userEvent.type(screen.getByLabelText("Model"), "bad model!");
+    expect(save).toBeDisabled();
+    await userEvent.clear(screen.getByLabelText("Model"));
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await waitFor(() => expect(bodyOf(fetchImpl, "PUT", "/regional/settings")).toBeDefined());
+    const body = bodyOf(fetchImpl, "PUT", "/regional/settings");
+    expect(body.thresholds).toEqual({ immediate_min_severity: "high", region_min_score: 40, region_borderline_score: 30 });
+    expect(body.llm).toEqual({ enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, provider: "ollama", model: null, max_daily_calls: 1000 });
+    expect(body).not.toHaveProperty("legal_ref");
+  });
+
   it("is admin only", () => {
     const { wrap } = setup(analyst, {});
     wrap(<RegionalSettingsPage />);
@@ -148,7 +406,7 @@ describe("regional settings page", () => {
   });
 
   it("needs a legal reference to allow Telegram content into the LLM", async () => {
-    const { wrap, fetchImpl } = setup(admin, { "GET /regional/settings": settings, "PUT /regional/settings": settings });
+    const { wrap, fetchImpl } = setup(admin, { "GET /regional/settings": settings, "PUT /regional/settings": settings, "GET /regional/llm/status": llmStatus });
     wrap(<RegionalSettingsPage />);
     await userEvent.click(await screen.findByRole("switch", { name: "Send Telegram content to the LLM" }));
     const save = screen.getByRole("button", { name: "Save" });

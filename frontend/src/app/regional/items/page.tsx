@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { Badge, SeverityBadge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -9,7 +10,7 @@ import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/component
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, humanize } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
-import { redactionSummary } from "@/lib/regional";
+import { classifierLabel, redactionSummary } from "@/lib/regional";
 import { REGIONAL_COUNTRIES, REGIONAL_ITEM_STATUSES, type Page, type RegionalCountry, type RegionalItem, type RegionalItemStatus } from "@/lib/types";
 
 export default function RegionalItemsPage() {
@@ -31,8 +32,13 @@ export default function RegionalItemsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Regional feed"
-        description="Masked items from approved Central Asia sources. Classification, region filtering and the analyst feed arrive in the next stage."
+        title="Regional items"
+        description={
+          <>
+            Every masked report fetched from approved Central Asia sources, with its classification and the incident it
+            joined. Analysts work from the <Link href="/regional" className="text-sky-300 hover:underline">incident feed</Link>.
+          </>
+        }
       />
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Status">
@@ -54,14 +60,14 @@ export default function RegionalItemsPage() {
       {items.error ? (
         <ErrorState error={items.error} onRetry={items.reload} />
       ) : !items.data ? (
-        <TableSkeleton rows={10} cols={5} />
+        <TableSkeleton rows={10} cols={7} />
       ) : items.data.items.length === 0 ? (
         <EmptyState title="No items yet">Items appear once an approved source is enabled and its connector runs.</EmptyState>
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
             <thead>
-              <tr>{["Fetched", "Source", "Item", "Countries", "Status", "Severity"].map((h) => <th key={h} className={tableCls.th}>{h}</th>)}</tr>
+              <tr>{["Fetched", "Source", "Item", "Countries", "Status", "Severity", "Classifier", "Incident"].map((h) => <th key={h} className={tableCls.th}>{h}</th>)}</tr>
             </thead>
             <tbody>
               {items.data.items.map((it) => (
@@ -73,12 +79,20 @@ export default function RegionalItemsPage() {
                     {it.snippet ? <div className="line-clamp-2 text-xs text-muted">{it.snippet}</div> : null}
                     <div className="mt-0.5 flex flex-wrap gap-2 text-xs text-muted">
                       {it.canonical_url ? <span className="max-w-md truncate font-mono">{it.canonical_url}</span> : null}
+                      {it.is_claim ? <Badge title="Unverified claim by a threat actor">claim</Badge> : null}
                       {it.contains_personal_data ? <Badge title="Personal data was masked before storage">{redactionSummary(it.redaction_counts) || "masked"}</Badge> : null}
                     </div>
                   </td>
                   <td className={cx(tableCls.td, "text-xs")}>{it.countries.length ? it.countries.join(", ") : "—"}</td>
                   <td className={tableCls.td}><StatusBadge status={it.status} /></td>
                   <td className={tableCls.td}>{it.severity ? <SeverityBadge severity={it.severity} /> : <span className="text-xs text-muted">—</span>}</td>
+                  <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>
+                    <span className="font-mono">{classifierLabel(it.classifier)}</span>
+                    {it.classify_note ? <div className="text-muted" title="Why the LLM was not used">{humanize(it.classify_note)}</div> : null}
+                  </td>
+                  <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>
+                    {it.incident_id ? <Link href={`/regional/incidents/${encodeURIComponent(it.incident_id)}`} className="text-sky-300 hover:underline">Open incident</Link> : <span className="text-muted">—</span>}
+                  </td>
                 </tr>
               ))}
             </tbody>

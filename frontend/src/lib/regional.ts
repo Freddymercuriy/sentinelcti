@@ -1,5 +1,15 @@
 /** Module 8 (Central Asia threat feed): form rules shared by the regional pages (mirrors backend validation). */
-import type { RegionalConnector, TermKind } from "./types";
+import type { Query } from "./api";
+import type {
+  RegionalCategory,
+  RegionalCountry,
+  RegionalConnector,
+  RegionalIncident,
+  RegionalReviewStatus,
+  Severity,
+  SummarySource,
+  TermKind,
+} from "./types";
 
 /** backend/app/models/regional.py LEGAL_REF_PATTERN, 2-64 characters */
 export const LEGAL_REF_RE = /^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$/;
@@ -84,4 +94,106 @@ export function redactionSummary(counts: Record<string, number>): string {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, n]) => `${n} ${k.replace(/_/g, " ")}`);
   return parts.length ? `masked: ${parts.join(", ")}` : "";
+}
+
+// ---------- Stage 2: incidents, classification and the local LLM ----------
+
+/** CVE identifiers accepted by the vulnerabilities page's ?cve= parameter. */
+export const CVE_RE = /^CVE-\d{4}-\d{4,7}$/;
+/** backend/app/regional/schemas.py ModelName */
+export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+export const MAX_DAILY_CALLS = 20000;
+export const INCIDENT_SEARCH_MAX = 200;
+/** backend/app/models/regional.py MAX_NOTE */
+export const REVIEW_NOTE_MAX = 500;
+
+/** Normalizes a ?cve= value; null unless it is a well-formed CVE id. */
+export function cveParam(raw: string | null | undefined): string | null {
+  const v = (raw ?? "").trim().toUpperCase();
+  return CVE_RE.test(v) ? v : null;
+}
+
+/** Link from an incident to the vulnerabilities page with that CVE's drawer open. */
+export function vulnHref(cve: string): string {
+  return `/vulnerabilities?cve=${encodeURIComponent(cve)}`;
+}
+
+/** Incident confidence (0..1) as a whole percent, e.g. 0.6 -> "60%". */
+export function confidencePercent(confidence: number | null | undefined): string {
+  if (confidence == null || !Number.isFinite(confidence)) return "—";
+  return `${Math.round(Math.min(1, Math.max(0, confidence)) * 100)}%`;
+}
+
+/** Countries of an incident; global-critical incidents without a country read "Global". */
+export function incidentCountries(i: Pick<RegionalIncident, "countries" | "global_critical">): string {
+  if (i.countries.length) return i.countries.join(", ");
+  return i.global_critical ? "Global" : "—";
+}
+
+export function incidentSources(i: Pick<RegionalIncident, "source_count" | "independent_source_count">): string {
+  return `${i.source_count} (${i.independent_source_count} independent)`;
+}
+
+export function summarySourceLabel(source: SummarySource | null | undefined): string {
+  switch (source) {
+    case "llm":
+      return "LLM";
+    case "template":
+      return "template";
+    case "analyst":
+      return "analyst";
+    default:
+      return "unknown";
+  }
+}
+
+/** "rules" or "llm:<model>" -> a short label. */
+export function classifierLabel(classifier: string | null | undefined): string {
+  if (!classifier) return "—";
+  return classifier.startsWith("llm:") ? `LLM ${classifier.slice(4)}` : classifier;
+}
+
+
+export interface IncidentFilterState {
+  country: RegionalCountry | "";
+  category: RegionalCategory | "";
+  severity: Severity | "";
+  source: string;
+  reviewStatus: RegionalReviewStatus | "";
+  globalCritical: "" | "true" | "false";
+  q: string;
+}
+
+/** Query for GET /regional/incidents; empty or invalid filters are left to the backend defaults. */
+export function incidentQuery(f: IncidentFilterState): Query {
+  const q = f.q.trim();
+  const source = f.source.trim();
+  return {
+    country: f.country || undefined,
+    category: f.category || undefined,
+    severity: f.severity || undefined,
+    source: SOURCE_KEY_RE.test(source) ? source : undefined,
+    review_status: f.reviewStatus || undefined,
+    global_critical: f.globalCritical || undefined,
+    q: q ? q.slice(0, INCIDENT_SEARCH_MAX) : undefined,
+  };
+}
+
+/** Borderline region score: an integer 1..100 that does not exceed the minimum score. */
+export function borderlineError(borderline: number, min: number): string | null {
+  if (!Number.isInteger(borderline) || borderline < 1 || borderline > 100) return "1-100";
+  if (Number.isInteger(min) && borderline > min) return "Must not exceed the region score threshold";
+  return null;
+}
+
+/** Empty means the server default model. */
+export function modelNameError(value: string): string | null {
+  const v = value.trim();
+  if (!v) return null;
+  if (v.length > 100) return "At most 100 characters";
+  return MODEL_NAME_RE.test(v) ? null : "Letters, digits and . _ : / - only, starting with a letter or digit";
+}
+
+export function maxDailyCallsError(n: number): string | null {
+  return Number.isInteger(n) && n >= 1 && n <= MAX_DAILY_CALLS ? null : `1-${MAX_DAILY_CALLS}`;
 }

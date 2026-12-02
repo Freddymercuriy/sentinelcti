@@ -557,7 +557,7 @@ route("POST", `${V}/feeds/{key}/run`, "feeds:run", (p) => {
   return [202, { queued: true }];
 });
 route("GET", `${V}/feeds/{key}/runs`, "feeds:read", (p, q) => { find(DB.FEEDS, "key", p.key, "Feed"); return DB.FEED_RUNS[p.key].slice(0, Number(q.limit ?? 50)); });
-// regional threat feed (Module 8): registry, candidates, dictionary, masked items, settings
+// regional threat feed (Module 8): registry, candidates, dictionary, masked items, incidents, LLM status, settings
 const LEGAL_REF = /^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$/;
 const SOURCE_KEY = /^[a-z0-9][a-z0-9_]{0,47}$/;
 const COUNTRIES5 = ["UZ", "KZ", "KG", "TJ", "TM"];
@@ -703,8 +703,10 @@ route("POST", `${V}/regional/dictionary/test`, "regional:read", (_p, _q, b) => {
   const threshold = DB.REGIONAL_SETTINGS.thresholds.region_min_score;
   return { matches, scores, threshold, relevant: Object.values(scores).some((v) => v >= threshold) };
 });
+const ITEM_STATUSES = ["new", "relevant", "needs_review", "published", "rejected"];
 route("GET", `${V}/regional/items`, "regional:read", (_p, q) => {
   if (q.country && !COUNTRIES5.includes(q.country)) v422(["query", "country"], "Input should be one of UZ, KZ, KG, TJ, TM", "enum");
+  if (q.status && !ITEM_STATUSES.includes(q.status)) v422(["query", "status"], `Input should be one of ${ITEM_STATUSES.join(", ")}`, "literal_error");
   let l = sortCreatedDesc(DB.REGIONAL_ITEMS, "fetched_at");
   if (q.status) l = l.filter((i) => i.status === q.status);
   if (q.source) l = l.filter((i) => i.source_key === q.source);
@@ -712,14 +714,128 @@ route("GET", `${V}/regional/items`, "regional:read", (_p, q) => {
   if (q.since) l = l.filter((i) => i.fetched_at >= q.since);
   return paginate(l, q);
 });
+// incidents: the analyst feed (clustered items with structured facts and a review state)
+const CATEGORIES = ["ransomware", "data_leak", "phishing_fraud", "ddos_hacktivism", "defacement", "apt_espionage", "malware_campaign", "vulnerability", "access_sale", "other"];
+const SEVERITIES5 = ["info", "low", "medium", "high", "critical"];
+const REVIEW_STATUSES = ["unreviewed", "relevant", "irrelevant"];
+const INCIDENT_KEYS = ["id", "title", "category", "severity", "countries", "sectors", "actors", "cves", "is_claim", "global_critical", "confidence", "source_count", "independent_source_count", "review_status", "victim_disclosure", "summary_uz", "summary_source", "first_seen_at", "last_seen_at"];
+const INCIDENT_ITEM_KEYS = ["id", "source_key", "title", "snippet", "canonical_url", "language", "published_at", "fetched_at", "status", "countries", "category", "severity", "is_claim", "classifier", "contains_personal_data"];
+const incidentOut = (i) => pickKeys(i, INCIDENT_KEYS);
+const enumQuery = (q, key, values) => {
+  if (q[key] !== undefined && !values.includes(q[key])) v422(["query", key], `Input should be one of ${values.join(", ")}`, "literal_error");
+};
+const isoQuery = (q, key) => {
+  if (q[key] !== undefined && Number.isNaN(Date.parse(q[key]))) v422(["query", key], "Input should be a valid datetime", "datetime_from_date_parsing");
+  return q[key] === undefined ? undefined : new Date(q[key]).toISOString();
+};
+function incidentDetail(i) {
+  const items = DB.REGIONAL_ITEMS.filter((it) => it.incident_id === i.id).sort((a, b) => (a.fetched_at < b.fetched_at ? -1 : a.fetched_at > b.fetched_at ? 1 : 0));
+  const sources = [...new Set(items.map((it) => it.source_key))].sort().flatMap((key) => {
+    const s = DB.REGIONAL_SOURCES.find((x) => x.key === key);
+    return s ? [{ key: s.key, name: s.name, connector: s.connector, reliability: s.reliability, source_type: s.profile?.source_type ?? null, source_family: s.profile?.source_family ?? null, publication_policy: s.profile?.publication_policy ?? null }] : [];
+  });
+  const cve_links = i.cves.map((c) => {
+    const v = DB.VULNS.find((x) => x.cve_id === c);
+    return { cve_id: c, known: !!v, kev: !!v?.kev };
+  });
+  // the claimed victim (already masked) is shown with regional:review, or to everyone when the victim was named publicly
+  const showVictim = i.victim_disclosure === "named" || can("regional:review");
+  return {
+    ...incidentOut(i), iocs: i.iocs, mentions: i.mentions, confidence_breakdown: i.confidence_breakdown, cve_links,
+    claimed_victim: showVictim ? i.claimed_victim : null, review_note: i.review_note, reviewed_by: i.reviewed_by, reviewed_at: i.reviewed_at,
+    items: items.map((it) => pickKeys(it, INCIDENT_ITEM_KEYS)), sources,
+  };
+}
+route("GET", `${V}/regional/incidents`, "regional:read", (_p, q) => {
+  enumQuery(q, "country", COUNTRIES5);
+  enumQuery(q, "category", CATEGORIES);
+  enumQuery(q, "severity", SEVERITIES5);
+  enumQuery(q, "review_status", REVIEW_STATUSES);
+  enumQuery(q, "global_critical", ["true", "false"]);
+  if (q.source !== undefined && !SOURCE_KEY.test(q.source)) v422(["query", "source"], "String should match pattern", "string_pattern_mismatch");
+  if (q.q !== undefined && (q.q.length < 1 || q.q.length > 200)) v422(["query", "q"], "String should have between 1 and 200 characters", "string_too_long");
+  const since = isoQuery(q, "since");
+  const until = isoQuery(q, "until");
+  let l = [...DB.REGIONAL_INCIDENTS].sort(byDesc("last_seen_at"));
+  l = q.review_status ? l.filter((i) => i.review_status === q.review_status) : l.filter((i) => i.review_status !== "irrelevant");
+  if (q.country) l = l.filter((i) => i.countries.includes(q.country));
+  if (q.category) l = l.filter((i) => i.category === q.category);
+  if (q.severity) l = l.filter((i) => i.severity === q.severity);
+  if (q.global_critical) l = l.filter((i) => i.global_critical === (q.global_critical === "true"));
+  if (since) l = l.filter((i) => new Date(i.last_seen_at).toISOString() >= since);
+  if (until) l = l.filter((i) => new Date(i.last_seen_at).toISOString() < until);
+  if (q.q) l = l.filter((i) => i.title.toLowerCase().includes(q.q.toLowerCase()));
+  if (q.source) l = l.filter((i) => DB.REGIONAL_ITEMS.some((it) => it.incident_id === i.id && it.source_key === q.source));
+  const page = paginate(l, q);
+  return { items: page.items.map(incidentOut), next_cursor: page.next_cursor };
+});
+route("GET", `${V}/regional/incidents/{id}`, "regional:read", (p) => incidentDetail(find(DB.REGIONAL_INCIDENTS, "id", p.id, "Incident")));
+route("POST", `${V}/regional/incidents/{id}/review`, "regional:review", (p, _q, b) => {
+  ensureKeys(b, ["action", "note"]);
+  if (!["relevant", "irrelevant"].includes(b.action)) v422(["body", "action"], "Input should be 'relevant' or 'irrelevant'", "literal_error");
+  const note = b.note == null ? null : requireStr(b, "note", 1, 500);
+  const i = find(DB.REGIONAL_INCIDENTS, "id", p.id, "Incident");
+  const from = i.review_status;
+  Object.assign(i, { review_status: b.action, review_note: note, reviewed_by: ME().user.id, reviewed_at: new Date().toISOString() });
+  // nothing is deleted: irrelevant rejects the incident's pending items, relevant confirms those waiting for review
+  const pending = b.action === "irrelevant" ? ["needs_review", "relevant"] : ["needs_review"];
+  let updated = 0;
+  for (const it of DB.REGIONAL_ITEMS) {
+    if (it.incident_id === i.id && pending.includes(it.status)) {
+      it.status = b.action === "irrelevant" ? "rejected" : "relevant";
+      updated += 1;
+    }
+  }
+  audit("regional.incident.review", "regional_incident", i.id, { from, to: b.action, note, items_updated: updated });
+  return incidentDetail(i);
+});
+route("GET", `${V}/regional/llm/status`, "regional:configure", () => {
+  const llm = DB.REGIONAL_SETTINGS.llm;
+  const model = llm.model ?? DB.REGIONAL_LLM_DEFAULT_MODEL;
+  const model_present = DB.REGIONAL_LLM_MODELS.includes(model);
+  return {
+    enabled: llm.enabled, provider: llm.provider, model, configured: true, reachable: true, model_present, version: "0.0.0-example",
+    error: model_present ? null : "model_missing", today: { ...DB.REGIONAL_LLM_USAGE }, max_daily_calls: llm.max_daily_calls,
+    cap_reached: DB.REGIONAL_LLM_USAGE.calls >= llm.max_daily_calls, telegram_content_allowed: llm.telegram_content_allowed,
+  };
+});
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+function settingsThresholds(t) {
+  ensureKeys(t, ["immediate_min_severity", "region_min_score", "region_borderline_score"], ["body", "thresholds"]);
+  if (!SEVERITIES5.includes(t.immediate_min_severity)) v422(["body", "thresholds", "immediate_min_severity"], `Input should be one of ${SEVERITIES5.join(", ")}`, "literal_error");
+  if (!intIn(t.region_min_score, 1, 100)) v422(["body", "thresholds", "region_min_score"], "Input should be between 1 and 100", "less_than_equal");
+  let borderline = t.region_borderline_score;
+  if (borderline == null) borderline = Math.max(1, Math.floor(t.region_min_score / 2));
+  else if (!intIn(borderline, 1, 100)) v422(["body", "thresholds", "region_borderline_score"], "Input should be between 1 and 100", "less_than_equal");
+  else if (borderline > t.region_min_score) v422(["body", "thresholds"], "Value error, region_borderline_score must not exceed region_min_score");
+  return { immediate_min_severity: t.immediate_min_severity, region_min_score: t.region_min_score, region_borderline_score: borderline };
+}
+function settingsLlm(l) {
+  ensureKeys(l, ["enabled", "telegram_content_allowed", "daily_budget_usd", "provider", "model", "max_daily_calls"], ["body", "llm"]);
+  const provider = l.provider ?? "ollama";
+  if (provider !== "ollama") v422(["body", "llm", "provider"], "Input should be 'ollama'", "literal_error");
+  let model = null;
+  if (l.model != null) {
+    model = typeof l.model === "string" ? l.model.trim() : "";
+    if (model.length < 1 || model.length > 100 || !MODEL_NAME.test(model)) v422(["body", "llm", "model"], "String should match pattern", "string_pattern_mismatch");
+  }
+  const max_daily_calls = l.max_daily_calls ?? 500;
+  if (!intIn(max_daily_calls, 1, 20000)) v422(["body", "llm", "max_daily_calls"], "Input should be between 1 and 20000", "less_than_equal");
+  const budget = Number(l.daily_budget_usd ?? 0);
+  if (!(budget >= 0 && budget <= 10000)) v422(["body", "llm", "daily_budget_usd"], "Input should be between 0 and 10000", "less_than_equal");
+  return { enabled: !!l.enabled, telegram_content_allowed: !!l.telegram_content_allowed, daily_budget_usd: budget, provider, model, max_daily_calls };
+}
 route("GET", `${V}/regional/settings`, "regional:read", () => DB.REGIONAL_SETTINGS);
 route("PUT", `${V}/regional/settings`, "regional:configure", (_p, _q, b) => {
   ensureKeys(b, ["publication_policy_by_reliability", "thresholds", "digest", "global_critical_enabled", "llm", "legal_ref"]);
+  const thresholds = settingsThresholds(b.thresholds);
+  const llmIn = settingsLlm(b.llm);
   const was = DB.REGIONAL_SETTINGS.llm.telegram_content_allowed;
-  const allowed = !!b.llm?.telegram_content_allowed;
+  const allowed = llmIn.telegram_content_allowed;
   if (allowed && !was && !b.legal_ref) fail(422, "legal_ref_required", "Allowing Telegram content to reach an LLM needs the legal reference that approves it (legal_ref)");
-  const llm = { enabled: !!b.llm?.enabled, telegram_content_allowed: allowed, daily_budget_usd: Number(b.llm?.daily_budget_usd ?? 0), telegram_legal_ref: allowed ? (b.legal_ref ? requireLegalRef(b) : DB.REGIONAL_SETTINGS.llm.telegram_legal_ref) : null };
-  Object.assign(DB.REGIONAL_SETTINGS, { publication_policy_by_reliability: b.publication_policy_by_reliability, thresholds: b.thresholds, digest: b.digest, global_critical_enabled: !!b.global_critical_enabled, llm, updated_by: ME().user.id, updated_at: new Date().toISOString() });
+  const llm = { ...llmIn, telegram_legal_ref: allowed ? (b.legal_ref ? requireLegalRef(b) : DB.REGIONAL_SETTINGS.llm.telegram_legal_ref) : null };
+  Object.assign(DB.REGIONAL_SETTINGS, { publication_policy_by_reliability: b.publication_policy_by_reliability, thresholds, digest: b.digest, global_critical_enabled: !!b.global_critical_enabled, llm, updated_by: ME().user.id, updated_at: new Date().toISOString() });
   audit("regional.settings.update", "regional_settings", "1", { fields: Object.keys(b) });
   if (allowed !== was) audit("regional.settings.telegram_content_allowed", "regional_settings", "1", { allowed, legal_ref: llm.telegram_legal_ref });
   return DB.REGIONAL_SETTINGS;

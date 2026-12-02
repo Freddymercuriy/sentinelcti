@@ -1,32 +1,102 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { PageHeader, Section } from "@/components/ui/Display";
+import { KeyValue, PageHeader, Section } from "@/components/ui/Display";
 import { Field, Toggle } from "@/components/ui/Form";
 import { ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
 import { useAuth } from "@/lib/auth";
-import { formatDateTime, humanize } from "@/lib/format";
+import type { ApiError } from "@/lib/api";
+import { formatDateTime, formatNumber, humanize } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
-import { legalRefError } from "@/lib/regional";
+import { MAX_DAILY_CALLS, borderlineError, legalRefError, maxDailyCallsError, modelNameError } from "@/lib/regional";
 import { SEVERITIES } from "@/lib/severity";
-import { PUBLICATION_POLICIES, RELIABILITIES, type PublicationPolicy, type RegionalSettings, type RegionalSettingsInput, type Severity } from "@/lib/types";
+import {
+  PUBLICATION_POLICIES,
+  REGIONAL_LLM_PROVIDERS,
+  RELIABILITIES,
+  type PublicationPolicy,
+  type RegionalLlmProvider,
+  type RegionalLlmStatus,
+  type RegionalSettings,
+  type RegionalSettingsInput,
+  type Severity,
+} from "@/lib/types";
 import { useAction } from "@/lib/useAction";
 
 function toInput(s: RegionalSettings): RegionalSettingsInput {
   return {
     publication_policy_by_reliability: { ...s.publication_policy_by_reliability },
-    thresholds: { ...s.thresholds },
+    thresholds: {
+      immediate_min_severity: s.thresholds.immediate_min_severity,
+      region_min_score: s.thresholds.region_min_score,
+      // the backend always returns it; older rows default to half of the minimum, as the backend does
+      region_borderline_score: s.thresholds.region_borderline_score ?? Math.max(1, Math.floor(s.thresholds.region_min_score / 2)),
+    },
     digest: { ...s.digest },
     global_critical_enabled: s.global_critical_enabled,
-    llm: { enabled: s.llm.enabled, telegram_content_allowed: s.llm.telegram_content_allowed, daily_budget_usd: s.llm.daily_budget_usd },
+    llm: {
+      enabled: s.llm.enabled,
+      telegram_content_allowed: s.llm.telegram_content_allowed,
+      daily_budget_usd: s.llm.daily_budget_usd,
+      provider: s.llm.provider ?? "ollama",
+      model: s.llm.model ?? null,
+      max_daily_calls: s.llm.max_daily_calls ?? 500,
+    },
   };
+}
+
+function YesNo({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <Badge className={ok ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-red-500/40 bg-red-500/10 text-red-300"} title={label}>
+      {ok ? "yes" : "no"}
+    </Badge>
+  );
+}
+
+function LlmStatusCard({ status, error, onRefresh, loading }: { status: RegionalLlmStatus | null; error: ApiError | null; onRefresh: () => void; loading: boolean }) {
+  return (
+    <Section title="LLM status" actions={<Button size="sm" variant="ghost" busy={loading} onClick={onRefresh}>Refresh</Button>}>
+      {error ? (
+        <ErrorState error={error} onRetry={onRefresh} compact />
+      ) : !status ? (
+        <TableSkeleton rows={4} cols={2} />
+      ) : (
+        <div className="card p-3" aria-label="LLM status">
+          {status.cap_reached ? (
+            <div role="alert" className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm text-amber-200">
+              Daily call cap reached: no LLM call is made until 00:00 UTC; the rules keep classifying.
+            </div>
+          ) : null}
+          <KeyValue
+            items={[
+              ["Provider", status.provider],
+              ["Model", <span key="m" className="font-mono">{status.model}</span>],
+              ["Enabled", <YesNo key="e" ok={status.enabled} label="LLM enabled in these settings" />],
+              ["Configured", <YesNo key="c" ok={status.configured} label="The LLM gateway URL is set" />],
+              ["Reachable", <YesNo key="r" ok={status.reachable} label="The gateway answered" />],
+              ["Model present", <YesNo key="p" ok={status.model_present} label="The model is pulled on the server" />],
+              ["Error", status.error ? <span key="x" className="font-mono text-red-300">{status.error}</span> : "—"],
+              ["Version", status.version],
+              ["Calls today", <span key="t" className={status.cap_reached ? "font-semibold text-amber-300" : undefined}>{formatNumber(status.today.calls)} / {formatNumber(status.max_daily_calls)}</span>],
+              ["Errors today", formatNumber(status.today.errors)],
+              ["Cache hits today", formatNumber(status.today.cache_hits)],
+              ["Tokens today", `${formatNumber(status.today.prompt_tokens)} prompt / ${formatNumber(status.today.output_tokens)} output`],
+              ["Telegram content", status.telegram_content_allowed ? "allowed" : "not allowed"],
+            ]}
+          />
+        </div>
+      )}
+    </Section>
+  );
 }
 
 export default function RegionalSettingsPage() {
   const { client, can } = useAuth();
   const allowed = can("regional:configure");
   const settings = useApiQuery<RegionalSettings>(allowed ? "/regional/settings" : null);
+  const llmStatus = useApiQuery<RegionalLlmStatus>(allowed ? "/regional/llm/status" : null);
   const { attempt, busy } = useAction();
   const [form, setForm] = useState<RegionalSettingsInput | null>(null);
   const [legalRef, setLegalRef] = useState("");
@@ -40,9 +110,12 @@ export default function RegionalSettingsPage() {
   const enablingTelegram = form.llm.telegram_content_allowed && !settings.data.llm.telegram_content_allowed;
   const errors = {
     score: Number.isInteger(form.thresholds.region_min_score) && form.thresholds.region_min_score >= 1 && form.thresholds.region_min_score <= 100 ? null : "1-100",
+    borderline: borderlineError(form.thresholds.region_borderline_score, form.thresholds.region_min_score),
     time: /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(form.digest.time) ? null : "HH:MM",
     timezone: form.digest.timezone.trim() ? null : "Required",
     budget: form.llm.daily_budget_usd >= 0 && form.llm.daily_budget_usd <= 10000 ? null : "0-10000",
+    model: modelNameError(form.llm.model ?? ""),
+    calls: maxDailyCallsError(form.llm.max_daily_calls),
     legal_ref: enablingTelegram ? legalRefError(legalRef) : null,
   };
   const valid = Object.values(errors).every((e) => !e);
@@ -76,6 +149,9 @@ export default function RegionalSettingsPage() {
           <Field label="Region score threshold" error={errors.score}>
             <input className="input" type="number" min={1} max={100} value={form.thresholds.region_min_score} onChange={(e) => set({ thresholds: { ...form.thresholds, region_min_score: Number(e.target.value) } })} />
           </Field>
+          <Field label="Borderline region score" error={errors.borderline} hint="Items scoring from here up to the threshold are sent to the classifier">
+            <input className="input" type="number" min={1} max={100} value={form.thresholds.region_borderline_score} onChange={(e) => set({ thresholds: { ...form.thresholds, region_borderline_score: Number(e.target.value) } })} />
+          </Field>
           <Field label="Digest time" error={errors.time}>
             <input className="input" value={form.digest.time} onChange={(e) => set({ digest: { ...form.digest, time: e.target.value } })} maxLength={5} />
           </Field>
@@ -95,7 +171,18 @@ export default function RegionalSettingsPage() {
           <label className="flex items-center gap-2 text-sm">
             <Toggle label="LLM enabled" checked={form.llm.enabled} onChange={(v) => set({ llm: { ...form.llm, enabled: v } })} /> LLM enabled
           </label>
-          <Field label="Daily budget (USD)" error={errors.budget}>
+          <Field label="Provider">
+            <select className="input" value={form.llm.provider} onChange={(e) => set({ llm: { ...form.llm, provider: e.target.value as RegionalLlmProvider } })}>
+              {REGIONAL_LLM_PROVIDERS.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </Field>
+          <Field label="Model" error={errors.model} hint={errors.model ? null : "Empty: the server default"}>
+            <input className="input font-mono" value={form.llm.model ?? ""} maxLength={100} placeholder="server default" onChange={(e) => set({ llm: { ...form.llm, model: e.target.value || null } })} />
+          </Field>
+          <Field label="Max daily calls" error={errors.calls}>
+            <input className="input" type="number" min={1} max={MAX_DAILY_CALLS} value={form.llm.max_daily_calls} onChange={(e) => set({ llm: { ...form.llm, max_daily_calls: Number(e.target.value) } })} />
+          </Field>
+          <Field label="Daily budget (paid providers, unused)" error={errors.budget}>
             <input className="input" type="number" min={0} max={10000} step="0.5" value={form.llm.daily_budget_usd} onChange={(e) => set({ llm: { ...form.llm, daily_budget_usd: Number(e.target.value) } })} />
           </Field>
           <label className="flex items-center gap-2 text-sm">
@@ -117,17 +204,23 @@ export default function RegionalSettingsPage() {
           disabled={!valid}
           busy={busy === "save"}
           onClick={async () => {
-            const body: RegionalSettingsInput = { ...form, ...(enablingTelegram ? { legal_ref: legalRef.trim() } : {}) };
+            const body: RegionalSettingsInput = {
+              ...form,
+              llm: { ...form.llm, model: form.llm.model?.trim() || null },
+              ...(enablingTelegram ? { legal_ref: legalRef.trim() } : {}),
+            };
             const saved = await attempt("save", () => client.put<RegionalSettings>("/regional/settings", body), "Settings saved");
             if (saved) {
               settings.setData(saved);
               setLegalRef("");
+              llmStatus.reload();
             }
           }}
         >
           Save
         </Button>
       </div>
+      <LlmStatusCard status={llmStatus.data} error={llmStatus.error} loading={llmStatus.loading} onRefresh={llmStatus.reload} />
     </div>
   );
 }
