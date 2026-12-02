@@ -1,7 +1,9 @@
-"""Module 8 (Central Asia threat feed): source registry, candidates, dictionary, items and settings.
+"""Module 8 (Central Asia threat feed): sources, candidates, dictionary, items, incidents, LLM status, settings.
 
 See docs/API.md, "Regional threat feed (Module 8)". Every state change is audited in the same transaction. Item
-responses carry masked fields only; ``POST /dictionary/test`` stores and logs nothing.
+and incident responses carry masked fields only; ``POST /dictionary/test`` stores and logs nothing. The masked
+claimed victim of an incident is shown only to principals with ``regional:review`` or when the incident's
+``victim_disclosure`` is ``named``.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Response
-from sqlalchemy import Select, String, cast, func, or_, select, tuple_
+from sqlalchemy import Select, String, cast, exists, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,28 +37,43 @@ from app.models import (
     FeedRun,
     FeedSource,
     RegionalDictionaryTerm,
+    RegionalIncident,
     RegionalItem,
     RegionalSourceCandidate,
     RegionalSourceProfile,
+    Vulnerability,
     utcnow,
 )
 from app.models.intel import SOURCE_KEY_PATTERN
 from app.regional import dictionary, registry
+from app.regional.llm import budget
+from app.regional.llm import service as llm_service
 from app.regional.schemas import (
     CandidateApprove,
     CandidateOut,
     CandidateReject,
     CandidateStatus,
+    Category,
     Country,
+    CveLinkOut,
     DictionaryMatchOut,
     DictionaryTestIn,
     DictionaryTestOut,
+    IncidentDetailOut,
+    IncidentItemOut,
+    IncidentOut,
+    IncidentReview,
+    IncidentSourceOut,
     ItemOut,
     ItemStatus,
     LlmSettingsOut,
+    LlmStatusOut,
+    LlmUsageOut,
     RegionalSourceOut,
+    ReviewStatus,
     SettingsIn,
     SettingsOut,
+    Severity,
     SourceCreate,
     SourceProfileOut,
     SourceUpdate,
@@ -596,6 +613,232 @@ async def list_items(
     return Page[ItemOut](items=items, next_cursor=next_cursor)
 
 
+# --------------------------------------------------------------------------- incidents
+
+
+@router.get("/incidents", response_model=Page[IncidentOut])
+async def list_incidents(
+    country: Country | None = None,
+    category: Category | None = None,
+    severity: Severity | None = None,
+    source: Annotated[str | None, Query(max_length=48, pattern=SOURCE_KEY_PATTERN)] = None,
+    review_status: Annotated[
+        ReviewStatus | None, Query(description="Default: every incident except those reviewed as irrelevant")
+    ] = None,
+    global_critical: bool | None = None,
+    since: Annotated[dt.datetime | None, Query(description="last_seen_at >= since")] = None,
+    until: Annotated[dt.datetime | None, Query(description="last_seen_at < until")] = None,
+    q: Annotated[
+        str | None, Query(min_length=1, max_length=200, description="Title contains (case-insensitive)")
+    ] = None,
+    limit: Limit = 50,
+    cursor: Cursor = None,
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require("regional:read")),
+) -> Page[IncidentOut]:
+    """Newest activity first (``last_seen_at``, then id)."""
+    stmt = select(RegionalIncident)
+    if review_status is None:
+        stmt = stmt.where(RegionalIncident.review_status != "irrelevant")
+    else:
+        stmt = stmt.where(RegionalIncident.review_status == review_status)
+    if country is not None:
+        stmt = stmt.where(RegionalIncident.countries.contains([country]))
+    if category is not None:
+        stmt = stmt.where(RegionalIncident.category == category)
+    if severity is not None:
+        stmt = stmt.where(RegionalIncident.severity == severity)
+    if global_critical is not None:
+        stmt = stmt.where(RegionalIncident.global_critical.is_(global_critical))
+    if since is not None:
+        stmt = stmt.where(RegionalIncident.last_seen_at >= since)
+    if until is not None:
+        stmt = stmt.where(RegionalIncident.last_seen_at < until)
+    if q is not None:
+        stmt = stmt.where(RegionalIncident.title.ilike(f"%{escape_like(q)}%", escape="\\"))
+    if source is not None:
+        stmt = stmt.where(
+            exists(
+                select(RegionalItem.id)
+                .join(FeedSource, FeedSource.id == RegionalItem.source_id)
+                .where(RegionalItem.incident_id == RegionalIncident.id, FeedSource.key == source)
+            )
+        )
+    keyset = created_keyset(decode_cursor(cursor), RegionalIncident.last_seen_at, RegionalIncident.id)
+    if keyset is not None:
+        stmt = stmt.where(keyset)
+    rows = list(
+        (
+            await session.execute(
+                stmt.order_by(RegionalIncident.last_seen_at.desc(), RegionalIncident.id.desc()).limit(limit + 1)
+            )
+        ).scalars()
+    )
+    next_cursor = None
+    if len(rows) > limit:
+        rows = rows[:limit]
+        next_cursor = created_cursor(rows[-1].last_seen_at, rows[-1].id)
+    return Page[IncidentOut](items=[IncidentOut.model_validate(r) for r in rows], next_cursor=next_cursor)
+
+
+async def _incident_or_404(session: AsyncSession, incident_id: uuid.UUID, *, lock: bool = False) -> RegionalIncident:
+    stmt = select(RegionalIncident).where(RegionalIncident.id == incident_id)
+    incident = await session.scalar(stmt.with_for_update() if lock else stmt)
+    if incident is None:
+        raise ApiError(404, "not_found", "Incident not found")
+    return incident
+
+
+async def _incident_detail(
+    session: AsyncSession, incident: RegionalIncident, principal: Principal
+) -> IncidentDetailOut:
+    rows = (
+        await session.execute(
+            select(RegionalItem, FeedSource, RegionalSourceProfile)
+            .join(FeedSource, FeedSource.id == RegionalItem.source_id)
+            .outerjoin(RegionalSourceProfile, RegionalSourceProfile.source_id == FeedSource.id)
+            .where(RegionalItem.incident_id == incident.id)
+            .order_by(RegionalItem.fetched_at, RegionalItem.id)
+        )
+    ).all()
+    items: list[IncidentItemOut] = []
+    sources: dict[uuid.UUID, IncidentSourceOut] = {}
+    for item, source, profile in rows:
+        fields = {name: getattr(item, name) for name in IncidentItemOut.model_fields if name != "source_key"}
+        items.append(IncidentItemOut.model_validate(fields | {"source_key": source.key}))
+        sources.setdefault(
+            source.id,
+            IncidentSourceOut(
+                key=source.key,
+                name=source.name,
+                connector=source.connector,
+                reliability=source.reliability,
+                source_type=profile.source_type if profile else None,
+                source_family=profile.source_family if profile else None,
+                publication_policy=profile.publication_policy if profile else None,
+            ),
+        )
+    known: dict[str, bool] = {}
+    if incident.cves:
+        found = await session.execute(
+            select(Vulnerability.cve_id, Vulnerability.kev).where(Vulnerability.cve_id.in_(incident.cves))
+        )
+        known = {cve_id: bool(kev) for cve_id, kev in found.all()}
+    show_victim = incident.victim_disclosure == "named" or "regional:review" in principal.permissions
+    base = IncidentOut.model_validate(incident).model_dump()
+    return IncidentDetailOut(
+        **base,
+        iocs=[{"type": str(i.get("type")), "value": str(i.get("value"))} for i in incident.iocs or []],
+        mentions=list(incident.mentions or []),
+        confidence_breakdown=list(incident.confidence_breakdown or []),
+        cve_links=[CveLinkOut(cve_id=c, known=c in known, kev=known.get(c, False)) for c in incident.cves],
+        claimed_victim=incident.claimed_victim if show_victim else None,
+        review_note=incident.review_note,
+        reviewed_by=incident.reviewed_by,
+        reviewed_at=incident.reviewed_at,
+        items=items,
+        sources=sorted(sources.values(), key=lambda s: s.key),
+    )
+
+
+@router.get("/incidents/{incident_id}", response_model=IncidentDetailOut)
+async def get_incident(
+    incident_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:read")),
+) -> IncidentDetailOut:
+    return await _incident_detail(session, await _incident_or_404(session, incident_id), principal)
+
+
+@router.post("/incidents/{incident_id}/review", response_model=IncidentDetailOut)
+async def review_incident(
+    incident_id: uuid.UUID,
+    body: IncidentReview,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:review")),
+) -> IncidentDetailOut:
+    """Mark an incident relevant or irrelevant. Nothing is deleted: ``irrelevant`` hides it from the default feed
+    and marks its items ``rejected``; ``relevant`` confirms the items that were waiting for review."""
+    incident = await _incident_or_404(session, incident_id, lock=True)
+    previous = incident.review_status
+    now = utcnow()
+    incident.review_status = body.action
+    incident.review_note = body.note
+    incident.reviewed_by = principal.user_id
+    incident.reviewed_at = now
+    pending = ("needs_review", "relevant") if body.action == "irrelevant" else ("needs_review",)
+    target = "rejected" if body.action == "irrelevant" else "relevant"
+    changed = await session.execute(
+        update(RegionalItem)
+        .where(RegionalItem.incident_id == incident.id, RegionalItem.status.in_(pending))
+        .values(status=target)
+        .execution_options(synchronize_session=False)
+    )
+    await audit.record(
+        session,
+        action="regional.incident.review",
+        actor=principal,
+        target_type="regional_incident",
+        target_id=str(incident.id),
+        details={
+            "from": previous,
+            "to": body.action,
+            "note": body.note,
+            "items_updated": int(getattr(changed, "rowcount", 0) or 0),
+        },
+    )
+    await session.commit()
+    await session.refresh(incident)
+    return await _incident_detail(session, incident, principal)
+
+
+# --------------------------------------------------------------------------- local LLM
+
+
+@router.get("/llm/status", response_model=LlmStatusOut)
+async def llm_status(
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require("regional:configure")),
+) -> LlmStatusOut:
+    """Provider, model, reachability (``/api/tags``, ``/api/version`` through the proxy) and today's usage."""
+    row = await registry.get_settings_row(session)
+    llm = dict(row.llm or {})
+    provider_name = str(llm.get("provider") or "ollama")
+    cap = int(llm.get("max_daily_calls") or llm_service.DEFAULT_MAX_DAILY_CALLS)
+    usage = await budget.usage_today(session, provider_name, utcnow())
+    provider = llm_service.build_provider(llm)
+    reachable = model_present = False
+    version: str | None = None
+    error: str | None = "not_configured"
+    if provider is not None:
+        try:
+            health = await provider.health()
+        finally:
+            closer = getattr(provider, "aclose", None)
+            if closer is not None:
+                await closer()
+        reachable, model_present, version, error = (
+            health.reachable,
+            health.model_present,
+            health.version,
+            health.error,
+        )
+    return LlmStatusOut(
+        enabled=bool(llm.get("enabled", False)),
+        provider=provider_name,
+        model=llm_service.model_name(llm),
+        configured=provider is not None,
+        reachable=reachable,
+        model_present=model_present,
+        version=version,
+        error=error,
+        today=LlmUsageOut(**usage),
+        max_daily_calls=cap,
+        cap_reached=usage["calls"] >= cap,
+        telegram_content_allowed=bool(llm.get("telegram_content_allowed", False)),
+    )
+
+
 # --------------------------------------------------------------------------- settings
 
 
@@ -611,6 +854,9 @@ def _settings_out(row: Any) -> SettingsOut:
             telegram_content_allowed=bool(llm.get("telegram_content_allowed", False)),
             daily_budget_usd=float(llm.get("daily_budget_usd", 0)),
             telegram_legal_ref=llm.get("telegram_legal_ref"),
+            provider=str(llm.get("provider") or "ollama"),
+            model=llm.get("model"),
+            max_daily_calls=int(llm.get("max_daily_calls") or 500),
         ),
         updated_by=row.updated_by,
         updated_at=row.updated_at,
