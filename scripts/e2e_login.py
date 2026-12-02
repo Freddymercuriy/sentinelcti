@@ -304,6 +304,22 @@ def main() -> int:
     check(r.status_code == 200, "analyst: POST /api/auth/logout -> 200")
     check(analyst.get(f"{BASE}/api/auth/me").status_code == 401, "analyst: /api/auth/me after logout -> 401")
 
+    # 7. web UI through the edge proxy (skipped when the stack runs without the frontend: E2E_WEB=0)
+    if os.environ.get("E2E_WEB", "1" if (ROOT / "frontend" / "package.json").exists() else "0") == "1":
+        r = httpx.get(f"{BASE}/", timeout=20)
+        csp = r.headers.get("content-security-policy", "")
+        check(r.status_code == 200, f"web: GET / -> {r.status_code}")
+        check("'nonce-" in csp and "frame-ancestors 'none'" in csp, "web: nonce-based CSP header from the app")
+        check(len(r.headers.get_list("content-security-policy")) == 1, "web: exactly one CSP header (none at the edge)")
+        nonce = csp.split("'nonce-", 1)[1].split("'", 1)[0]
+        check(f'nonce="{nonce}"' in r.text, "web: rendered scripts carry the per-request nonce")
+        r2 = httpx.get(f"{BASE}/", timeout=20)
+        check(r2.headers.get("content-security-policy") != csp, "web: nonce changes per request")
+        r = httpx.get(f"{BASE}/api/health/live", timeout=10)
+        check(r.status_code == 200, "edge: /api still routed to the api next to the web UI")
+    else:
+        print("  --  web checks skipped (no frontend/package.json or E2E_WEB=0)")
+
     print(f"e2e passed in {time.monotonic() - started:.1f}s")
     return 0
 

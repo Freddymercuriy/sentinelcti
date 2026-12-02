@@ -1,0 +1,16 @@
+# Build context for the Next.js image: sources and lockfile only.
+node_modules
+.next
+out
+coverage
+.git
+.env
+.env.*
+!.env.example
+*.log
+npm-debug.log*
+.DS_Store
+Dockerfile
+.dockerignore
+playwright-report
+test-results

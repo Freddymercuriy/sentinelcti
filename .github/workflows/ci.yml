@@ -134,10 +134,16 @@ jobs:
       - name: Bandit (medium+ severity and confidence)
         run: uvx "bandit==${BANDIT_VERSION}" -r backend/app --severity-level medium --confidence-level medium
       - name: Semgrep (p/python, p/typescript, p/owasp-top-ten)
+        # Two rules are excluded after triage (false positives in the current code base):
+        #  - avoid-sqlalchemy-text: app/feeds/seeds.py builds an INSERT from fixed column names (ruff S608 still
+        #    guards string-built SQL);
+        #  - flask directly-returned-format-string: app/security/deps.py is not a Flask route (FastAPI helper).
         run: >-
           uvx "semgrep==${SEMGREP_VERSION}" scan --metrics=off --error --quiet
           --config p/python --config p/typescript --config p/owasp-top-ten
-          --exclude backend/tests --exclude 'frontend/**/*.test.*'
+          --exclude-rule python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+          --exclude-rule python.flask.security.audit.directly-returned-format-string.directly-returned-format-string
+          --exclude backend/tests --exclude 'frontend/**/*.test.*' --exclude frontend/mock
           backend/app backend/migrations scripts $( [ -d frontend ] && echo frontend )
       - name: pip-audit (locked runtime dependencies)
         working-directory: backend

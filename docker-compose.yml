@@ -3,6 +3,8 @@
 # Host ports (bound to 127.0.0.1 only): 8088 edge proxy (/api -> api, / -> web), 8080 Keycloak, 8025 Mailpit UI.
 # Nothing else is published. Data stores sit on an internal network without a route to the outside.
 # Secrets come from .env (git-ignored, created by `make gen-env`); compose refuses to start if one is missing.
+# restart: "no" everywhere: the dev stack never auto-starts when the Docker daemon or the host restarts;
+# `make up` starts it, `make down`/`make clean` stops it (a crashed service shows up in `make ps`).
 #
 # Networks
 #   edge  proxy, api, web                      fixed subnet; the proxy has a fixed IP trusted by uvicorn
@@ -14,7 +16,7 @@ x-backend: &backend
   image: sentinelcti/backend:dev
   build:
     context: ./backend
-  restart: unless-stopped
+  restart: "no"
   user: "10001:10001"
   read_only: true
   tmpfs:
@@ -57,7 +59,7 @@ services:
   # ------------------------------------------------------------------------------------------ data stores
   postgres:
     image: postgres:16-alpine
-    restart: unless-stopped
+    restart: "no"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run make gen-env}
@@ -80,7 +82,7 @@ services:
 
   redis:
     image: redis:7.4-alpine
-    restart: unless-stopped
+    restart: "no"
     command: ["sh", "-c", 'exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"']
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?run make gen-env}
@@ -96,7 +98,7 @@ services:
 
   opensearch:
     image: opensearchproject/opensearch:2.19.8
-    restart: unless-stopped
+    restart: "no"
     environment:
       discovery.type: single-node
       bootstrap.memory_lock: "false"
@@ -120,7 +122,7 @@ services:
 
   vault:
     image: hashicorp/vault:2.2.2
-    restart: unless-stopped
+    restart: "no"
     command: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
     environment:
       VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_ROOT_TOKEN:?run make gen-env}
@@ -156,7 +158,7 @@ services:
   # -------------------------------------------------------------------------------------------- identity
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
-    restart: unless-stopped
+    restart: "no"
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:-kcadmin}
@@ -197,7 +199,7 @@ services:
 
   mailpit:
     image: axllent/mailpit:v1.34.1
-    restart: unless-stopped
+    restart: "no"
     environment:
       MP_MAX_MESSAGES: "500"
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
@@ -333,13 +335,14 @@ services:
     image: sentinelcti/web:dev
     build:
       context: ./frontend
-    restart: unless-stopped
+      args:
+        # Baked into the standalone server's /api/* rewrite at build time (frontend/next.config.ts).
+        SENTINEL_API_ORIGIN: http://api:8000
+    restart: "no"
     environment:
       NODE_ENV: production
       PORT: "3000"
       HOSTNAME: 0.0.0.0
-      # Server-side calls from Next.js go straight to the API on the edge network.
-      SENTINEL_API_INTERNAL_URL: http://api:8000
     user: "10001:10001"
     read_only: true
     tmpfs:
@@ -363,7 +366,7 @@ services:
 
   proxy:
     image: nginxinc/nginx-unprivileged:1.30-alpine
-    restart: unless-stopped
+    restart: "no"
     volumes:
       - ./deploy/proxy/default.conf:/etc/nginx/conf.d/default.conf:ro
     ports:

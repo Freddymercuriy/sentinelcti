@@ -67,7 +67,9 @@ spec:
               value: 0.0.0.0
             - name: NEXT_TELEMETRY_DISABLED
               value: "1"
-            - name: SENTINEL_API_INTERNAL_URL
+            # /api/* rewrites target the api Service; the origin is baked in at image build time
+            # (build arg SENTINEL_API_ORIGIN, default http://api:8000). Kept here for reference/runtime use.
+            - name: SENTINEL_API_ORIGIN
               value: http://api:8000
           securityContext:
             runAsNonRoot: true
