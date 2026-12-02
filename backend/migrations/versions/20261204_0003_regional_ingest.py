@@ -322,7 +322,7 @@ def upgrade() -> None:
     )
 
     # Data fix for the Stage 1 seed: the Uzbek city "Qarshi" is also the Uzbek word for "against" (and matches the
-    # Azerbaijani "qarşı"), so weight 25 let it push unrelated text toward UZ. New seeds use 10; lower the seeded
+    # Azerbaijani qarsi), so weight 25 let it push unrelated text toward UZ. New seeds use 10; lower the seeded
     # row (stable uuid5 id from app.regional.seeds.term_id) unless an admin already changed its weight.
     op.execute(
         "UPDATE regional_dictionary_terms SET weight = 10 "
