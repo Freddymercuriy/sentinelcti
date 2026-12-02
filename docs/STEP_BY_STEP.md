@@ -1564,6 +1564,79 @@ sc -X POST "$API/api/v1/regional/dictionary/test" -d '{"text":"Toshkentdagi bank
 cd frontend && npm run mock & npm run dev:mock                   # then open /regional/sources as admin
 ```
 
+## Step 14: Module 8, Stage 2: open-web ingest, region filter, local LLM and incidents
+
+Branch `feat/regional-2-ingest`, built on `main` at `18ba163` (Stage 1 merged); not merged yet.
+
+**Goal.** Collect published Central Asia threat reports from approved RSS/HTML sources, GDELT and ransomware.live;
+keep only what concerns UZ, KZ, KG, TJ or TM; classify it with rules and, when allowed, a local model; cluster the
+reports into incidents with a confidence that counts independent sources; and show them to analysts.
+
+**Files** (under `backend/` unless noted)
+
+| Path | Purpose |
+|---|---|
+| `migrations/versions/20261204_0003_regional_ingest.py`, `app/models/regional.py` | `regional_incidents`, `llm_cache`, `llm_usage_daily`; new item columns and statuses; keyword terms with a category; `feed_runs.stats` |
+| `app/regional/fetch.py` | Fetch policy for every regional request: pinned hosts, same-host redirects only, robots.txt (rss/html; 4xx allows, 5xx/timeouts fail closed), per-host spacing, size caps, conditional GET, sanitized errors |
+| `app/regional/connectors/{rss,html,gdelt,ransomwarelive,common}.py` | The four connectors (defusedxml for XML, selectolax for HTML) |
+| `app/regional/registry.py`, `app/regional/connector_configs.py` | Keyed `ransomwarelive` sources locked to publication `never`; `html` sources need their selector profile before enabling |
+| `app/regional/pipeline/` | `language`, `extract` (CVE, defanged IOCs, mentions), `simhash`, `region`, `classify`, `summary`, `cluster`, `assets`, `process` |
+| `app/regional/llm/` | `base` (types, errors), `prompts`, `ollama`, `fake`, `validate`, `cache`, `budget`, `lock`, `gate`, `service`, `gateway` (the ollama-proxy app) |
+| `app/regional/tasks.py`, `app/regional/handlers.py` | `sentinel.regional.pull/process/process_pending` on queue `regional`; `vuln.kev_added` → global-critical incident |
+| `app/vulns/backfill.py`, `app/vulns/tasks.py` | `sentinel.feeds.nvd_lookup_cves`: NVD lookup for CVE ids named in reports |
+| `app/api/v1/regional.py`, `app/regional/schemas.py` | Incidents, review, LLM status, new settings fields |
+| `app/regional/egress.py`, `app/cli.py` | `python -m app.cli egress-allowlist` |
+| `app/alerting/*`, `app/core/risk.py` | Alert event type `regional.asset_match` (fields, scoring, templates, evidence) |
+| `scripts/regional_llm_eval.py` | Live evaluation on synthetic snippets (docs/REGIONAL_LLM_EVAL.md) |
+| `docker-compose.yml`, `.env.example`, `deploy/k8s/` | `ollama-proxy` (profile `llm`), worker on queue `regional`, `regional-worker` Deployment and policies |
+| `frontend/src/app/regional/` | Incident feed `/regional`, detail `/regional/incidents/[id]`, LLM section in settings |
+
+**How it works.** See ARCHITECTURE §3.1b. In short: a run stores masked items, then `process` scores each item
+for the region (deleted and tombstoned below the borderline), extracts CVEs and defanged IOCs, classifies with rules,
+asks the local model only when every condition holds, clusters into an incident and refreshes its noisy-OR
+confidence, summary and severity, and emits `regional.asset_match` for verified assets.
+
+**Tests**
+
+- Unit: `test_regional_pipeline_units.py` (language, extraction, SimHash, region tables in seven languages with
+  neighbour and ambiguous-word distractors, rules, victim key, template summary), `test_regional_llm.py` (schema,
+  prompt injection neutralization, Ollama success/invalid/timeout/unreachable/refused, post-validation, Telegram
+  gate, in-flight lock, gateway allowlist/body cap/streaming), connector and fetch tests with respx and synthetic
+  fixtures (`tests/fixtures/regional/`), alerting parity for `regional.asset_match`.
+- Integration: `test_regional_pipeline.py` (tombstones, borderline with the LLM off and on, fallbacks, cache, cap,
+  Telegram gate, post-validation, SimHash/CVE/IOC/victim clustering, noisy-OR family independence, claims, IOC
+  attribution, NVD queue, asset matches, idempotency, KEV global-critical, task chunking and routing),
+  `test_regional_api.py` (incidents, review, LLM status, settings), `test_regional_privacy.py` (purge of incidents
+  and the LLM cache), `test_regional_egress.py`, `test_route_permissions.py`.
+- Live (deselected by default): `tests/unit/test_regional_llm_live.py`, one call.
+- Frontend: `src/app/regional/regional.test.tsx` (feed filters and badges, detail page with review buttons only for
+  `regional:review`, CVE links, LLM status card and the new settings fields), `src/lib/regional.test.ts`,
+  `src/app/vulnerabilities/vulnerabilities.test.tsx` (`?cve=`), and regional incident cases in
+  `mock/server.test.mjs`.
+
+**Try it**
+
+```bash
+cd backend && uv run alembic upgrade head && uv run python -m app.cli seed
+# 1. approve and enable a source (regional:configure)
+sc -X POST "$API/api/v1/regional/candidates/<candidate id>/approve" -d '{"legal_ref":"<your legal reference>"}'
+sc -X PATCH "$API/api/v1/regional/sources/<key>" -d '{"config":{"url":"https://<publisher>/news/","item_selector":"article","title_selector":"h2","link_selector":"h2 a"}}'   # html only
+sc -X POST "$API/api/v1/regional/sources/<key>/enable"
+python -m app.cli egress-allowlist          # production: put these FQDNs on the Squid allowlist
+# 2. the ransomware.live key (admin, integrations:write); it never goes into .env
+sc -X PUT "$API/api/v1/integrations/ransomwarelive" -d '{"kind":"ransomwarelive","secret":"<key>","enabled":true}'
+# 3. the local LLM (host): the model must already be on the host; it is never pulled by the stack
+ollama pull qwen3.5:9b                      # once, on the host, by its operator
+echo 'SENTINEL_REGIONAL_LLM_URL=http://host.docker.internal:11434' >> .env
+docker compose --profile llm up -d          # starts ollama-proxy on 172.17.0.1:11434 next to the stack
+sc "$API/api/v1/regional/llm/status" | jq '{configured, reachable, model_present, today, max_daily_calls}'
+#    then Regional settings → LLM enabled (or PUT /regional/settings with llm.enabled=true)
+# 4. watch the feed
+sc -X POST "$API/api/v1/feeds/<key>/run"    # regional sources go to the regional queue
+sc "$API/api/v1/regional/incidents?country=UZ" | jq '.items[] | {title, category, severity, confidence, is_claim}'
+cd backend && uv run python scripts/regional_llm_eval.py --rules-only   # the no-model baseline
+```
+
 ## Coming next
 
 Nothing is left in the MVP build: every work stream in the build plan has merged and has a step above. The
@@ -1587,11 +1660,12 @@ Outbox events (`app.core.events.emit`, dispatched by `sentinel.events.dispatch` 
 | `ioc.updated` | intel: sink, decay, allowlist, `/iocs` edits | intel `index_ioc` only |
 | `ioc.asset_match` | intel: sink | alerting engine |
 | `vuln.created` | vulns: `app/vulns/sink.py` | alerting engine |
-| `vuln.kev_added` | vulns: sink (KEV listings from the last 14 days) | alerting engine |
+| `vuln.kev_added` | vulns: sink (KEV listings from the last 14 days) | alerting engine; regional `kev_global_critical` |
 | `vuln.asset_match` | vulns: `app/vulns/matching.py` | alerting engine |
 | `exposure.detected` | exposure: `app/exposure/service.py` | alerting engine |
 | `feed.failed` | feeds: `app/feeds/runner.py` | alerting engine |
-| `regional.item_created` | regional: `app/regional/sink.py` (ids, source key and status only) | none yet (Stage 2 adds the classifier) |
+| `regional.item_created` | regional: `app/regional/sink.py` (ids, source key and status only) | none (processing is driven by `sentinel.regional.pull`) |
+| `regional.asset_match` | regional: `app/regional/pipeline/process.py` | alerting engine |
 
 Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served by `GET /api/v1/stream`):
 
@@ -1623,7 +1697,11 @@ Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served b
 | `sentinel.notify.deliver` | notify | enqueued per notification | `app/outputs/tasks.py` |
 | `sentinel.reports.schedule` | reports | every 60 s | `app/reports/tasks.py` |
 | `sentinel.reports.generate` | reports | enqueued by `POST /reports/generate` and the schedule | `app/reports/tasks.py` |
-| `sentinel.regional.refresh_ip_country` | default | not scheduled; started by hand, and only runs with `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED=true` | `app/regional/tasks.py` |
+| `sentinel.feeds.nvd_lookup_cves` | feeds | enqueued by the regional pipeline for unknown CVE ids (each at most once a day) | `app/vulns/tasks.py` |
+| `sentinel.regional.pull` | regional | enqueued by the scheduler and `POST /feeds/{key}/run` for regional sources | `app/regional/tasks.py` |
+| `sentinel.regional.process` | regional | enqueued per run in chunks of 20 items | `app/regional/tasks.py` |
+| `sentinel.regional.process_pending` | regional | every 5 min (items still `new` after 10 min) | `app/regional/tasks.py` |
+| `sentinel.regional.refresh_ip_country` | regional | not scheduled; started by hand, and only runs with `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED=true` | `app/regional/tasks.py` |
 
 ## Appendix C: Roles and permissions
 

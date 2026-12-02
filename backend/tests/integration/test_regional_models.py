@@ -107,7 +107,14 @@ async def test_settings_row_is_seeded_once_and_single(session):
     settings = await session.get(RegionalSettings, 1)
     assert settings is not None
     assert settings.publication_policy_by_reliability["E"] == "review"
-    assert settings.llm == {"enabled": False, "telegram_content_allowed": False, "daily_budget_usd": 0}
+    assert settings.llm == {
+        "enabled": False,
+        "telegram_content_allowed": False,
+        "daily_budget_usd": 0,
+        "provider": "ollama",  # Stage 2 (migration 0003)
+        "model": None,
+        "max_daily_calls": 500,
+    }
     assert settings.digest["timezone"] == "Asia/Tashkent" and settings.global_critical_enabled is True
     await _rejected(session, RegionalSettings(id=2))
 

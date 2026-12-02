@@ -14,8 +14,8 @@ PUBLIC_ALLOWLIST = {
 
 
 def _api_routes(app):
-    """Every API route with its full path. Since FastAPI 0.16x ``app.routes`` holds included routers as one
-    ``_IncludedRouter`` entry each, so a plain ``isinstance(route, APIRoute)`` scan sees almost nothing."""
+    """Every API route with its full path. In FastAPI 0.165 ``app.routes`` holds each included router as one
+    ``_IncludedRouter`` entry, so a plain ``isinstance(route, APIRoute)`` scan sees none of the API routes."""
     for ctx in iter_route_contexts(app.routes):
         route = ctx.original_route
         if isinstance(route, APIRoute):

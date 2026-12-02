@@ -402,7 +402,7 @@ Indexes:
 ### reports — I
 `id`, `definition_id` FK NULL (NULL = ad hoc), `report_type`, `format`, `status` (`pending`, `done`, `failed`), `storage_key`, `sha256`, `size_bytes`, `period_start`, `period_end`, `generated_by` NULL, `created_at`, `expires_at`.
 
-## Module 8 — Central Asia threat feed (Stage 1, migration 0002)
+## Module 8 — Central Asia threat feed (Stage 1, migration 0002; Stage 2, migration 0003)
 
 Published threat information about UZ, KZ, KG, TJ and TM, from admin-approved sources only. Country columns are
 `text[]` with CHECK `<@ ARRAY['UZ','KZ','KG','TJ','TM']`. `legal_ref` columns: 2–64 chars,
@@ -467,7 +467,7 @@ insert; raw text is never stored.
 | language | text NULL | |
 | published_at, fetched_at, last_seen_at | timestamptz | a re-sighting moves `last_seen_at` only |
 | simhash | bigint NULL | Stage 2 |
-| status | text CHECK | `new`, `filtered_out`, `candidate`, `classified`, `review`, `published`, `rejected` |
+| status | text CHECK | `new` → `relevant` / `needs_review` (or deleted + tombstoned); `published`, `rejected` (migration 0003; stage-1 placeholder values were mapped back to `new`) |
 | region_hits | jsonb | Stage 2: matcher output |
 | countries, sectors, actors, cves | text[] | Stage 2 |
 | category | text NULL CHECK | `ransomware`, `data_leak`, `phishing_fraud`, `ddos_hacktivism`, `defacement`, `apt_espionage`, `malware_campaign`, `vulnerability`, `access_sale`, `other` |
@@ -475,13 +475,60 @@ insert; raw text is never stored.
 | is_claim, confidence (0–100), summary_uz (≤ 1200), classifier | | Stage 2+ |
 | contains_personal_data | bool | something was masked |
 | redaction_counts | jsonb | count per placeholder category, never values |
-| incident_id | uuid NULL | no FK until `regional_incidents` (Stage 2) |
+| incident_id | uuid NULL FK regional_incidents ON DELETE SET NULL | set for every `relevant` / `needs_review` item (Stage 2) |
+| claimed_victim | text NULL | masked organisation name from a structured claim source (ransomware.live); never a person |
+| iocs | jsonb array | defanged indicators found in the text, `{type, value}` (refanged, canonical) |
+| mentions | jsonb array | plain hosts/IPs named in the text (e.g. a victim's site); never sent to the indicator store |
+| classify_note | text NULL | reason code when the LLM was not used or disagreed (`llm_disabled`, `llm_timeout`, `llm_not_relevant`, ...) |
 | processing_record_id | uuid FK processing_records NOT NULL | |
 | retention_until | timestamptz NULL | from the `regional_items` policy |
 
 Unique partial indexes: (source_id, external_id) WHERE external_id IS NOT NULL; (source_id, url_sha256) WHERE
 url_sha256 IS NOT NULL. Indexes: (status, fetched_at), (fetched_at, id) for keyset pages, (published_at), GIN
 (countries), (retention_until).
+
+### regional_incidents — P (masked) (Stage 2, migration 0003)
+A cluster of items about one event. Retention class `regional_incidents`, 365 d (`retention_until` moves with
+`last_seen_at`); purging an incident sets its items' `incident_id` to NULL.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid PK | |
+| title | text ≤ 500 | the first item's masked title, or `CISA KEV: <CVE> (<name>)` |
+| category, severity | text CHECK | as `regional_items`; severity = max of the items |
+| countries, sectors, actors, cves | text[] | unions of the items (GIN on countries and cves) |
+| iocs, mentions | jsonb arrays | unions (GIN `jsonb_path_ops` on iocs) |
+| claimed_victim | text NULL ≤ 300 | masked; shown by the API only to `regional:review` or with `victim_disclosure='named'` |
+| victim_key | char(64) NULL hex | SHA-256 of the normalised masked victim (clustering only) |
+| victim_disclosure | text CHECK | `sector_only` (default) or `named` |
+| confidence | numeric(4,3) 0..1 | noisy-OR over the best item per independent `source_family` |
+| confidence_breakdown | jsonb array | per family: `family`, `source_key`, `reliability`, `p` (Admiralty probability) |
+| source_count, independent_source_count | int CHECK | independent ≤ total |
+| is_claim | bool | true while every item is a claim |
+| global_critical | bool | created from `vuln.kev_added` |
+| review_status | text CHECK | `unreviewed` (default), `relevant`, `irrelevant`; `review_note` ≤ 500, `reviewed_by` FK users SET NULL, `reviewed_at` |
+| summary_uz | text NULL ≤ 1200 | Uzbek (Latin) summary; `summary_source` `llm` / `template` / `analyst` / NULL |
+| first_seen_at, last_seen_at, retention_until, created_at, updated_at | timestamptz | |
+
+Indexes: (last_seen_at, id) for keyset pages, (review_status, last_seen_at), category, severity, GIN countries,
+GIN cves, GIN iocs, (victim_key, last_seen_at), retention_until; `regional_items` gains (incident_id) and
+(url_sha256).
+
+### llm_cache — I (Stage 2)
+`key` char(64) PK = sha256(prompt version | provider | model | masked input), `result` jsonb (the validated model
+output and token counts, no input text), `created_at`, `expires_at` (30 d). Retention class `llm_cache`, 30 d.
+
+### llm_usage_daily — I (Stage 2)
+PK (`day` date UTC, `provider`, `model`); `calls`, `prompt_tokens`, `output_tokens`, `errors`, `cache_hits`
+counters (CHECK ≥ 0), incremented by upsert. The daily cap counts `calls` of the current UTC day.
+
+### Other Stage 2 changes (migration 0003)
+- `feed_runs.stats` jsonb: connector counters of a run (`requests`, `not_modified`, `robots_disallowed`, `skipped_old`, `over_cap`, ...).
+- `regional_dictionary_terms.category` text NULL CHECK: incident category of a `keyword` term (required for
+  keywords, NULL for other kinds); seeded multilingual keyword terms. Keywords never count toward the region score.
+- `integrations.kind` gains `ransomwarelive`.
+- Retention policies `regional_incidents` 365 d and `llm_cache` 30 d, with purge branches.
+- Alert event type `regional.asset_match` (entity `regional_incident`).
 
 ### regional_item_tombstones — I
 Hashes of items that were not relevant, so they are not processed again (Stage 2 writes them). `id` bigint
@@ -492,7 +539,9 @@ identity PK, `source_id` FK ON DELETE CASCADE, `url_sha256` NULL, `content_sha25
 Single row, CHECK `id = 1`. `publication_policy_by_reliability` jsonb (default A/B `auto`, C/D `auto_labeled`,
 E/F `review`), `thresholds` jsonb (`immediate_min_severity` `high`, `region_min_score` 40), `digest` jsonb (`09:00`,
 `Asia/Tashkent`, enabled), `global_critical_enabled` bool, `llm` jsonb (`enabled` false, `telegram_content_allowed`
-false, `daily_budget_usd` 0, `telegram_legal_ref` once allowed), `updated_by`, `updated_at`.
+false, `daily_budget_usd` 0, `telegram_legal_ref` once allowed), `updated_by`, `updated_at`. Stage 2 adds
+`thresholds.region_borderline_score` (default half of `region_min_score`) and `llm.provider` (`ollama`),
+`llm.model` (NULL = `SENTINEL_REGIONAL_LLM_MODEL`) and `llm.max_daily_calls` (default 500, 1-20000).
 
 ### ip_country_ranges — P
 RIPE NCC delegated-extended ranges for the five countries only. `cidr` cidr PK, `country` CHECK, `source_date`

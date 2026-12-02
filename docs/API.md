@@ -204,7 +204,7 @@ Configuration per channel type:
   - Events: `alert.created`, `alert.updated` (data = `AlertSummary`), `feed.run_finished` (`{source_key, status, created, updated}`), `exposure.detected` (`{id, severity}`).
   - A `: keepalive` comment is sent every 15 s.
 
-## Module 8: Central Asia threat feed (Stage 1)
+## Module 8: Central Asia threat feed (Stages 1-2)
 
 Router `app/api/v1/regional.py`, prefix `/regional`. Published threat information only, from admin-approved sources.
 No endpoint takes an e-mail, phone number or handle as a lookup key; items are masked before storage. Every change is
@@ -220,7 +220,7 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 | `GET /regional/sources` | `regional:read` | `[RegionalSource]`, sorted by name |
 | `POST /regional/sources` | `regional:configure` | `{key, name, connector, config?, reliability, source_type, legal_ref, country_focus, language?, publication_policy?, interval_seconds?, lia_ref?, source_family?, attribution?, notes?}` → 201, created **disabled**; 409 if the key exists |
 | `PATCH /regional/sources/{key}` | `regional:configure` | any of the create fields except `key` and `connector`; a new `config` resets the cursor |
-| `POST /regional/sources/{key}/enable` | `regional:configure` | 409 `connector_unavailable` while the connector is not registered (all of Stage 1) |
+| `POST /regional/sources/{key}/enable` | `regional:configure` | 409 `connector_unavailable` while the connector is not registered (Stage 2 registers `rss`, `html`, `gdelt`, `ransomwarelive`); 409 `config_incomplete` for an `html` source without its selector profile; a `ransomwarelive` source is keyed (`requires_key`): the scheduler skips it, and a manual run answers like other keyed feeds, until `PUT /integrations/ransomwarelive` holds the key |
 | `POST /regional/sources/{key}/disable` | `regional:configure` | |
 | `GET /regional/candidates?status=proposed|approved|rejected` | `regional:read` | `[Candidate]` |
 | `POST /regional/candidates/{id}/approve` | `regional:configure` | `{legal_ref, reliability?, publication_policy?, key?, name?, config?, interval_seconds?, lia_ref?}` → `Candidate` with `source_key`; creates a disabled source; 409 unless `proposed` |
@@ -236,9 +236,9 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 | Connector | `config` |
 |---|---|
 | rss | `{url}` (https, public address: SSRF-checked) |
-| html | `{url, list_selector?, item_selector?, title_selector?, link_selector?, date_selector?, max_items? (1–200)}` (selectors optional until the connector ships) |
+| html | `{url, item_selector, title_selector, link_selector?, date_selector?, summary_selector?, list_selector?, date_formats? (≤ 5), fetch_article? (default false), article_selector?, max_articles_per_run? (1–30, default 10), max_items? (1–200)}`; the selectors are needed before enabling |
 | gdelt | `{query (≤ 200), countries: FIPS subset of UZ, KZ, KG, TI, TX}` |
-| ransomwarelive | `{countries: subset of the five ISO codes}` |
+| ransomwarelive | `{countries: subset of the five ISO codes}`; the API key lives only in integration `ransomwarelive` (Vault Transit); `publication_policy` is locked to `never` (409 `publication_policy_locked`) |
 | telegram_web | `{channel}` (public channel name, `^[A-Za-z][A-Za-z0-9_]{3,31}$`) |
 | telegram_mtproto | `{channel, invite_approved_ref?}` |
 | onion | `{base_url: http://<56 base32 chars>.onion/, list_paths: [1–10 paths]}`; never proposed as a candidate |
@@ -254,14 +254,29 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 
 - `Term` = `{id, kind, value, normalized, country, lang, script, weight, sector, aliases, enabled, source_ref, created_by, created_at, updated_at, seeded}`; `kind`: `country`, `city`, `tld`, `org`, `actor`, `campaign`, `keyword`.
 
+### Incidents (Stage 2)
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `GET /regional/incidents?country=&category=&severity=&source=&review_status=&global_critical=&since=&until=&q=&limit=&cursor=` | `regional:read` | `Page[Incident]`, newest `last_seen_at` first; without `review_status` incidents reviewed `irrelevant` are hidden; `source` = a source key with at least one item in the incident; `since`/`until` on `last_seen_at`; `q` (1–200) matches the masked title |
+| `GET /regional/incidents/{id}` | `regional:read` | `IncidentDetail`; 404 `not_found` |
+| `POST /regional/incidents/{id}/review` | `regional:review` | `{action: "relevant" or "irrelevant", note? (1–500)}` → `IncidentDetail`; audited `regional.incident.review` (`from`, `to`, `note`, `items_updated`). Nothing is deleted: `irrelevant` hides the incident from the default feed and marks its `relevant`/`needs_review` items `rejected`; `relevant` moves its `needs_review` items to `relevant` |
+
+- `Incident` = `{id, title, category, severity, countries, sectors, actors, cves, is_claim, global_critical, confidence (0–1), source_count, independent_source_count, review_status, victim_disclosure, summary_uz, summary_source, first_seen_at, last_seen_at}`
+- `IncidentDetail` = `Incident` + `{iocs: [{type, value}], mentions, confidence_breakdown: [{family, source_key, reliability, p}], cve_links: [{cve_id, known, kev}], claimed_victim, review_note, reviewed_by, reviewed_at, items: [{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, status, countries, category, severity, is_claim, classifier, contains_personal_data}], sources: [{key, name, connector, reliability, source_type, source_family, publication_policy}]}`. `claimed_victim` (masked, an organisation) is `null` unless the caller has `regional:review` or `victim_disclosure` is `named`. `mentions` are hosts named in the text (e.g. the victim's site), never indicators.
+
+### Local LLM (Stage 2)
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `GET /regional/llm/status` | `regional:configure` | `{enabled, provider, model, configured, reachable, model_present, version, error, today: {calls, prompt_tokens, output_tokens, errors, cache_hits}, max_daily_calls, cap_reached, telegram_content_allowed}`. `configured` = `SENTINEL_REGIONAL_LLM_URL` is set; reachability comes from `GET /api/tags` and `/api/version` through the proxy; `error` is a code (`not_configured`, `unreachable`, `model_missing`, `http_<status>`), never upstream text |
+
 ### Items and settings
 | Endpoint | Permission | Notes |
 |---|---|---|
 | `GET /regional/items?status=&source=&country=&since=&limit=&cursor=` | `regional:read` | `Page[Item]`, newest `fetched_at` first |
 | `GET /regional/settings` | `regional:read` | `Settings` |
-| `PUT /regional/settings` | `regional:configure` | `{publication_policy_by_reliability: {A..F}, thresholds: {immediate_min_severity, region_min_score 1–100}, digest: {time HH:MM, timezone (IANA), enabled}, global_critical_enabled, llm: {enabled, telegram_content_allowed, daily_budget_usd}, legal_ref?}`; switching `telegram_content_allowed` on needs `legal_ref` (422 `legal_ref_required`) |
+| `PUT /regional/settings` | `regional:configure` | `{publication_policy_by_reliability: {A..F}, thresholds: {immediate_min_severity, region_min_score 1–100, region_borderline_score? 1–100 ≤ region_min_score (default half the minimum)}, digest: {time HH:MM, timezone (IANA), enabled}, global_critical_enabled, llm: {enabled, telegram_content_allowed, daily_budget_usd, provider? ("ollama"), model? (null = server default), max_daily_calls? (1–20000, default 500)}, legal_ref?}`; switching `telegram_content_allowed` on needs `legal_ref` (422 `legal_ref_required`) |
 
-- `Item` = `{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, last_seen_at, status, countries, category, severity, contains_personal_data, redaction_counts}`. Text fields are masked; `redaction_counts` holds counts per category (`email`, `phone`, `card`, `national_id`, `passport`, `secret`, `address`), never values.
+- `Item` = `{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, last_seen_at, status, countries, category, severity, contains_personal_data, redaction_counts, incident_id, is_claim, classifier, classify_note}`; `status` is `new`, `relevant`, `needs_review`, `published` or `rejected`; `classifier` is `rules` or `llm:<model>`; `classify_note` a reason code. Text fields are masked; `redaction_counts` holds counts per category (`email`, `phone`, `card`, `national_id`, `passport`, `secret`, `address`), never values.
 - `Settings` = the `PUT` body without `legal_ref`, plus `llm.telegram_legal_ref`, `updated_by`, `updated_at`.
 
 ## Domain events (transactional outbox → `app.core.events`)
@@ -275,6 +290,7 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 | `vuln.asset_match` | vulns | `vuln.created` fields + `{asset_id, match_type}` |
 | `exposure.detected` | exposure | `{exposure_id, asset_id, breach_name, data_classes, is_sensitive, is_verified, is_stealer_log, breach_added_days_ago, email_masked, risk_score, severity}` |
 | `feed.failed` | feeds runner (`app.feeds`) | `{source_key, run_id, consecutive_failures, error}` |
-| `regional.item_created` | regional (`app.regional.sink`, report sink) | `{item_id, source_key, status}`; ids only, no text. No consumer in Stage 1 |
+| `regional.item_created` | regional (`app.regional.sink`, report sink) | `{item_id, source_key, status}`; ids only, no text. No consumer (processing is driven by `sentinel.regional.pull`) |
+| `regional.asset_match` | regional pipeline | `{incident_id, item_id, asset_id, matched, category, severity, countries, is_claim, confidence (0–100), source_key}`; a verified domain/hostname asset or a `monitor_brand` brand asset is named in a regional report. Alert event type with fields `regional.*`, scored by `score_regional_match` (severity, claim penalty, asset criticality); entity `regional_incident` |
 
 Realtime-only messages (Redis pub/sub `sentinel:events`, via `publish_realtime`): `alert.created`, `alert.updated`, `feed.run_finished`, `exposure.detected`.
