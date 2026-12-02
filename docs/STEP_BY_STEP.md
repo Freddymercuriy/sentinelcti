@@ -1975,7 +1975,7 @@ about organisations, the way ransomware.live claims are used. The owner's rules 
 | `app/regional/pipeline/process.py`, `pipeline/region.py`, `app/feeds/runner.py`, `app/regional/fetch.py` | The claimed victim counts for the region score; onion runs record `darkweb_watch`; the Redis request slot shared with the web fetcher |
 | `app/core/ssrf.py` | `.onion` names are refused before any DNS lookup (RFC 7686) everywhere else in the platform |
 | `app/regional/egress.py`, `app/cli.py` | `egress-allowlist` never lists onion hosts and says so in a comment |
-| `../deploy/tor/Dockerfile`, `../deploy/tor/torrc` | The tor image: Debian trixie `tor` 0.4.9.15, uid 10050, `SocksPort 0.0.0.0:9050 OnionTrafficOnly`, `SafeSocks 1`, `ClientOnly 1`; no DNS, control, trans, NATD or HTTP tunnel port |
+| `../deploy/tor/Dockerfile`, `../deploy/tor/torrc` | The tor image: Debian trixie `tor` 0.4.9.15, uid 10050, `SocksPort 0.0.0.0:9050 OnionTrafficOnly`, `SafeSocks 1`, `ClientOnly 1`; no DNS, control, trans, NATD or HTTP tunnel port. Debian security updates are applied on top of the pinned base (`apt-get upgrade`, as in the backend image; added after the Stage 6 merge, when CI's Trivy scan found a fixable HIGH CVE in `libzstd1`) |
 | `../docker-compose.yml` | Profile `darkweb`: `tor` (networks `darkweb` + `tor-egress`) and `darkweb-worker` (networks `darkweb` + `data`, no `app`) |
 | `../deploy/k8s/` | `tor` and `darkweb-worker` deployments (replicas 0), service accounts, NetworkPolicies (worker → tor:9050 and the data stores, no DNS; tor → public internet), dev and prod overlay patches |
 | `../.github/workflows/ci.yml` | The tor image is built and scanned in CI (never started) |
@@ -2081,7 +2081,7 @@ first scale-up (`kubectl -n sentinelcti logs deploy/tor`).
 
 ## Step 19: Module 8, Stage 7: overview, follow-ups and documents
 
-Branch `feat/regional-7-docs`, built on `main` at `9af8e80` (Stages 1-6 merged); not merged yet. No migration (the
+Branch `feat/regional-7-docs`, built on `main` at `9af8e80` (Stages 1-6 merged); now merged too. No migration (the
 head stays 0006), no new dependency and no new permission.
 
 **Goal.** Finish Module 8 without opening anything: an overview page, the owner-free follow-ups that earlier stages
