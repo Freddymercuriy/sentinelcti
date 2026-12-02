@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import "./globals.css";
+import { Providers } from "./providers";
 
 export const metadata: Metadata = {
   title: "SentinelCTI",
@@ -14,7 +15,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   await headers();
   return (
     <html lang="en" className="dark">
-      <body className="min-h-screen bg-bg text-fg">{children}</body>
+      <body className="min-h-screen bg-bg text-fg">
+        <Providers>{children}</Providers>
+      </body>
     </html>
   );
 }
