@@ -42,6 +42,8 @@ INTEGRATION_KINDS = (
     "shodan",
     "censys",
     "ransomwarelive",
+    "telegram_mtproto",
+    "telegram_session",
 )
 LAWFUL_BASES = (
     "consent",

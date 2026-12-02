@@ -231,3 +231,40 @@ async def test_0003_migrates_stage_1_rows_and_downgrades_cleanly(migrated_databa
         _alembic(url, "upgrade", "head")
     finally:
         await engine.dispose()
+
+
+async def test_0004_adds_telegram_integrations_and_downgrades_cleanly(migrated_database):
+    url, _ = migrated_database
+    _alembic(url, "upgrade", "head")
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO integrations (id, kind, name, config, enabled) VALUES "
+                    "(gen_random_uuid(), 'telegram_mtproto', 'telegram_mtproto', '{}'::jsonb, true), "
+                    "(gen_random_uuid(), 'telegram_session', 'telegram_session', '{}'::jsonb, true), "
+                    "(gen_random_uuid(), 'nvd', 'nvd', '{}'::jsonb, true)"
+                )
+            )
+            columns = set(
+                (
+                    await conn.execute(
+                        text("SELECT column_name FROM information_schema.columns WHERE table_name = 'regional_items'")
+                    )
+                ).scalars()
+            )
+            assert {"has_media", "media_sha256"} <= columns
+        _alembic(url, "downgrade", "0003")
+        async with engine.connect() as conn:
+            kinds = set((await conn.execute(text("SELECT kind FROM integrations"))).scalars())
+            assert kinds == {"nvd"}  # the Telegram credentials and session leave with their kinds
+            for table, column in (("feed_sources", "next_run_at"), ("regional_items", "media_sha256")):
+                found = await conn.scalar(
+                    text("SELECT count(*) FROM information_schema.columns WHERE table_name = :t AND column_name = :c"),
+                    {"t": table, "c": column},
+                )
+                assert found == 0
+        _alembic(url, "upgrade", "head")
+    finally:
+        await engine.dispose()

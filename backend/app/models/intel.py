@@ -92,6 +92,8 @@ class FeedSource(TimestampMixin, Base):
     last_run_at: Mapped[dt.datetime | None]
     last_success_at: Mapped[dt.datetime | None]
     consecutive_failures: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    # "not before": set when a source asked us to back off (e.g. a Telegram FLOOD_WAIT longer than 60 s)
+    next_run_at: Mapped[dt.datetime | None]
 
     __table_args__ = (
         CheckConstraint(f"key ~ '{SOURCE_KEY_PATTERN}'", name="key_format"),
