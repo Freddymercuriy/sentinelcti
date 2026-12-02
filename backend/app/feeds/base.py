@@ -118,6 +118,8 @@ class Batch:
     reports: list[ReportObservation] = field(default_factory=list)
     cursor: dict[str, Any] | None = None  # new feed_sources.cursor, persisted once this batch has committed
     fetched: int | None = None  # raw records read from the source; default = number of observations
+    # connector counters (e.g. robots_disallowed, not_modified): summed into feed_runs.stats; small ints only
+    stats: dict[str, int] = field(default_factory=dict)
 
     @property
     def fetched_count(self) -> int:

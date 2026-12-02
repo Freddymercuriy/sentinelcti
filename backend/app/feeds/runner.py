@@ -185,6 +185,8 @@ async def _run(
             run.updated += counts.updated
             run.rejected += counts.rejected
             run.allowlisted += counts.allowlisted
+            if batch.stats:
+                run.stats = _merge_stats(run.stats, batch.stats)
             if batch.cursor is not None and not auxiliary:
                 source.cursor = dict(batch.cursor)
             await session.commit()
@@ -273,13 +275,23 @@ def _finished_at(now: dt.datetime, started: float) -> dt.datetime:
     return now + dt.timedelta(seconds=time.monotonic() - started)
 
 
+def _merge_stats(current: dict[str, Any] | None, new: dict[str, int]) -> dict[str, int]:
+    merged = {str(k): int(v) for k, v in (current or {}).items()}
+    for key, value in new.items():
+        if isinstance(value, int) and not isinstance(value, bool):
+            merged[key] = merged.get(key, 0) + value
+    return merged
+
+
 def _summary(run: FeedRun, **extra: Any) -> dict[str, Any]:
+    stats = {f"stat_{k}": v for k, v in (run.stats or {}).items() if isinstance(v, int)}
     return {
         "fetched": run.fetched,
         "created": run.created,
         "updated": run.updated,
         "rejected": run.rejected,
         "allowlisted": run.allowlisted,
+        **stats,
         **extra,
     }
 
