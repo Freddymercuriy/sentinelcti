@@ -584,7 +584,13 @@ async def test_the_media_worker_purge_enforces_deadlines_and_sweeps_orphan_files
     assert stats.get("sweep_orphans") == 1 and not orphan.exists() and fresh.exists()
     assert (tmp_path / "media" / "png" / f"{sha}.png").exists()
 
-    stats = await purge.purge_media(NOW + dt.timedelta(days=7, minutes=1))
+    png = tmp_path / "media" / "png" / f"{sha}.png"
+    os.utime(png, (NOW.timestamp(), NOW.timestamp()))  # written at NOW (the test clock), not at the real time
+    stats = await purge.purge_media(NOW + dt.timedelta(days=7) - 2 * purge.PURGE_EVERY)
+    assert stats.get("files_due", 0) == 0 and stats.get("sweep_expired", 0) == 0 and png.exists()
+
+    # the deadline falls before the next run (15 minutes): the file goes now, never after its deadline
+    stats = await purge.purge_media(NOW + dt.timedelta(days=7, minutes=-10))
     assert stats["files_due"] == 1 and stats["files_deleted"] == 1
     assert not (tmp_path / "media" / "png" / f"{sha}.png").exists()
     assert (await reload(session, RegionalMedia, sha)).stored_path is None

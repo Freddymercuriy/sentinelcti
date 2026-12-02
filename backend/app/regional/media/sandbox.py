@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -74,7 +75,7 @@ def run_limited(
 ) -> Outcome:
     """Run ``argv`` under ``limits``; never raises for the child's own failure (see ``Outcome``)."""
     command = [sys.executable, "-I", "-S", "-c", LAUNCHER, json.dumps(limits.rlimits()), *argv]
-    child_env = {**BASE_ENV, "HOME": cwd or "/tmp", **dict(env or {})}  # noqa: S108 - HOME of a throwaway child
+    child_env = {**BASE_ENV, "HOME": cwd or tempfile.gettempdir(), **dict(env or {})}
     try:
         result = subprocess.run(  # noqa: S603 - fixed launcher; argv comes from this package, never from input
             command,

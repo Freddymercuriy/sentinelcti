@@ -4,17 +4,18 @@ The media worker is the only service that mounts the quarantine volume, so the s
 here (the core retention purge, ``app.core.privacy.purge_expired``, drops the database side of the same rules and
 deletes the files too where the volume is mounted):
 
-1. **Due files**: a row whose ``stored_until`` has passed, or whose file is older than the ``regional_media_files``
-   policy (7 days at most), loses its file and its ``stored_path``. A queued or stale row whose file goes this way
-   ends ``failed`` (``file_expired``). A legal hold does not extend the 7 days: the deadline is strict.
+1. **Due files**: a row whose ``stored_until`` falls before the next run (``PURGE_EVERY``), or whose file would be
+   older than the ``regional_media_files`` policy (7 days at most) by then, loses its file and its ``stored_path``
+   now, so no file outlives its deadline while the media worker runs. A queued row whose file goes this way ends
+   ``failed`` (``file_expired``). A legal hold does not extend the 7 days: the deadline is strict.
 2. **Stale rows**: a row ``processing`` for 30 minutes (a killed worker) ends ``failed`` (``stale``) and loses its
    file; a row still ``queued`` after 15 minutes is queued again (``sentinel.media.process`` only claims ``queued``
    rows, so a repeat is harmless).
 3. **Lost intakes**: items that still hold image URLs 15 minutes after they were stored go to intake again while
    media analysis is on; when it is off, or the item was not kept, the URLs are dropped.
 4. **Disk sweep**: every file in the quarantine directories that no row refers to is deleted once it is an hour old
-   (the hour covers a file being written before its row commits), and every file older than 7 days is deleted
-   whatever refers to it.
+   (the hour covers a file being written before its row commits), and every file that would be older than 7 days by
+   the next run is deleted whatever refers to it.
 
 Counters only; no path, URL or text is logged.
 """
@@ -37,6 +38,7 @@ from app.regional.registry import get_settings_row
 
 logger = logging.getLogger(__name__)
 
+PURGE_EVERY = dt.timedelta(minutes=15)  # the media tick (BEAT_SCHEDULE "regional-media-tick"); deadlines lead by it
 STALE_PROCESSING = dt.timedelta(minutes=30)
 REQUEUE_AGE = dt.timedelta(minutes=15)
 ORPHAN_GRACE = dt.timedelta(hours=1)
@@ -67,7 +69,10 @@ async def purge_media(now: dt.datetime | None = None) -> dict[str, int]:
                 .where(
                     RegionalMedia.stored_path.is_not(None),
                     RegionalMedia.status != "processing",
-                    or_(RegionalMedia.stored_until <= now, RegionalMedia.created_at < now - ttl),
+                    or_(
+                        RegionalMedia.stored_until <= now + PURGE_EVERY,
+                        RegionalMedia.created_at < now + PURGE_EVERY - ttl,
+                    ),
                 )
                 .limit(BATCH)
                 .with_for_update(skip_locked=True)
@@ -144,7 +149,7 @@ async def purge_media(now: dt.datetime | None = None) -> dict[str, int]:
 
 
 async def sweep_disk(now: dt.datetime) -> dict[str, int]:
-    """Delete unreferenced files older than ``ORPHAN_GRACE`` and every file older than ``FILE_TTL``."""
+    """Delete unreferenced files older than ``ORPHAN_GRACE`` and every file older than ``FILE_TTL`` by the next run."""
     stats: Counter[str] = Counter()
     found = storage.files()
     if not found:
@@ -169,7 +174,7 @@ async def sweep_disk(now: dt.datetime) -> dict[str, int]:
             except OSError:
                 continue
             age = now - modified
-            if age > policy.FILE_TTL:
+            if age > policy.FILE_TTL - PURGE_EVERY:
                 stats["sweep_expired"] += int(storage.delete(rel))
                 if rel in referenced:
                     expired.append(rel)
