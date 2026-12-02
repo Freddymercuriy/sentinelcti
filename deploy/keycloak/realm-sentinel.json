@@ -1,0 +1,272 @@
+{
+  "realm": "sentinel",
+  "displayName": "SentinelCTI (dev)",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "rememberMe": false,
+  "editUsernameAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "verifyEmail": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "failureFactor": 5,
+  "waitIncrementSeconds": 60,
+  "maxFailureWaitSeconds": 900,
+  "minimumQuickLoginWaitSeconds": 60,
+  "quickLoginCheckMilliSeconds": 1000,
+  "maxDeltaTimeSeconds": 43200,
+  "passwordPolicy": "length(12) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1) and notUsername and passwordHistory(3)",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "otpPolicyLookAheadWindow": 1,
+  "otpPolicyCodeReusable": false,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "browserFlow": "sentinel browser",
+  "roles": {
+    "realm": [
+      { "name": "sentinel-admin", "description": "SentinelCTI administrator" },
+      { "name": "sentinel-analyst", "description": "SentinelCTI SOC analyst" },
+      { "name": "sentinel-viewer", "description": "SentinelCTI read-only viewer" },
+      { "name": "sentinel-service-reader", "description": "Machine client (SIEM/SOAR): read alerts/IOCs, STIX export" }
+    ]
+  },
+  "authenticatorConfig": [
+    {
+      "alias": "sentinel amr pwd",
+      "config": { "default.reference.value": "pwd", "default.reference.maxAge": "28800" }
+    },
+    {
+      "alias": "sentinel amr otp",
+      "config": { "default.reference.value": "otp", "default.reference.maxAge": "28800" }
+    }
+  ],
+  "authenticationFlows": [
+    {
+      "alias": "sentinel browser",
+      "description": "SSO cookie, or username/password followed by a mandatory TOTP for every user",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-cookie",
+          "authenticatorFlow": false,
+          "requirement": "ALTERNATIVE",
+          "priority": 10,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticatorFlow": true,
+          "flowAlias": "sentinel browser forms",
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "sentinel browser forms",
+      "description": "Password then OTP; each execution carries an authentication method reference for the amr claim",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-username-password-form",
+          "authenticatorConfig": "sentinel amr pwd",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "authenticatorConfig": "sentinel amr otp",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "sentinel-web",
+      "name": "SentinelCTI web (backend-for-frontend)",
+      "description": "Confidential OIDC client used by the API's /api/auth/* BFF endpoints",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${SENTINEL_OIDC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "consentRequired": false,
+      "frontchannelLogout": true,
+      "fullScopeAllowed": false,
+      "redirectUris": ["http://localhost:8088/api/auth/callback"],
+      "webOrigins": ["http://localhost:8088"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8088/*",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false",
+        "use.refresh.tokens": "true",
+        "id.token.signed.response.alg": "RS256",
+        "access.token.signed.response.alg": "RS256"
+      },
+      "defaultClientScopes": ["basic", "profile", "email", "roles", "acr", "web-origins"],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "amr",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-amr-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "realm roles in id token",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "realm_access.roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "introspection.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "siem-connector",
+      "name": "SIEM/SOAR connector (client credentials)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${SIEM_CONNECTOR_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "consentRequired": false,
+      "fullScopeAllowed": false,
+      "redirectUris": [],
+      "webOrigins": [],
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false",
+        "use.refresh.tokens": "false",
+        "client_credentials.use_refresh_token": "false",
+        "access.token.signed.response.alg": "RS256"
+      },
+      "defaultClientScopes": ["basic", "roles"],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience sentinel-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "sentinel-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "scopeMappings": [
+    { "client": "sentinel-web", "roles": ["sentinel-admin", "sentinel-analyst", "sentinel-viewer"] },
+    { "client": "siem-connector", "roles": ["sentinel-service-reader"] }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "email": "admin@sentinel.example.org",
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Admin",
+      "realmRoles": ["sentinel-admin"],
+      "requiredActions": [],
+      "credentials": [
+        { "type": "password", "value": "${KC_DEMO_ADMIN_PASSWORD}", "temporary": false },
+        {
+          "type": "otp",
+          "userLabel": "demo TOTP",
+          "secretData": "{\"value\":\"${KC_DEMO_ADMIN_TOTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"counter\":0,\"period\":30,\"algorithm\":\"HmacSHA1\",\"secretEncoding\":\"BASE32\"}"
+        }
+      ]
+    },
+    {
+      "username": "analyst",
+      "enabled": true,
+      "email": "analyst@sentinel.example.org",
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Analyst",
+      "realmRoles": ["sentinel-analyst"],
+      "requiredActions": [],
+      "credentials": [
+        { "type": "password", "value": "${KC_DEMO_ANALYST_PASSWORD}", "temporary": false },
+        {
+          "type": "otp",
+          "userLabel": "demo TOTP",
+          "secretData": "{\"value\":\"${KC_DEMO_ANALYST_TOTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"counter\":0,\"period\":30,\"algorithm\":\"HmacSHA1\",\"secretEncoding\":\"BASE32\"}"
+        }
+      ]
+    },
+    {
+      "username": "viewer",
+      "enabled": true,
+      "email": "viewer@sentinel.example.org",
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Viewer",
+      "realmRoles": ["sentinel-viewer"],
+      "requiredActions": [],
+      "credentials": [
+        { "type": "password", "value": "${KC_DEMO_VIEWER_PASSWORD}", "temporary": false },
+        {
+          "type": "otp",
+          "userLabel": "demo TOTP",
+          "secretData": "{\"value\":\"${KC_DEMO_VIEWER_TOTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"counter\":0,\"period\":30,\"algorithm\":\"HmacSHA1\",\"secretEncoding\":\"BASE32\"}"
+        }
+      ]
+    },
+    {
+      "username": "service-account-siem-connector",
+      "enabled": true,
+      "serviceAccountClientId": "siem-connector",
+      "realmRoles": ["sentinel-service-reader"]
+    }
+  ]
+}
