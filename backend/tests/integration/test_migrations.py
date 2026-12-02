@@ -42,6 +42,7 @@ REGIONAL_TABLES = (
     "regional_incidents",
     "llm_cache",
     "llm_usage_daily",
+    "regional_publications",
 )
 
 

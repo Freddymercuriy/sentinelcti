@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models import NotificationChannel
 
-ChannelType = Literal["slack", "email", "webhook", "syslog_cef", "splunk_hec"]
+ChannelType = Literal["slack", "email", "webhook", "syslog_cef", "splunk_hec", "telegram"]
 Severity = Literal["info", "low", "medium", "high", "critical"]
 
 

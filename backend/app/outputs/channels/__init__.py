@@ -10,10 +10,12 @@ from app.outputs.channels.mail import EmailChannel
 from app.outputs.channels.slack import SlackChannel
 from app.outputs.channels.splunk import SplunkHecChannel
 from app.outputs.channels.syslog import SyslogCefChannel
+from app.outputs.channels.telegram import TelegramChannel
 from app.outputs.channels.webhook import WebhookChannel
 
 CHANNEL_CLASSES: dict[str, type[Channel]] = {
-    cls.type: cls for cls in (SlackChannel, EmailChannel, WebhookChannel, SyslogCefChannel, SplunkHecChannel)
+    cls.type: cls
+    for cls in (SlackChannel, EmailChannel, WebhookChannel, SyslogCefChannel, SplunkHecChannel, TelegramChannel)
 }
 
 

@@ -31,6 +31,7 @@ from app.models import (
     RegionalIncident,
     RegionalItem,
     RegionalItemTombstone,
+    RegionalPublication,
     Report,
     RetentionPolicy,
     utcnow,
@@ -177,6 +178,7 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
                 "regional_tombstones",
                 "regional_incidents",
                 "llm_cache",
+                "regional_publications",
                 "processing_records",
             )
         }
@@ -229,6 +231,12 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
         )
     if (c := cutoff("llm_cache")) is not None:
         await run("llm_cache", delete(LlmCache).where(or_(LlmCache.expires_at < now, LlmCache.created_at < c)))
+    if (c := cutoff("regional_publications")) is not None:
+        # the publication log outlives incidents and channels (both FKs are ON DELETE SET NULL)
+        await run(
+            "regional_publications",
+            delete(RegionalPublication).where(RegionalPublication.created_at < c),
+        )
     if not getattr(policies.get("reports"), "legal_hold", False):
         report_cutoff = cutoff("reports") or now
         removed = (

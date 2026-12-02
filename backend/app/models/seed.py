@@ -23,6 +23,7 @@ DEFAULT_RETENTION_DAYS = {
     "regional_tombstones": 14,
     "regional_incidents": 365,
     "llm_cache": 30,
+    "regional_publications": 730,
 }
 
 
