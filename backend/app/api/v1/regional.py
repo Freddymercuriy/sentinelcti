@@ -13,7 +13,7 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Response
-from sqlalchemy import Select, String, cast, exists, func, or_, select, tuple_, update
+from sqlalchemy import Select, String, any_, cast, exists, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +41,7 @@ from app.models import (
     RegionalDictionaryTerm,
     RegionalIncident,
     RegionalItem,
+    RegionalMedia,
     RegionalSourceCandidate,
     RegionalSourceProfile,
     Vulnerability,
@@ -52,6 +53,7 @@ from app.regional import dictionary, registry
 from app.regional.llm import budget
 from app.regional.llm import service as llm_service
 from app.regional.llm.gate import TELEGRAM_CONNECTORS
+from app.regional.media import policy as media_policy
 from app.regional.publish import policy as publish_policy
 from app.regional.publish import render as publish_render
 from app.regional.publish import sender as publisher
@@ -71,11 +73,15 @@ from app.regional.schemas import (
     IncidentOut,
     IncidentReview,
     IncidentSourceOut,
+    ItemDetailOut,
     ItemOut,
     ItemStatus,
     LlmSettingsOut,
     LlmStatusOut,
     LlmUsageOut,
+    MediaOut,
+    MediaSettingsIn,
+    MediaSettingsOut,
     PublicationKind,
     PublicationOut,
     PublicationStatus,
@@ -107,7 +113,8 @@ from app.security.deps import require
 from app.security.rbac import Principal
 
 router = APIRouter(prefix="/regional", tags=["regional"])
-_JOINED = frozenset({"source_key", "connector"})  # item fields that come from the joined feed source
+# item fields that come from the joined feed source or from regional_media, not from the item row
+_JOINED = frozenset({"source_key", "connector", "media_count", "media"})
 
 SourceKeyPath = Annotated[str, Path(min_length=1, max_length=48, pattern=SOURCE_KEY_PATTERN)]
 
@@ -635,11 +642,102 @@ async def list_items(
         rows = rows[:limit]
         last = rows[-1][0]
         next_cursor = created_cursor(last.fetched_at, last.id)
+    counts = await _media_counts(session, [row[0].id for row in rows])
     items = []
     for item, source_key, connector in rows:
         fields = {name: getattr(item, name) for name in ItemOut.model_fields if name not in _JOINED}
-        items.append(ItemOut.model_validate(fields | {"source_key": source_key, "connector": connector}))
+        joined = {"source_key": source_key, "connector": connector, "media_count": counts.get(item.id, 0)}
+        items.append(ItemOut.model_validate(fields | joined))
     return Page[ItemOut](items=items, next_cursor=next_cursor)
+
+
+@router.get("/items/{item_id}", response_model=ItemDetailOut)
+async def get_item(
+    item_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:read")),
+) -> ItemDetailOut:
+    """One item with the derived fields of its analysed images (stage 5). Images themselves are never served."""
+    row = (
+        await session.execute(
+            select(RegionalItem, FeedSource.key, FeedSource.connector)
+            .join(FeedSource, FeedSource.id == RegionalItem.source_id)
+            .where(RegionalItem.id == item_id)
+        )
+    ).first()
+    if row is None:
+        raise ApiError(404, "not_found", "Item not found")
+    item, source_key, connector = row
+    media = (await _media_rows(session, [item.id], principal)).get(item.id, [])
+    fields = {name: getattr(item, name) for name in ItemDetailOut.model_fields if name not in _JOINED}
+    joined = {"source_key": source_key, "connector": connector, "media_count": len(media), "media": media}
+    return ItemDetailOut.model_validate(fields | joined)
+
+
+# --------------------------------------------------------------------------- media (stage 5)
+
+
+def _media_link() -> Any:
+    """Join condition item <-> image: the item that first brought it, or any item listing its sha256."""
+    return or_(RegionalMedia.item_id == RegionalItem.id, RegionalMedia.sha256 == any_(RegionalItem.media_sha256))
+
+
+async def _media_counts(session: AsyncSession, item_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    if not item_ids:
+        return {}
+    rows = await session.execute(
+        select(RegionalItem.id, func.count(func.distinct(RegionalMedia.sha256)))
+        .join(RegionalMedia, _media_link())
+        .where(RegionalItem.id.in_(item_ids))
+        .group_by(RegionalItem.id)
+    )
+    return {item_id: int(count) for item_id, count in rows.all()}
+
+
+def media_out(media: RegionalMedia, *, reviewer: bool) -> MediaOut:
+    vision = dict(media.vision or {})
+    return MediaOut(
+        sha256=media.sha256,
+        mime=media.mime,
+        width=media.width,
+        height=media.height,
+        status=media.status,
+        note=media.note,
+        image_kind=media.image_kind,
+        # the masked OCR text of an identity document or a list of people goes to reviewers only
+        ocr_text=media.ocr_text if reviewer or not media.contains_personal_data else None,
+        ocr_langs=media.ocr_langs,
+        contains_personal_data=media.contains_personal_data,
+        description_uz=vision.get("description_uz"),
+        visible_domains=[str(v) for v in vision.get("visible_domains") or []],
+        visible_orgs=[str(v) for v in vision.get("visible_orgs") or []],
+        visible_actors=[str(v) for v in vision.get("visible_actors") or []],
+        vision_model=vision.get("model"),
+        quarantined=media.stored_path is not None,
+        stored_until=media.stored_until if media.stored_path is not None else None,
+        created_at=media.created_at,
+    )
+
+
+async def _media_rows(
+    session: AsyncSession, item_ids: list[uuid.UUID], principal: Principal
+) -> dict[uuid.UUID, list[MediaOut]]:
+    if not item_ids:
+        return {}
+    reviewer = "regional:review" in principal.permissions
+    rows = await session.execute(
+        select(RegionalItem.id, RegionalMedia)
+        .join(RegionalMedia, _media_link())
+        .where(RegionalItem.id.in_(item_ids))
+        .order_by(RegionalMedia.created_at, RegionalMedia.sha256)
+    )
+    out: dict[uuid.UUID, list[MediaOut]] = {}
+    seen: set[tuple[uuid.UUID, str]] = set()
+    for item_id, media in rows.all():
+        if (item_id, media.sha256) not in seen:
+            seen.add((item_id, media.sha256))
+            out.setdefault(item_id, []).append(media_out(media, reviewer=reviewer))
+    return out
 
 
 # --------------------------------------------------------------------------- incidents
@@ -749,9 +847,11 @@ async def _incident_detail(
     ).all()
     items: list[IncidentItemOut] = []
     sources: dict[uuid.UUID, IncidentSourceOut] = {}
+    media = await _media_rows(session, [item.id for item, _, _ in rows], principal)
     for item, source, profile in rows:
         fields = {name: getattr(item, name) for name in IncidentItemOut.model_fields if name not in _JOINED}
-        items.append(IncidentItemOut.model_validate(fields | {"source_key": source.key, "connector": source.connector}))
+        joined = {"source_key": source.key, "connector": source.connector, "media": media.get(item.id, [])}
+        items.append(IncidentItemOut.model_validate(fields | joined))
         sources.setdefault(
             source.id,
             IncidentSourceOut(
@@ -1228,6 +1328,10 @@ def _settings_out(row: Any) -> SettingsOut:
             enabled_at=_enabled_at(row),
             auto_llm_summary=publisher.auto_llm_summary(row),
         ),
+        media=MediaSettingsOut(
+            enabled=media_policy.media_enabled(row),
+            vision_enabled=media_policy.media_settings(row).get("vision_enabled") is True,
+        ),
         updated_by=row.updated_by,
         updated_at=row.updated_at,
     )
@@ -1344,6 +1448,36 @@ async def put_publishing(
                 "changed": changed,
                 "feed_channels": len(channels),
             },
+        )
+        await session.commit()
+        await session.refresh(row)
+    return _settings_out(row)
+
+
+@router.put("/settings/media", response_model=SettingsOut)
+async def put_media(
+    body: MediaSettingsIn,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:configure")),
+) -> SettingsOut:
+    """Turn image analysis on or off (off by default) and, separately, its vision LLM step (off by default; it only
+    takes effect while image analysis and the LLM are on, and never for Telegram images unless the Telegram gate is
+    open). Image analysis needs the media worker (``docker compose --profile media up -d``). Audited on change."""
+    row = await registry.get_settings_row(session)
+    current = media_policy.media_settings(row)
+    new = {**current, "enabled": body.enabled, "vision_enabled": body.vision_enabled}
+    changed = [key for key in ("enabled", "vision_enabled") if current.get(key) is not new[key]]
+    if changed:
+        row.media = new
+        row.updated_by = principal.user_id
+        row.updated_at = utcnow()
+        await audit.record(
+            session,
+            action="regional.settings.media",
+            actor=principal,
+            target_type="regional_settings",
+            target_id="1",
+            details={"enabled": body.enabled, "vision_enabled": body.vision_enabled, "changed": changed},
         )
         await session.commit()
         await session.refresh(row)

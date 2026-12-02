@@ -6,7 +6,9 @@ Only these facts ever leave this module (both connectors build observations here
 * the text (Telethon ``message.message`` or the t.me/s text HTML; the report sink masks it with ``redact_text``);
 * the message URL ``https://t.me/<username>/<id>``;
 * whether the post had attachments and, for MTProto, the sha256 of each attachment's file metadata (kind, file id,
-  DC, size, MIME type). Media are never downloaded (stage 5).
+  DC, size, MIME type). MTProto media are never downloaded;
+* for the web preview only (stage 5): up to 4 photo URLs on Telegram's CDN, as ``ImageRef`` in
+  ``ReportObservation.media`` (fetched by the media worker only while media analysis is on).
 
 Never read: ``from_id``, ``post_author`` (signatures), ``fwd_from``, ``reply_to`` / replies / comments, ``reactions``,
 ``views``, ``forwards``, ``via_bot_id``, ``entities`` or any user list. ``TELEGRAM_EXTRA_KEYS`` is the complete set of
@@ -21,7 +23,9 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 from app.feeds.base import ReportObservation
-from app.models.regional import MAX_MEDIA
+from app.models.regional import MAX_MEDIA, MAX_MEDIA_URLS
+from app.regional.media.policy import TELEGRAM_CDN_HOSTS, clean_image_url
+from app.regional.media.refs import ImageRef
 
 TELEGRAM_EXTRA_KEYS = frozenset({"has_media", "media_sha256"})
 OBSERVATION_FIELDS = frozenset(f.name for f in fields(ReportObservation))
@@ -75,10 +79,11 @@ class TelegramPost:
     text: str
     has_media: bool = False
     media_sha256: tuple[str, ...] = ()
+    image_urls: tuple[str, ...] = ()  # t.me/s photo URLs on Telegram's CDN (the MTProto reader never sets them)
 
 
 def build_observation(username: str, post: TelegramPost) -> ReportObservation:
-    extra: dict[str, Any] = {"has_media": bool(post.has_media or post.media_sha256)}
+    extra: dict[str, Any] = {"has_media": bool(post.has_media or post.media_sha256 or post.image_urls)}
     if post.media_sha256:
         extra["media_sha256"] = list(post.media_sha256[:MAX_MEDIA])
     observation = ReportObservation(
@@ -87,6 +92,7 @@ def build_observation(username: str, post: TelegramPost) -> ReportObservation:
         title="",  # posts have no title: the sink uses the start of the masked text
         text=post.text,
         published_at=_utc(post.date),
+        media=[ImageRef(url) for url in post.image_urls[:MAX_MEDIA_URLS]],
         extra=extra,
     )
     check_minimal(observation)
@@ -98,8 +104,11 @@ def check_minimal(observation: ReportObservation) -> None:
     unknown = set(observation.extra) - TELEGRAM_EXTRA_KEYS
     if unknown:
         raise ValueError(f"telegram observation carries non-minimal fields: {sorted(unknown)}")
-    if observation.media:
-        raise ValueError("telegram observations never carry media objects")
+    if len(observation.media) > MAX_MEDIA_URLS or any(
+        not isinstance(ref, ImageRef) or clean_image_url(ref.url, TELEGRAM_CDN_HOSTS) != ref.url
+        for ref in observation.media
+    ):
+        raise ValueError("telegram observations carry no media objects, only Telegram CDN photo URLs")
     if observation.language is not None:
         raise ValueError("telegram observations carry no source-provided language")
 

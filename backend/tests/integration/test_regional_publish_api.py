@@ -125,7 +125,7 @@ async def test_approval_schedules_post_or_digest_when_publishing_is_on(make_clie
     assert (await approve(old)).json()["scheduled"] == "none"  # outside the 72 h publication window
     settings = (await analyst.get("/api/v1/regional/settings")).json()
     admin = await make_client("admin")
-    body = {k: v for k, v in settings.items() if k not in ("updated_by", "updated_at", "publishing")}
+    body = {k: v for k, v in settings.items() if k not in ("updated_by", "updated_at", "publishing", "media")}
     body["llm"] = {k: v for k, v in body["llm"].items() if k != "telegram_legal_ref"}
     body["digest"]["enabled"] = False
     assert (await admin.put("/api/v1/regional/settings", json=body)).status_code == 200

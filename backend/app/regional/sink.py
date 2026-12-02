@@ -24,6 +24,11 @@ these keys are read: ``claimed_victim`` (masked like the text, at most 300 chara
 ``sector`` (mapped onto ``app.regional.sectors.SECTORS``), ``actor`` and ``is_claim``. Telegram posts pass
 ``has_media`` (bool) and ``media_sha256`` (hex sha256 of attachment metadata, at most 10; media are never stored).
 
+Image URLs (stage 5, ``ReportObservation.media`` as ``ImageRef``): kept on a new item (``media_urls``, at most 4)
+only while ``regional_settings.media.enabled`` is on, only for ``telegram_web``, ``rss`` and ``html`` sources and only
+when ``app.regional.media.policy`` allows the URL (Telegram's CDN, or the source's own or ``allowed_hosts`` hosts;
+https; unchanged by masking). The media worker fetches them once the pipeline has kept the item.
+
 The raw text exists only in memory. The region filter, classification and clustering run afterwards, on the stored
 masked text (``app.regional.pipeline``, task ``sentinel.regional.process``).
 """
@@ -51,6 +56,8 @@ from app.feeds.base import ReportObservation, SinkContext, SinkCounts, register_
 from app.intel.canonical import InvalidIndicator, canonical_url
 from app.models import RegionalItem, RegionalItemTombstone, RetentionPolicy
 from app.models.regional import COUNTRIES, MAX_MEDIA, MAX_SNIPPET, MAX_TITLE, MAX_VICTIM
+from app.regional.media import policy as media_policy
+from app.regional.registry import get_settings_row
 from app.regional.sectors import map_sector
 
 CHUNK_SIZE = 500
@@ -87,6 +94,7 @@ class PreparedItem:
     is_claim: bool | None = None
     has_media: bool = False
     media_sha256: tuple[str, ...] = ()
+    media_urls: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------- normalization
@@ -145,8 +153,9 @@ def sha256_hex(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def prepare(observation: ReportObservation) -> PreparedItem | None:
-    """Normalize, mask, cut and hash one observation; ``None`` when nothing is left to store."""
+def prepare(observation: ReportObservation, *, image_hosts: frozenset[str] = frozenset()) -> PreparedItem | None:
+    """Normalize, mask, cut and hash one observation; ``None`` when nothing is left to store. Image URLs are kept
+    only on ``image_hosts`` (empty: media analysis is off or the connector has no images)."""
     counts: Counter[str] = Counter()
 
     def masked(value: str) -> str:
@@ -196,6 +205,7 @@ def prepare(observation: ReportObservation) -> PreparedItem | None:
         is_claim=is_claim if isinstance(is_claim, bool) else None,
         has_media=extra.get("has_media") is True or bool(media),
         media_sha256=media,
+        media_urls=tuple(media_policy.pick_urls(observation.media or (), image_hosts)),
     )
 
 
@@ -259,11 +269,22 @@ async def _tombstoned(ctx: SinkContext, prepared: Sequence[PreparedItem]) -> set
     return hits
 
 
-async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservation], retention: int) -> SinkCounts:
+async def _image_hosts(ctx: SinkContext) -> frozenset[str]:
+    """Hosts whose image URLs may be kept for this source (empty while media analysis is off)."""
+    if ctx.source.connector not in media_policy.MEDIA_CONNECTORS:
+        return frozenset()
+    if not media_policy.media_enabled(await get_settings_row(ctx.session)):
+        return frozenset()
+    return media_policy.allowed_image_hosts(ctx.source.connector, dict(ctx.source.config or {}))
+
+
+async def _store_chunk(
+    ctx: SinkContext, observations: Sequence[ReportObservation], retention: int, image_hosts: frozenset[str]
+) -> SinkCounts:
     counts = SinkCounts()
     prepared: list[PreparedItem] = []
     for observation in observations:
-        item = prepare(observation)
+        item = prepare(observation, image_hosts=image_hosts)
         if item is None:
             counts.rejected += 1
         else:
@@ -320,6 +341,7 @@ async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservatio
                 "is_claim": item.is_claim,
                 "has_media": item.has_media,
                 "media_sha256": list(item.media_sha256),
+                "media_urls": list(item.media_urls),
                 "processing_record_id": ctx.run.processing_record_id,
                 "retention_until": ctx.now + dt.timedelta(days=retention),
             }
@@ -351,8 +373,9 @@ async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservatio
 @register_sink("report")
 async def store_reports(ctx: SinkContext, items: Sequence[Any]) -> SinkCounts:
     retention = await _retention_days(ctx)
+    image_hosts = await _image_hosts(ctx)
     total = SinkCounts()
     observations = cast(Sequence[ReportObservation], items)
     for start in range(0, len(observations), CHUNK_SIZE):
-        total += await _store_chunk(ctx, observations[start : start + CHUNK_SIZE], retention)
+        total += await _store_chunk(ctx, observations[start : start + CHUNK_SIZE], retention, image_hosts)
     return total

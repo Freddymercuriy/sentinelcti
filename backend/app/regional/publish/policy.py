@@ -14,7 +14,9 @@ across all of these:
    * a Telegram source (``telegram_web``/``telegram_mtproto``) caps the incident at ``review``: Telegram content is
      published only through the review queue, never automatically;
    * an onion source is ``never``;
-   * an incident without any registry source (a global-critical CISA KEV incident) is ``review``.
+   * an incident without any registry source (a global-critical CISA KEV incident) is ``review``;
+   * an incident with an attached image whose OCR text showed personal data (an identity document or a list of
+     people; stage 5, ``regional_media.contains_personal_data``) is capped at ``review``.
 
 Publishing itself is a separate switch (``regional_settings.publishing.enabled``, default false): the decision is
 computed either way so that the review queue works, but nothing is sent while publishing is off.
@@ -32,6 +34,7 @@ _RANK = {d: i for i, d in enumerate(DECISIONS)}
 GRADES = ("A", "B", "C", "D", "E", "F")
 NEVER_CONNECTORS = frozenset({"ransomwarelive", "onion"})
 NO_SOURCE_DECISION = "review"
+PERSONAL_MEDIA_DECISION = "review"
 
 # (reliability group, is_claim, corroborated = independent source families >= 2) -> decision
 MATRIX: dict[tuple[str, bool, bool], str] = {
@@ -102,13 +105,15 @@ def decide(
     is_claim: bool,
     independent_sources: int,
     by_reliability: Mapping[str, str],
+    personal_media: bool = False,
 ) -> str:
     """The incident's publication decision (see the module docstring)."""
     sources = list(sources)
     if not sources:
         return NO_SOURCE_DECISION
     matrix = matrix_decision(best_grade(s.reliability for s in sources), is_claim, independent_sources)
-    return most_restrictive([matrix, *(source_decision(s, by_reliability) for s in sources)])
+    caps = [PERSONAL_MEDIA_DECISION] if personal_media else []
+    return most_restrictive([matrix, *(source_decision(s, by_reliability) for s in sources), *caps])
 
 
 def victim_may_be_named(*, victim_disclosure: str, grades: Iterable[str | None], independent_families: int) -> bool:
