@@ -7,7 +7,7 @@ from app.regional.egress import STATIC_HOSTS, egress_hosts
 from tests.helpers.regional_factories import make_regional_source
 
 
-async def test_allowlist_holds_enabled_source_hosts_and_the_static_api_hosts(session):
+async def test_allowlist_holds_enabled_source_hosts_and_only_the_api_hosts_in_use(session):
     await make_regional_source(
         session, "cert_rss", config={"url": "https://cert.example/feed/", "allowed_hosts": ["cdn.cert.example"]}
     )
@@ -20,8 +20,19 @@ async def test_allowlist_holds_enabled_source_hosts_and_the_static_api_hosts(ses
 
     hosts = await egress_hosts(session)
 
-    assert hosts == sorted({"cert.example", "cdn.cert.example", "news.example", *STATIC_HOSTS})
+    # gdelt is enabled, ransomware.live is not used by any enabled source: least privilege leaves its host out.
+    assert hosts == sorted({"cert.example", "cdn.cert.example", "news.example", "api.gdeltproject.org"})
     assert STATIC_HOSTS == {"api.gdeltproject.org", "api-pro.ransomware.live"}
+
+
+async def test_an_api_host_is_listed_only_while_an_enabled_source_uses_it(session):
+    await make_regional_source(session, "rl_ca", connector="ransomwarelive", enabled=False, config={})
+    await session.commit()
+    assert await egress_hosts(session) == []
+
+    await make_regional_source(session, "rl_ca2", connector="ransomwarelive", config={})
+    await session.commit()
+    assert await egress_hosts(session) == ["api-pro.ransomware.live"]
 
 
 async def test_the_cli_prints_one_host_per_line(session, capsys):
@@ -31,4 +42,4 @@ async def test_the_cli_prints_one_host_per_line(session, capsys):
     assert "egress-allowlist" in cli.COMMANDS
     assert await cli.COMMANDS["egress-allowlist"](argparse.Namespace()) == 0  # main() wraps it in asyncio.run
 
-    assert capsys.readouterr().out.splitlines() == ["api-pro.ransomware.live", "api.gdeltproject.org", "cert.example"]
+    assert capsys.readouterr().out.splitlines() == ["cert.example"]

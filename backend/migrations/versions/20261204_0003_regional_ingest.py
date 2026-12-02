@@ -321,6 +321,14 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("day", "provider", "model", name=op.f("pk_llm_usage_daily")),
     )
 
+    # Data fix for the Stage 1 seed: the Uzbek city "Qarshi" is also the Uzbek word for "against" (and matches the
+    # Azerbaijani "qarşı"), so weight 25 let it push unrelated text toward UZ. New seeds use 10; lower the seeded
+    # row (stable uuid5 id from app.regional.seeds.term_id) unless an admin already changed its weight.
+    op.execute(
+        "UPDATE regional_dictionary_terms SET weight = 10 "
+        "WHERE id = '5b98bbc4-4e92-5df6-8b09-fd8632f0a67c' AND weight = 25"
+    )
+
     op.execute(GRANTS_SQL)
 
 
