@@ -4,6 +4,14 @@
 # on a memory emptyDir. Off by default like the compose profile `darkweb`: replicas 0 (see darkweb-worker.yaml and
 # docs/STEP_BY_STEP.md). NetworkPolicies (networkpolicies.yaml): ingress from darkweb-worker pods on 9050 only;
 # egress TCP to public addresses (Tor relays), never to the cluster or private ranges.
+#
+# No DNS (RG-06c), like darkweb-worker: the label sentinelcti.io/no-dns keeps the pod out of allow-dns, and
+# dnsPolicy None with nameserver 127.0.0.1 (nothing listens there) makes any lookup fail at once. A client-only tor
+# needs none: per torrc(5) of the packaged tor (0.4.9.15, Debian trixie), it bootstraps from the default directory
+# authorities and the hard-coded FallbackDirs, both given as ipv4address:dirport, then reaches relays by the
+# addresses in the consensus; the options that resolve names (Address, ServerDNS*) are server options, and the
+# torrc names no host (tests/unit/test_deploy_darkweb.py). Check "Bootstrapped 100%" in the tor log the first time
+# it runs (docs/STEP_BY_STEP.md, Module 8 operator checklist).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,10 +31,14 @@ spec:
       labels:
         app.kubernetes.io/name: sentinelcti
         app.kubernetes.io/component: tor
+        sentinelcti.io/no-dns: "true"
     spec:
       serviceAccountName: sentinel-tor
       automountServiceAccountToken: false
       enableServiceLinks: false
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [127.0.0.1]
       securityContext:
         runAsNonRoot: true
         runAsUser: 10050

@@ -86,6 +86,24 @@ def test_torrc_allows_onion_traffic_only_and_opens_no_other_port():
         assert port not in options
 
 
+def test_torrc_names_no_host_so_tor_needs_no_dns():
+    # RG-06c: the tor pod has no DNS in Kubernetes. torrc(5) of the packaged tor: clients bootstrap from the default
+    # directory authorities and hard-coded FallbackDirs, both given as ipv4address:dirport; Address and the
+    # ServerDNS* options are server options. So no option here may name a host or replace those defaults.
+    options: dict[str, str] = {}
+    for line in (ROOT / "deploy" / "tor" / "torrc").read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            name, _, value = line.partition(" ")
+            options[name] = value.strip()
+    hostname_options = ("Address", "Bridge", "UseBridges", "DirAuthority", "AlternateDirAuthority", "FallbackDir")
+    proxies = ("Socks4Proxy", "Socks5Proxy", "HTTPSProxy", "HTTPProxy", "TCPProxy", "OutboundBindAddress")
+    assert not set(options) & {*hostname_options, *proxies}
+    assert options.get("UseDefaultFallbackDirs", "1") == "1"
+    assert options["SocksPort"].split()[0] == "0.0.0.0:9050"  # an IP literal, nothing to resolve
+    assert not any(name.startswith("ServerDNS") for name in options)
+
+
 def test_the_tor_image_is_pinned_and_non_root():
     dockerfile = (ROOT / "deploy" / "tor" / "Dockerfile").read_text()
     assert "debian:trixie-slim@sha256:" in dockerfile
@@ -152,9 +170,11 @@ def test_the_darkweb_worker_may_reach_tor_and_its_two_data_stores_only(k8s):
 
 
 def test_every_other_pod_keeps_dns(k8s):
-    for name in ("api", "worker", "regional-worker", "media-worker", "tor"):
+    for name in ("api", "worker", "regional-worker", "media-worker", "beat", "web"):
         assert "allow-dns" in policies_for(k8s, pod_labels(k8s, name), "Egress"), name
-    assert pod_labels(k8s, "darkweb-worker")["sentinelcti.io/no-dns"] == "true"
+    for name in ("darkweb-worker", "tor"):  # RG-06c: neither the worker nor tor can reach kube-dns
+        assert pod_labels(k8s, name)["sentinelcti.io/no-dns"] == "true", name
+        assert "allow-dns" not in policies_for(k8s, pod_labels(k8s, name), "Egress"), name
 
 
 def test_tor_accepts_only_the_darkweb_worker_and_reaches_only_public_addresses(k8s):
@@ -167,7 +187,7 @@ def test_tor_accepts_only_the_darkweb_worker_and_reaches_only_public_addresses(k
     assert not matches(rule["from"][0]["podSelector"], pod_labels(k8s, "regional-worker"))
 
     egress = policies_for(k8s, labels, "Egress")
-    assert set(egress) == {"default-deny-all", "allow-dns", "tor-egress-internet"}
+    assert set(egress) == {"default-deny-all", "tor-egress-internet"}  # no allow-dns (RG-06c)
     [rule] = egress["tor-egress-internet"]["egress"]
     v4, v6 = (peer["ipBlock"] for peer in rule["to"])
     assert v4["cidr"] == "0.0.0.0/0" and set(v4["except"]) == PRIVATE_V4
@@ -197,6 +217,13 @@ def test_the_darkweb_worker_pod_cannot_resolve_names_and_finds_tor_by_service_va
 def test_tor_is_off_by_default_non_root_and_has_its_service(k8s):
     deployment = k8s[("Deployment", "tor")]
     assert deployment["spec"]["replicas"] == 0
+    spec = deployment["spec"]["template"]["spec"]
+    # RG-06c: no cluster DNS either; a lookup fails at once (nothing listens on 127.0.0.1:53) instead of hanging
+    assert spec["dnsPolicy"] == "None" and spec["dnsConfig"] == {"nameservers": ["127.0.0.1"]}
+    assert deployment["spec"]["selector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "sentinelcti",
+        "app.kubernetes.io/component": "tor",
+    }
     [container] = deployment["spec"]["template"]["spec"]["containers"]
     context = container["securityContext"]
     assert context["runAsUser"] == 10050 and context["readOnlyRootFilesystem"] is True
