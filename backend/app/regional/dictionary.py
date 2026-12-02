@@ -102,6 +102,15 @@ def normalize(text: str) -> str:
     return " ".join(t for t in tokens if t)
 
 
+def detect_script(value: str) -> str | None:
+    """``cyrl`` when the value has Cyrillic letters, ``latn`` when it has other letters, else ``None``."""
+    if any("\u0400" <= ch <= "\u04ff" for ch in value):
+        return "cyrl"
+    if any(ch.isalpha() for ch in value):
+        return "latn"
+    return None
+
+
 def _idna(host: str) -> str:
     labels = []
     for label in host.lower().strip(".").split("."):

@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.models import RegionalDictionaryTerm, RegionalSourceCandidate
 from app.models.regional import COUNTRIES
-from app.regional.dictionary import TermSpec, normalize_term
+from app.regional.dictionary import TermSpec, detect_script, normalize_term
 
 SEED_NAMESPACE = uuid.UUID("0c6f5b8e-6a59-4c1e-9b1d-7e2f3a4c5d60")
 ALL = list(COUNTRIES)
@@ -117,15 +117,9 @@ class TermSeed:
 
 def _terms(kind: str, country: str | None, weight: int, *forms: tuple[str, str | None], **kw: Any) -> list[TermSeed]:
     """One seed per (value, lang); the script follows from the value."""
-    return [TermSeed(kind, value, country, weight, lang=lang, script=_script(value), **kw) for value, lang in forms]
-
-
-def _script(value: str) -> str | None:
-    if any("Ѐ" <= ch <= "ӿ" for ch in value):
-        return "cyrl"
-    if any(ch.isalpha() for ch in value):
-        return "latn"
-    return None
+    return [
+        TermSeed(kind, value, country, weight, lang=lang, script=detect_script(value), **kw) for value, lang in forms
+    ]
 
 
 COUNTRY_TERMS = [
@@ -198,7 +192,7 @@ TLD_TERMS = [
 
 
 def _org(value: str, country: str | None, sector: str, weight: int, *aliases: str) -> TermSeed:
-    return TermSeed("org", value, country, weight, script=_script(value), sector=sector, aliases=aliases)
+    return TermSeed("org", value, country, weight, script=detect_script(value), sector=sector, aliases=aliases)
 
 
 ORG_TERMS = [
@@ -310,8 +304,7 @@ def seed_term_specs() -> list[TermSpec]:
     ]
 
 
-def is_seeded_term(term_uuid: uuid.UUID, kind: str, normalized: str, country: str | None) -> bool:
-    return term_uuid == term_id(kind, normalized, country)
+SEEDED_TERM_IDS = frozenset(spec.id for spec in seed_term_specs())
 
 
 # --------------------------------------------------------------------------- apply
