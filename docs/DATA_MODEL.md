@@ -245,6 +245,7 @@ Indexes: (ts), (target_type, target_id), (actor_id, ts).
 | lawful_basis, purpose, lia_ref | text | copied into each run's processing record |
 | last_run_at, last_success_at | timestamptz | |
 | consecutive_failures | int | |
+| next_run_at | timestamptz NULL | "not before" (migration 0004): set when a run fails with a known retry time (a Telegram flood wait); the scheduler skips the source until then; a successful run clears it |
 
 Each source has its own cursor, schedule, runs, processing records and advisory lock (the lock key is the first 8 bytes of `sha256("sentinel:feed-source:" + key)` as a signed int8). Runs of `module = 'regional'` sources record `check_type = 'regional_watch'`.
 
@@ -479,7 +480,9 @@ insert; raw text is never stored.
 | claimed_victim | text NULL | masked organisation name from a structured claim source (ransomware.live); never a person |
 | iocs | jsonb array | defanged indicators found in the text, `{type, value}` (refanged, canonical) |
 | mentions | jsonb array | plain hosts/IPs named in the text (e.g. a victim's site); never sent to the indicator store |
-| classify_note | text NULL | reason code when the LLM was not used or disagreed (`llm_disabled`, `llm_timeout`, `llm_not_relevant`, ...) |
+| classify_note | text NULL | reason code when the LLM was not used or disagreed (`llm_disabled`, `llm_timeout`, `llm_not_relevant`, `telegram_gate`, ...) |
+| has_media | bool NOT NULL default false | migration 0004: the post had attachments (Telegram); media are never downloaded |
+| media_sha256 | text[] NOT NULL default `{}`, CHECK cardinality ≤ 10 | migration 0004: sha256 of each attachment's file metadata (kind, Telegram file id, DC, size, MIME type; not the rotating `file_reference`) from `telegram_mtproto`; no media bytes |
 | processing_record_id | uuid FK processing_records NOT NULL | |
 | retention_until | timestamptz NULL | from the `regional_items` policy |
 
@@ -529,6 +532,12 @@ counters (CHECK ≥ 0), incremented by upsert. The daily cap counts `calls` of t
 - `integrations.kind` gains `ransomwarelive`.
 - Retention policies `regional_incidents` 365 d and `llm_cache` 30 d, with purge branches.
 - Alert event type `regional.asset_match` (entity `regional_incident`).
+
+### Stage 4 changes (migration 0004, Telegram reading)
+- `integrations.kind` gains `telegram_mtproto` (secret: JSON `{api_id, api_hash}`, from `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` via `make load-secrets`) and `telegram_session` (secret: the Telethon StringSession written by `make telegram-login`; config: the reader account's first name and the login time only). Both are Vault-encrypted and never returned by the API.
+- `feed_sources.next_run_at`, `regional_items.has_media`, `regional_items.media_sha256` (see above).
+- A Telegram item keeps only: the channel username (from the source config), message id, date, masked text, the message URL `https://t.me/<username>/<id>`, `has_media` and `media_sha256`. Authors, signatures, forwards, replies, reactions, views, comments and member lists are never read. Telegram sources use `source_type = 'telegram_channel'`, `source_family = 'telegram:<username>'` and default to `publication_policy = 'review'`.
+- The downgrade drops the three columns and deletes both Telegram integrations.
 
 ### regional_item_tombstones — I
 Hashes of items that were not relevant, so they are not processed again (Stage 2 writes them). `id` bigint
