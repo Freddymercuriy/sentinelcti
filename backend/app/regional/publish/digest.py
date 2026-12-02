@@ -181,6 +181,8 @@ async def render_digest_for(
                 summary_uz=render.summary_text(view),
                 is_claim=incident.is_claim,
                 source_url=view.source_url,
+                unverified=decision == "auto_labeled",
+                confidence=view.confidence,
             )
         )
     if not entries:

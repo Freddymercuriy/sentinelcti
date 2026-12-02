@@ -109,7 +109,9 @@ nothing is planned or sent. Nothing is written to `alerts` or `notifications`: t
    `digest.timezone`, default 09:00 Asia/Tashkent): one `digest` row per feed channel and local date (partial
    unique index `(channel_id, digest_date) WHERE kind = 'digest'`, so reruns never send a second digest), listing up
    to 100 publishable incidents below the immediate threshold with activity in the 24 h before the digest time (a
-   new report, or an approval). An empty digest is not sent.
+   new report, or an approval), one line each (severity emoji, category, countries, the claim and unverified
+   labels, confidence, a short summary and the link); what does not fit in 4096 characters is counted. An empty
+   digest is not sent.
 
 **Rendering.** Bot API HTML with `<b>`, `<i>` and `<a href>` only; all text is escaped (`&lt; &gt; &amp; &quot;`) and
 URLs, IPs and domains in it are defanged. A post has: severity emoji and category in Uzbek, countries, the Uzbek

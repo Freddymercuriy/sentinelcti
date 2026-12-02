@@ -228,6 +228,8 @@ class DigestEntry:
     summary_uz: str | None
     is_claim: bool
     source_url: str | None = None
+    unverified: bool = False  # decision auto_labeled: the same label as a post, in short
+    confidence: float | None = None
 
 
 def render_digest(day: dt.date, entries: Sequence[DigestEntry]) -> str:
@@ -243,6 +245,10 @@ def render_digest(day: dt.date, entries: Sequence[DigestEntry]) -> str:
         line = f"{index}. {emoji} <b>{_safe(category, 120)}</b> · {_safe(where, 120)}"
         if entry.is_claim:
             line += " · <i>da'vo</i>"  # review
+        if entry.unverified:
+            line += " · <i>tasdiqlanmagan</i>"  # review
+        if entry.confidence is not None:
+            line += f" · {max(0, min(100, round(entry.confidence * 100)))}%"
         if summary.strip():
             line += f"\n{_safe(summary, DIGEST_ENTRY_SUMMARY)}"
         if entry.source_url:

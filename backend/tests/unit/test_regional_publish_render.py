@@ -11,7 +11,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from app.outputs.channels.telegram import MAX_TEXT, alert_html, visible_length
+from app.outputs.channels.telegram import MAX_TEXT, alert_html, visible_length, visible_text
 from app.regional.publish.render import (
     DigestEntry,
     PostView,
@@ -204,6 +204,19 @@ def test_digest_counts_what_does_not_fit():
     markup = render_digest(dt.date(2026, 12, 6), entries)
     assert "80 ta hodisa" in markup and "va yana" in markup
     assert visible_length(markup) <= MAX_TEXT
+
+
+def test_digest_entries_carry_claim_unverified_and_confidence():
+    entry = DigestEntry(
+        severity="medium", category="data_leak", countries=["KZ"], summary_uz=None, is_claim=True,
+        unverified=True, confidence=0.6,
+    )  # fmt: skip
+    markup = render_digest(dt.date(2026, 12, 6), [entry])
+    check_markup(markup)
+    line = visible_text(markup).splitlines()[3]
+    assert "da'vo" in line and "tasdiqlanmagan" in line and "60%" in line
+    plain = render_digest(dt.date(2026, 12, 6), [DigestEntry("low", "phishing_fraud", ["UZ"], None, False)])
+    assert "tasdiqlanmagan" not in plain and "%" not in plain
 
 
 def test_alert_html_is_escaped_and_bounded():
