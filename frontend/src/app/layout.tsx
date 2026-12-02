@@ -1,0 +1,20 @@
+import type { Metadata } from "next";
+import { headers } from "next/headers";
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "SentinelCTI",
+  description: "SentinelCTI SOC console",
+  robots: { index: false, follow: false },
+};
+
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Reading the request headers opts every page into dynamic rendering, which is what lets Next.js
+  // stamp the per-request CSP nonce (set in middleware.ts) on its own <script> tags.
+  await headers();
+  return (
+    <html lang="en" className="dark">
+      <body className="min-h-screen bg-bg text-fg">{children}</body>
+    </html>
+  );
+}
