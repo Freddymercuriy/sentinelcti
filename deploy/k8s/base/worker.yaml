@@ -70,6 +70,11 @@ spec:
                 name: sentinel-config
             - secretRef:
                 name: sentinel-app-secrets
+          env:
+            # Module 8 local LLM (empty: rules-only classification). In Kubernetes the `regional` queue runs on
+            # regional-worker, which is where an overlay sets the endpoint (example in overlays/prod).
+            - name: SENTINEL_REGIONAL_LLM_URL
+              value: ""
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001

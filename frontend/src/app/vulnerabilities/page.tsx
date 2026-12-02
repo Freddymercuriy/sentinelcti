@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { Badge, Chip, SeverityBadge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { KeyValue, Mono, PageHeader, Section, tableCls } from "@/components/ui/Display";
@@ -11,6 +11,7 @@ import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/component
 import { useAuth } from "@/lib/auth";
 import { cx, formatDate, formatDateTime, timeAgo } from "@/lib/format";
 import { useApiQuery, useCursorList, useDebounced } from "@/lib/hooks";
+import { cveParam } from "@/lib/regional";
 import { CVSS_SEVERITIES, MATCH_STATUSES, type CvssSeverity, type MatchStatus, type VulnDetail, type VulnMatch, type VulnStats, type VulnSummary } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
 
@@ -148,12 +149,19 @@ function VulnDrawer({ cve, onClose, onChanged }: { cve: string | null; onClose: 
 function VulnsView() {
   const params = useSearchParams();
   const { can } = useAuth();
-  const [q, setQ] = useState("");
+  // ?cve=CVE-YYYY-NNNN (links from regional incidents): search for it and open its drawer
+  const linkedCve = cveParam(params.get("cve"));
+  const [q, setQ] = useState(linkedCve ?? "");
   const [kevOnly, setKevOnly] = useState(params.get("kev") === "true");
   const [matched, setMatched] = useState(params.get("matched") === "true");
   const [minCvss, setMinCvss] = useState("");
   const [severity, setSeverity] = useState<CvssSeverity[]>([]);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(linkedCve);
+  useEffect(() => {
+    if (!linkedCve) return;
+    setQ(linkedCve);
+    setOpen(linkedCve);
+  }, [linkedCve]);
   const dq = useDebounced(q);
   const dMin = useDebounced(minCvss);
   const query = useMemo(

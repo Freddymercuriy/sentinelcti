@@ -2,7 +2,9 @@
 
 A source is due when it is enabled, has its API key (if it needs one), has no run in progress and
 ``last_run_at + interval_seconds <= now`` (or it never ran). The per-source lock in the runner still
-guarantees that two pulls of the same source never overlap.
+guarantees that two pulls of the same source never overlap. Module 8 (``module='regional'``) sources go to
+``sentinel.regional.pull`` on the ``regional`` queue (same runner, then the regional pipeline); the others to
+``sentinel.feeds.pull``.
 """
 
 from __future__ import annotations
@@ -31,6 +33,11 @@ RUNNING_GRACE = dt.timedelta(hours=2)
 
 
 async def due_sources(now: dt.datetime) -> list[str]:
+    return [key for key, _ in await _due(now)]
+
+
+async def _due(now: dt.datetime) -> list[tuple[str, str]]:
+    """``(key, module)`` of the due sources, sorted by key."""
     async with get_sessionmaker()() as session:
         sources = list((await session.execute(select(FeedSource).where(FeedSource.enabled.is_(True)))).scalars())
         configured = await configured_integrations(session, (s.integration_name for s in sources))
@@ -49,22 +56,31 @@ async def due_sources(now: dt.datetime) -> list[str]:
             continue
         if source.id in busy or not is_due(source, now):
             continue
-        due.append(source.key)
+        due.append((source.key, source.module))
     return sorted(due)
 
 
 async def schedule_due(now: dt.datetime | None = None) -> list[str]:
-    due = await due_sources(now or utcnow())
-    for key in due:
-        enqueue_pull(key)
-    if due:
-        logger.info("feed pulls enqueued", extra={"sources": due})
-    return due
+    due = await _due(now or utcnow())
+    for key, module in due:
+        if module == "regional":
+            enqueue_regional_pull(key)
+        else:
+            enqueue_pull(key)
+    keys = [key for key, _ in due]
+    if keys:
+        logger.info("feed pulls enqueued", extra={"sources": keys})
+    return keys
 
 
 def enqueue_pull(key: str, trigger: str = "schedule", triggered_by: uuid.UUID | None = None) -> None:
     """Seam for request handlers and the scheduler (tests monkeypatch it; the test broker is unreachable)."""
     pull.delay(key, trigger, str(triggered_by) if triggered_by else None)
+
+
+def enqueue_regional_pull(key: str, trigger: str = "schedule", triggered_by: uuid.UUID | None = None) -> None:
+    """Seam like ``enqueue_pull`` for Module 8 sources (task defined in ``app.regional.tasks``)."""
+    celery_app.send_task("sentinel.regional.pull", args=[key, trigger, str(triggered_by) if triggered_by else None])
 
 
 @celery_app.task(name="sentinel.feeds.schedule", ignore_result=True)

@@ -8,11 +8,12 @@ import { ErrorState, Skeleton } from "@/components/ui/States";
 import { useAuth } from "@/lib/auth";
 import { cx } from "@/lib/format";
 import { useLiveStatus } from "@/lib/live";
-import { NAV, isActive } from "./nav";
+import { NAV, activeHref } from "./nav";
 
 function Sidebar() {
   const pathname = usePathname() ?? "/";
   const { can } = useAuth();
+  const current = activeHref(pathname);
   return (
     <nav aria-label="Main" className="flex h-full w-56 shrink-0 flex-col border-r border-line bg-panel">
       <div className="flex h-12 items-center gap-2 border-b border-line px-4">
@@ -28,7 +29,7 @@ function Sidebar() {
               <div className="px-4 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">{group.label}</div>
               <ul>
                 {items.map((item) => {
-                  const active = isActive(pathname, item.href);
+                  const active = item.href === current;
                   return (
                     <li key={item.href}>
                       <Link

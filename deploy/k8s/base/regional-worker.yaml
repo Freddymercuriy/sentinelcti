@@ -1,0 +1,126 @@
+# Module 8 (Central Asia threat feed): Celery worker for the `regional` queue only (source pulls, the
+# region/LLM pipeline, NVD lookups of CVEs named in reports go to the feeds queue). Kept apart from `worker`
+# so slow open-web fetches and local-LLM calls never delay alerts or notifications. One replica: LLM calls
+# are serialized by a Redis lock anyway. Egress: the egress proxy (open-web HTTP(S), FQDN allowlist from
+# `python -m app.cli egress-allowlist`), the data stores and DNS only; no SMTP/syslog.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regional-worker
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: regional-worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: regional-worker
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinelcti
+        app.kubernetes.io/component: regional-worker
+    spec:
+      serviceAccountName: sentinel-worker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # acks_late + reject_on_worker_lost: unfinished tasks are redelivered; an LLM call may take up to 180 s.
+      terminationGracePeriodSeconds: 200
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: regional-worker
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: regional-worker
+      containers:
+        - name: worker
+          image: sentinelcti-backend
+          imagePullPolicy: IfNotPresent
+          args:
+            - celery
+            - --app=app.workers.celery_app
+            - worker
+            - --queues=regional
+            - --hostname=regional-worker@%h
+            - --concurrency=2
+            - --loglevel=INFO
+          envFrom:
+            - configMapRef:
+                name: sentinel-config
+            - secretRef:
+                name: sentinel-app-secrets
+          env:
+            # Local LLM endpoint (empty: rules-only classification). No model server is part of the base; see the
+            # commented example in overlays/prod/kustomization.yaml.
+            - name: SENTINEL_REGIONAL_LLM_URL
+              value: ""
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          # Fetch bodies are capped (2 MB html/rss, 10 MB API pages); the pipeline holds one chunk of 20 items.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - celery --app=app.workers.celery_app inspect ping --destination="regional-worker@$(hostname)" --timeout=10
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            timeoutSeconds: 30
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: vault
+                  expirationSeconds: 3600
+                  path: token

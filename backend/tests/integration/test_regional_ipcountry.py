@@ -100,5 +100,6 @@ async def test_refresh_loads_the_file_when_enabled(session, settings_env):
 def test_the_refresh_task_is_not_scheduled():
     from app.regional import tasks
 
-    assert tasks.BEAT_SCHEDULE == {}
+    scheduled = {entry["task"] for entry in tasks.BEAT_SCHEDULE.values()}
+    assert "sentinel.regional.refresh_ip_country" not in scheduled  # Stage 2 schedules process_pending only
     assert tasks.refresh_ip_country.name == "sentinel.regional.refresh_ip_country"

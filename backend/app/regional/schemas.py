@@ -24,8 +24,26 @@ Connector = Literal["rss", "html", "gdelt", "ransomwarelive", "telegram_web", "t
 CandidateStatus = Literal["proposed", "approved", "rejected"]
 TermKind = Literal["country", "city", "tld", "org", "actor", "campaign", "keyword"]
 Script = Literal["latn", "cyrl"]
-ItemStatus = Literal["new", "filtered_out", "candidate", "classified", "review", "published", "rejected"]
+ItemStatus = Literal["new", "relevant", "needs_review", "published", "rejected"]
 Severity = Literal["info", "low", "medium", "high", "critical"]
+Category = Literal[
+    "ransomware",
+    "data_leak",
+    "phishing_fraud",
+    "ddos_hacktivism",
+    "defacement",
+    "apt_espionage",
+    "malware_campaign",
+    "vulnerability",
+    "access_sale",
+    "other",
+]
+ReviewStatus = Literal["unreviewed", "relevant", "irrelevant"]
+LlmProvider = Literal["ollama"]  # extensible: other providers (e.g. a paid fallback) are not decided yet
+ModelName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$"),
+]
 
 SourceKey = Annotated[str, StringConstraints(min_length=1, max_length=48, pattern=SOURCE_KEY_PATTERN)]
 LegalRef = Annotated[
@@ -79,6 +97,9 @@ class RegionalSourceOut(BaseModel):
     connector_available: bool
     enabled: bool
     status: FeedStatus
+    requires_key: bool
+    integration_name: str | None
+    has_key: bool
     reliability: str
     interval_seconds: int
     config: dict[str, Any]
@@ -277,6 +298,118 @@ class ItemOut(BaseModel):
     severity: str | None
     contains_personal_data: bool
     redaction_counts: dict[str, int]
+    incident_id: uuid.UUID | None
+    is_claim: bool | None
+    classifier: str | None  # "rules" or "llm:<model>"
+    classify_note: str | None  # reason code when the LLM was not used (e.g. llm_disabled, llm_timeout)
+
+
+# --------------------------------------------------------------------------- incidents
+
+
+class IncidentOut(BaseModel):
+    """An incident in the feed: masked title, structured facts, confidence (0..1) and review state."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    title: str
+    category: str
+    severity: str
+    countries: list[str]
+    sectors: list[str]
+    actors: list[str]
+    cves: list[str]
+    is_claim: bool
+    global_critical: bool
+    confidence: float
+    source_count: int
+    independent_source_count: int
+    review_status: str
+    victim_disclosure: str
+    summary_uz: str | None
+    summary_source: str | None
+    first_seen_at: dt.datetime
+    last_seen_at: dt.datetime
+
+
+class IncidentItemOut(BaseModel):
+    """One report of an incident (masked fields only)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    source_key: str
+    title: str
+    snippet: str
+    canonical_url: str | None
+    language: str | None
+    published_at: dt.datetime | None
+    fetched_at: dt.datetime
+    status: str
+    countries: list[str]
+    category: str | None
+    severity: str | None
+    is_claim: bool | None
+    classifier: str | None
+    contains_personal_data: bool
+
+
+class IncidentSourceOut(BaseModel):
+    key: str
+    name: str
+    connector: str
+    reliability: str
+    source_type: str | None
+    source_family: str | None
+    publication_policy: str | None
+
+
+class CveLinkOut(BaseModel):
+    cve_id: str
+    known: bool
+    kev: bool
+
+
+class IncidentDetailOut(IncidentOut):
+    iocs: list[dict[str, str]]
+    mentions: list[str]
+    confidence_breakdown: list[dict[str, Any]]
+    cve_links: list[CveLinkOut]
+    claimed_victim: str | None  # masked; shown only with regional:review or when victim_disclosure is "named"
+    review_note: str | None
+    reviewed_by: uuid.UUID | None
+    reviewed_at: dt.datetime | None
+    items: list[IncidentItemOut]
+    sources: list[IncidentSourceOut]
+
+
+class IncidentReview(_Body):
+    action: Literal["relevant", "irrelevant"]
+    note: Note | None = None
+
+
+class LlmUsageOut(BaseModel):
+    calls: int
+    prompt_tokens: int
+    output_tokens: int
+    errors: int
+    cache_hits: int
+
+
+class LlmStatusOut(BaseModel):
+    enabled: bool
+    provider: str
+    model: str
+    configured: bool  # SENTINEL_REGIONAL_LLM_URL is set
+    reachable: bool
+    model_present: bool
+    version: str | None
+    error: str | None
+    today: LlmUsageOut
+    max_daily_calls: int
+    cap_reached: bool
+    telegram_content_allowed: bool
 
 
 # --------------------------------------------------------------------------- settings
@@ -285,6 +418,15 @@ class ItemOut(BaseModel):
 class Thresholds(_Body):
     immediate_min_severity: Severity
     region_min_score: int = Field(ge=1, le=100)
+    region_borderline_score: int | None = Field(default=None, ge=1, le=100)  # default: half of the minimum
+
+    @model_validator(mode="after")
+    def _borderline(self) -> Thresholds:
+        if self.region_borderline_score is None:
+            self.region_borderline_score = max(1, self.region_min_score // 2)
+        elif self.region_borderline_score > self.region_min_score:
+            raise ValueError("region_borderline_score must not exceed region_min_score")
+        return self
 
 
 class Digest(_Body):
@@ -305,7 +447,10 @@ class Digest(_Body):
 class LlmSettings(_Body):
     enabled: bool
     telegram_content_allowed: bool
-    daily_budget_usd: float = Field(ge=0, le=10_000)
+    daily_budget_usd: float = Field(ge=0, le=10_000)  # kept for future paid providers; unused by Ollama
+    provider: LlmProvider = "ollama"
+    model: ModelName | None = None  # None: SENTINEL_REGIONAL_LLM_MODEL
+    max_daily_calls: int = Field(default=500, ge=1, le=20_000)
 
 
 class LlmSettingsOut(BaseModel):
@@ -313,6 +458,9 @@ class LlmSettingsOut(BaseModel):
     telegram_content_allowed: bool
     daily_budget_usd: float
     telegram_legal_ref: str | None = None
+    provider: str = "ollama"
+    model: str | None = None
+    max_daily_calls: int = 500
 
 
 class SettingsOut(BaseModel):

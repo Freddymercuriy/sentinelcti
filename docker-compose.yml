@@ -10,6 +10,10 @@
 #   edge  proxy, api, web                      fixed subnet; the proxy has a fixed IP trusted by uvicorn
 #   app   api, worker, beat, keycloak, mailpit  outbound internet (feeds, IdP back channel, SMTP sink)
 #   data  postgres, redis, opensearch, vault   internal: no egress; reachable by api/worker/beat/migrate
+#   host  ollama-proxy (profile "llm" only)    binds ${OLLAMA_PROXY_BIND:-172.17.0.1}:11434 on the docker0 bridge
+#         address and forwards an allowlist (POST /api/chat, GET /api/tags, GET /api/version) to the host's
+#         Ollama on 127.0.0.1:11434. The worker reaches it as host.docker.internal:11434 (extra_hosts
+#         host-gateway). Ollama itself is not part of this stack and is never reconfigured by it.
 name: sentinelcti
 
 x-backend: &backend
@@ -260,12 +264,18 @@ services:
       - app.workers.celery_app
       - worker
       - -Q
-      - default,feeds,alerts,notify,reports,maintenance
+      - default,feeds,alerts,notify,reports,maintenance,regional
       - --hostname=worker@%h
       - --concurrency=2
       - --loglevel=INFO
     environment:
       <<: *backend-env
+      # Module 8 local LLM. Empty: rules-only classification. With `docker compose --profile llm up` set
+      # SENTINEL_REGIONAL_LLM_URL=http://host.docker.internal:11434 in .env (the ollama-proxy below).
+      SENTINEL_REGIONAL_LLM_URL: ${SENTINEL_REGIONAL_LLM_URL:-}
+      SENTINEL_REGIONAL_LLM_MODEL: ${SENTINEL_REGIONAL_LLM_MODEL:-qwen3.5:9b}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - reports:/data/reports
     # The ATT&CK sync peaks around 280 MB while parsing its bundle.
@@ -305,6 +315,34 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  # Module 8: allowlisting HTTP forwarder to the host's Ollama (app/regional/llm/gateway.py). Opt-in profile
+  # "llm"; host networking because Ollama listens on the host's loopback only. Containers cannot pull, delete,
+  # create or push models through it (403), bodies are capped at 256 KB, nothing is published on 0.0.0.0.
+  ollama-proxy:
+    image: sentinelcti/backend:dev
+    restart: "no"
+    profiles: [llm]
+    network_mode: host
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - uvicorn
+      - app.regional.llm.gateway:app
+      - --host
+      - ${OLLAMA_PROXY_BIND:-172.17.0.1}
+      - --port
+      - "11434"
+      - --no-server-header
+      - --log-level
+      - warning
+    environment:
+      OLLAMA_PROXY_UPSTREAM: http://127.0.0.1:11434
+    mem_limit: 128m
 
   # One-shot deploy step (`make bootstrap`, also run by `make up`): store third-party keys from .env (if any)
   # as Vault-encrypted integration secrets, and queue the initial MITRE ATT&CK catalogue sync.

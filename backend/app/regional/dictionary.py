@@ -17,7 +17,9 @@ Matching (``Matcher.match``):
 * each match carries ``span``: the [start, end) offsets in the given text.
 
 ``score`` sums the weights of the distinct terms per country, capped at 100; terms without a country (actors and
-campaigns are region-wide) score under ``REGION_WIDE`` (``"*"``). Ambiguous words (``Click``, ``Mary``, ``Beeline``)
+campaigns are region-wide) score under ``REGION_WIDE`` (``"*"``). ``keyword`` terms (category hints such as
+"ransomware" or "фишинг") never count toward the region score: they only feed the rules classifier
+(``categories``). Ambiguous words (``Click``, ``Mary``, ``Beeline``)
 are seeded with a low weight so that alone they stay under ``thresholds.region_min_score``.
 
 ``get_matcher(session)`` caches one compiled matcher per process and rebuilds it when the dictionary's version stamp
@@ -153,6 +155,8 @@ class TermSpec:
     weight: int
     aliases: tuple[str, ...] = ()
     enabled: bool = True
+    category: str | None = None
+    sector: str | None = None
 
     def with_enabled(self, enabled: bool) -> TermSpec:
         return replace(self, enabled=enabled)
@@ -166,6 +170,8 @@ class Match:
     country: str | None
     weight: int
     span: tuple[int, int]
+    category: str | None = None
+    sector: str | None = None
 
 
 def _word_pattern(forms: Iterable[str]) -> str:
@@ -234,15 +240,33 @@ class Matcher:
     @staticmethod
     def _match(term: TermSpec, span: tuple[int, int]) -> Match:
         return Match(
-            kind=term.kind, term_id=term.id, value=term.value, country=term.country, weight=term.weight, span=span
+            kind=term.kind,
+            term_id=term.id,
+            value=term.value,
+            country=term.country,
+            weight=term.weight,
+            span=span,
+            category=term.category,
+            sector=term.sector,
         )
 
     @staticmethod
     def score(matches: Sequence[Match]) -> dict[str, int]:
         weights: dict[str, dict[uuid.UUID, int]] = {}
         for m in matches:
+            if m.kind == "keyword":
+                continue
             weights.setdefault(m.country or REGION_WIDE, {})[m.term_id] = m.weight
         return {country: min(MAX_SCORE, sum(by_term.values())) for country, by_term in weights.items()}
+
+    @staticmethod
+    def categories(matches: Sequence[Match]) -> dict[str, int]:
+        """Summed weight of the distinct keyword terms per category (the rules classifier's input)."""
+        weights: dict[str, dict[uuid.UUID, int]] = {}
+        for m in matches:
+            if m.kind == "keyword" and m.category:
+                weights.setdefault(m.category, {})[m.term_id] = m.weight
+        return {category: sum(by_term.values()) for category, by_term in weights.items()}
 
 
 # --------------------------------------------------------------------------- per-process cache
@@ -275,6 +299,8 @@ async def load_terms(session: AsyncSession) -> list[TermSpec]:
             country=t.country,
             weight=t.weight,
             aliases=tuple(t.aliases or ()),
+            category=t.category,
+            sector=t.sector,
         )
         for t in rows.scalars()
     ]

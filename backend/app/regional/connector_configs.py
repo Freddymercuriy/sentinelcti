@@ -3,9 +3,16 @@
 One strict pydantic model per connector (unknown keys are refused). Rules:
 
 * ``rss``/``html``: a public https URL, SSRF-checked with ``app.core.ssrf.validate_url`` at save time (the
-  connectors check again before every fetch); ``html`` may add CSS selectors and ``max_items``;
-* ``gdelt``: a short ``query`` and GDELT's FIPS country codes (``TI`` = Tajikistan, ``TX`` = Turkmenistan);
-* ``ransomwarelive``: ISO 3166 alpha-2 codes of the five countries;
+  connectors check again before every fetch), plus optional ``allowed_hosts`` (extra host names the source may be
+  served from, each SSRF-checked too), ``max_bytes`` (may only lower the 2 MB cap), ``max_items`` and
+  ``min_interval_seconds``. ``html`` adds a CSS-selector profile (``list_selector`` scope, ``item_selector`` and,
+  relative to an item, ``link_selector``/``title_selector``/``date_selector``/``summary_selector``), ``date_formats``
+  (``strptime`` patterns) and the optional same-host article fetch (``fetch_article``, ``article_selector``,
+  ``max_articles_per_run`` <= 30). Selectors are compiled on save; ``check_enable`` requires the item/link/title
+  selectors (and ``article_selector`` with ``fetch_article``) before an html source may be enabled;
+* ``gdelt``: a short ``query``, GDELT's FIPS country codes (``TI`` = Tajikistan, ``TX`` = Turkmenistan) and
+  ``max_records`` (<= 250, the API maximum);
+* ``ransomwarelive``: ISO 3166 alpha-2 codes of the five countries and ``include_press``;
 * ``telegram_web``/``telegram_mtproto``: a public channel username; ``invite_approved_ref`` (mtproto only) is a
   legal reference, stored but unused in this stage;
 * ``onion``: a v3 ``http://<56 base32>.onion`` address and up to 10 list paths. Never resolved here (DNS for
@@ -22,6 +29,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
+from selectolax.lexbor import LexborHTMLParser, SelectolaxError
 
 from app.core import ssrf
 from app.core.integrations import validate_config as reject_secret_keys
@@ -34,11 +42,28 @@ GDELT_FIPS = ("UZ", "KZ", "KG", "TI", "TX")  # GDELT sourcecountry/FIPS 10-4: TI
 TELEGRAM_CHANNEL_PATTERN = r"^[A-Za-z][A-Za-z0-9_]{3,31}$"
 ONION_V3_PATTERN = r"^http://[a-z2-7]{56}\.onion/?$"
 MAX_URL = 2048
+MAX_FETCH_BYTES = 2 * 1024 * 1024  # SENTINEL_REGIONAL_FETCH_MAX_BYTES default; a config can only lower it
+HOSTNAME_PATTERN = r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
 # integrations.validate_config covers password/secret/token/api key/credential; headers, cookies and sessions are
 # just as much credentials when they sit in a source config.
 _MORE_SECRET_KEYS = re.compile(r"(authorization|cookie|session|header)", re.I)
 
 Selector = Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=r"^[^\r\n\x00]+$")]
+Hostname = Annotated[str, StringConstraints(strip_whitespace=True, max_length=253, pattern=HOSTNAME_PATTERN)]
+DateFormat = Annotated[str, StringConstraints(min_length=2, max_length=40, pattern=r"^[^\r\n\x00]*%[^\r\n\x00]*$")]
+_EMPTY_DOC = LexborHTMLParser("<html><body></body></html>")
+
+
+def _compile_selector(value: str | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        _EMPTY_DOC.css(value)
+    except SelectolaxError:
+        raise ValueError("invalid CSS selector") from None
+    return value
+
+
 LegalRef = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=2, max_length=MAX_LEGAL_REF, pattern=LEGAL_REF_PATTERN)
 ]
@@ -74,11 +99,20 @@ def _check_https(value: str) -> str:
 class WebConfig(_Strict):
     needs_ssrf_check: ClassVar[bool] = True
     url: str
+    allowed_hosts: list[Hostname] | None = Field(default=None, max_length=10)
+    max_bytes: int | None = Field(default=None, ge=1024, le=MAX_FETCH_BYTES)
+    max_items: int | None = Field(default=None, ge=1, le=500)
+    min_interval_seconds: float | None = Field(default=None, ge=1, le=3600)
 
     @field_validator("url")
     @classmethod
     def _url(cls, value: str) -> str:
         return _check_https(value.strip())
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _hosts(cls, value: list[str] | None) -> list[str] | None:
+        return sorted({host.lower() for host in value}) if value else None
 
 
 class RssConfig(WebConfig):
@@ -91,12 +125,32 @@ class HtmlConfig(WebConfig):
     title_selector: Selector | None = None
     link_selector: Selector | None = None
     date_selector: Selector | None = None
+    summary_selector: Selector | None = None
+    date_formats: list[DateFormat] | None = Field(default=None, max_length=5)
+    fetch_article: bool = False
+    article_selector: Selector | None = None
+    max_articles_per_run: int = Field(default=10, ge=1, le=30)
     max_items: int | None = Field(default=None, ge=1, le=200)
+
+    @field_validator(
+        "list_selector",
+        "item_selector",
+        "title_selector",
+        "link_selector",
+        "date_selector",
+        "summary_selector",
+        "article_selector",
+    )
+    @classmethod
+    def _selector(cls, value: str | None) -> str | None:
+        return _compile_selector(value)
 
 
 class GdeltConfig(_Strict):
     query: str = Field(min_length=1, max_length=200)
     countries: list[str] = Field(min_length=1, max_length=len(GDELT_FIPS))
+    max_records: int | None = Field(default=None, ge=1, le=250)
+    min_interval_seconds: float | None = Field(default=None, ge=5, le=3600)
 
     @field_validator("countries")
     @classmethod
@@ -108,6 +162,7 @@ class GdeltConfig(_Strict):
 
 class RansomwareLiveConfig(_Strict):
     countries: list[str] = Field(min_length=1, max_length=len(COUNTRIES))
+    include_press: bool = True
 
     @field_validator("countries")
     @classmethod
@@ -190,17 +245,34 @@ def parse_source_config(connector: str, config: dict[str, Any]) -> dict[str, Any
         parsed = model.model_validate(config)
     except ValidationError as exc:
         raise ConfigError(_describe(exc)) from None
-    return parsed.model_dump(exclude_none=True)
+    return parsed.model_dump(exclude_none=True, exclude_defaults=True)
 
 
 async def validate_source_config(
     connector: str, config: dict[str, Any], *, resolve: Resolver | None = None
 ) -> dict[str, Any]:
-    """Validate ``config`` for ``connector`` and SSRF-check web URLs; raises ``ConfigError``."""
+    """Validate ``config`` for ``connector`` and SSRF-check web URLs and extra hosts; raises ``ConfigError``."""
     cleaned = parse_source_config(connector, config)
     if getattr(CONFIG_MODELS[connector], "needs_ssrf_check", False):
         try:
             await ssrf.validate_url(cleaned["url"], resolve=resolve)
         except ssrf.UnsafeDestination as exc:
             raise ConfigError(f"url: {exc}") from None
+        for host in cleaned.get("allowed_hosts") or ():
+            try:
+                await ssrf.validate_url(f"https://{host}/", resolve=resolve)
+            except ssrf.UnsafeDestination as exc:
+                raise ConfigError(f"allowed_hosts: {exc}") from None
     return cleaned
+
+
+ENABLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {"html": ("item_selector", "link_selector", "title_selector")}
+
+
+def check_enable(connector: str, config: dict[str, Any]) -> None:
+    """Raise ``ConfigError`` when ``config`` is not complete enough to run (saving a disabled draft is allowed)."""
+    missing = [name for name in ENABLE_REQUIREMENTS.get(connector, ()) if not config.get(name)]
+    if connector == "html" and config.get("fetch_article") and not config.get("article_selector"):
+        missing.append("article_selector")
+    if missing:
+        raise ConfigError(f"{', '.join(missing)}: required before this source can be enabled")

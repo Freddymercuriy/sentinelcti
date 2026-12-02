@@ -630,10 +630,10 @@ export const AUDIT = [];
 // Synthetic registry: publishers use reserved .example hosts; actor names and report links are invented.
 export const REGIONAL_SETTINGS = {
   publication_policy_by_reliability: { A: "auto", B: "auto", C: "auto_labeled", D: "auto_labeled", E: "review", F: "review" },
-  thresholds: { immediate_min_severity: "high", region_min_score: 40 },
+  thresholds: { immediate_min_severity: "high", region_min_score: 40, region_borderline_score: 20 },
   digest: { time: "09:00", timezone: "Asia/Tashkent", enabled: true },
   global_critical_enabled: true,
-  llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null },
+  llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null, provider: "ollama", model: null, max_daily_calls: 500 },
   updated_by: null,
   updated_at: iso(10 * D),
 };
@@ -659,6 +659,19 @@ export const REGIONAL_SOURCES = [
     profile: { source_type: "cert", country_focus: ["TJ"], language: "tg", publication_policy: "auto", legal_ref: "LIA-REG-EXAMPLE-01", approved_by: USERS[0].id, approved_at: iso(3 * D), source_family: "cert-tj.example", attribution: null, notes: null },
   },
 ];
+// Stage 2 sources that feed the synthetic incidents below (enabled, connectors available).
+const liveSource = (key, name, connector, reliability, config, source_type, country_focus, publication_policy, source_family) => ({
+  key, name, connector, connector_available: true, enabled: true, status: "ok", reliability, interval_seconds: 3600, config,
+  lawful_basis: "legitimate_interests", purpose: "Network and information security: regional threat intelligence from published sources",
+  lia_ref: "LIA-SENTINEL-001", last_run_at: iso(40 * 60e3), last_success_at: iso(40 * 60e3), consecutive_failures: 0, last_run: null,
+  profile: { source_type, country_focus, language: null, publication_policy, legal_ref: "LIA-REG-EXAMPLE-02", approved_by: USERS[0].id, approved_at: iso(20 * D), source_family, attribution: null, notes: null },
+});
+REGIONAL_SOURCES.push(
+  liveSource("example_media_uz_html", "Example Media (UZ)", "html", "C", { url: "https://media-uz.example/news/" }, "regional_media", ["UZ"], "auto_labeled", "media-uz.example"),
+  liveSource("example_news_central_rss", "Example Central Asia News", "rss", "C", { url: "https://news-ca.example/feed/" }, "news", ["UZ", "KZ", "KG", "TJ", "TM"], "auto_labeled", "news-ca.example"),
+  liveSource("example_vendor_research_rss", "Example Threat Research", "rss", "B", { url: "https://research-lab.example/feed/" }, "vendor_research", [], "auto", "research-lab.example"),
+  liveSource("example_leaksite_monitor", "Example Leak-Site Monitor", "ransomwarelive", "D", { countries: ["UZ", "KZ", "KG", "TJ", "TM"] }, "aggregator", ["UZ", "KZ", "KG", "TJ", "TM"], "review", "leakwatch.example"),
+);
 let termSeq = 0;
 const term = (kind, value, country, weight, aliases = [], source_ref = null) => ({
   id: uuid(`regional-term-${++termSeq}`), kind, value, normalized: value.toLowerCase(), country, lang: null, script: /[Ѐ-ӿ]/.test(value) ? "cyrl" : "latn",
@@ -680,20 +693,129 @@ export const REGIONAL_TERMS = [
   term("org", "Example Payments", "UZ", 5),
   term("actor", "Example Panda", null, 40, ["EXAMPLE-01"], "https://vendor.example/reports/example-panda"),
 ];
-export const REGIONAL_ITEMS = Array.from({ length: 24 }, (_, i) => ({
+// Incidents: clustered reports with structured facts. Victims, actors and handles are invented; claimed victims
+// are stored masked ("[ORG] ...") as the backend masker leaves them.
+const ADMIRALTY = { A: 0.9, B: 0.75, C: 0.6, D: 0.4, E: 0.2, F: 0.3 };
+const FAMILY = Object.fromEntries(REGIONAL_SOURCES.map((s) => [s.key, [s.profile.source_family, s.reliability]]));
+export const REGIONAL_LLM_DEFAULT_MODEL = "example-model:7b";
+export const REGIONAL_LLM_MODELS = ["example-model:7b", "example-model:14b"];
+export const REGIONAL_LLM_USAGE = { calls: 42, prompt_tokens: 51234, output_tokens: 8120, errors: 1, cache_hits: 9 };
+const LLM = `llm:${REGIONAL_LLM_DEFAULT_MODEL}`;
+
+const INCIDENT_SPECS = [
+  {
+    key: "phishing-uz", title: "Phishing wave imitates a payment service in Tashkent", category: "phishing_fraud", severity: "high", countries: ["UZ"],
+    sectors: ["finance"], summary_source: "llm", review_status: "relevant", victim_disclosure: "named", hoursAgo: 3,
+    summary_uz: "Toshkentda to'lov xizmatini taqlid qiluvchi fishing to'lqini qayd etildi. Foydalanuvchilardan karta ma'lumotlari so'ralmoqda.",
+    iocs: [{ type: "domain", value: "pay-support.example.net" }, { type: "url", value: "https://pay-support.example.net/login" }],
+    mentions: ["@example_support_bot"], reports: [["example_media_uz_html", "published", LLM, null], ["example_news_central_rss", "published", "rules", "llm_timeout"]],
+  },
+  {
+    key: "ransom-claim-kz", title: "Ransomware group claims data theft from a logistics company in Kazakhstan", category: "ransomware", severity: "critical", countries: ["KZ"],
+    sectors: ["transport"], actors: ["Example Locker"], is_claim: true, victim_disclosure: "sector_only", claimed_victim: "[ORG] Example Logistics",
+    summary_source: "template", hoursAgo: 6, summary_uz: "Ransomware guruhi Qozog'istondagi logistika kompaniyasidan ma'lumot o'g'irlanganini da'vo qilmoqda (tasdiqlanmagan).",
+    mentions: ["examplelocker-blog"], reports: [["example_leaksite_monitor", "needs_review", "rules", "llm_disabled"]],
+  },
+  {
+    key: "kev-ivanti", title: "CISA KEV: Ivanti Connect Secure stack-based buffer overflow (CVE-2025-0282)", category: "vulnerability", severity: "critical", countries: [],
+    sectors: [], cves: ["CVE-2025-0282"], global_critical: true, summary_source: "template", hoursAgo: 9,
+    summary_uz: "CISA KEV katalogiga Ivanti Connect Secure zaifligi qo'shildi; u faol ekspluatatsiya qilinmoqda. Yangilanishlarni zudlik bilan o'rnating.",
+    reports: [],
+  },
+  {
+    key: "defacement-kg", title: "Defacement of municipal sites in Bishkek", category: "defacement", severity: "medium", countries: ["KG"],
+    sectors: ["government"], victim_disclosure: "named", claimed_victim: "Example Municipal Portal", summary_source: "llm", hoursAgo: 20,
+    summary_uz: "Bishkekdagi shahar saytlari buzib kirilib, bosh sahifalari almashtirildi.", reports: [["example_news_central_rss", "published", LLM, null]],
+  },
+  {
+    key: "apt-tj", title: "Espionage campaign targets diplomatic mail servers in Dushanbe", category: "apt_espionage", severity: "high", countries: ["TJ"],
+    sectors: ["government"], actors: ["Example Panda"], cves: ["CVE-2024-3400", "CVE-2026-99999"], summary_source: "analyst", review_status: "relevant", hoursAgo: 30,
+    summary_uz: "Dushanbedagi diplomatik pochta serverlariga qarshi josuslik kampaniyasi aniqlandi. Indikatorlar quyida keltirilgan.",
+    iocs: [{ type: "ipv4", value: "198.18.0.10" }, { type: "domain", value: "update.example.net" }, { type: "sha256", value: "a".repeat(64) }],
+    mentions: ["EXAMPLE-01"], reports: [["example_cert_tj_rss", "published", "rules", "llm_disabled"], ["example_vendor_research_rss", "published", LLM, null]],
+  },
+  {
+    key: "ddos-tm", title: "DDoS attacks disrupt news portals in Turkmenistan", category: "ddos_hacktivism", severity: "medium", countries: ["TM"],
+    sectors: ["media"], summary_source: "template", hoursAgo: 44, summary_uz: "Turkmanistondagi yangiliklar portallari DDoS hujumlari sababli ishlamay qoldi.",
+    reports: [["example_news_central_rss", "needs_review", "rules", "llm_not_relevant"]],
+  },
+  {
+    key: "leak-uz", title: "Database of an online shop offered for sale", category: "data_leak", severity: "low", countries: ["UZ"],
+    sectors: ["retail"], is_claim: true, claimed_victim: "[ORG] Example Shop", review_status: "irrelevant", review_note: "Duplicate of an older leak; not regional.",
+    summary_source: "template", hoursAgo: 60, summary_uz: "Onlayn do'kon ma'lumotlar bazasi sotuvga qo'yilgani haqida da'vo.",
+    reports: [["example_leaksite_monitor", "rejected", "rules", "llm_disabled"]],
+  },
+  {
+    key: "access-sale", title: "Initial access to a telecom operator offered on a forum", category: "access_sale", severity: "high", countries: ["KZ", "UZ"],
+    sectors: ["telecom"], is_claim: true, claimed_victim: "[ORG] Example Telecom", summary_source: null, summary_uz: null, hoursAgo: 75,
+    reports: [["example_leaksite_monitor", "needs_review", LLM, null]],
+  },
+  {
+    key: "stealer-uz-kz", title: "Stealer malware spread through fake tax-form emails", category: "malware_campaign", severity: "medium", countries: ["UZ", "KZ"],
+    sectors: ["government", "finance"], summary_source: "llm", hoursAgo: 96,
+    summary_uz: "Soxta soliq shakllari ilova qilingan elektron xatlar orqali ma'lumot o'g'irlovchi zararli dastur tarqatilmoqda.",
+    iocs: [{ type: "md5", value: "0123456789abcdef0123456789abcdef" }], reports: [["example_vendor_research_rss", "relevant", LLM, null]],
+  },
+];
+
+const noisyOr = (ps) => Math.round((1 - ps.reduce((acc, p) => acc * (1 - p), 1)) * 1000) / 1000;
+export const REGIONAL_INCIDENTS = [];
+const incidentItems = [];
+for (const spec of INCIDENT_SPECS) {
+  const id = uuid(`regional-incident-${spec.key}`);
+  const best = {};
+  for (const [key] of spec.reports) {
+    const [family, reliability] = FAMILY[key];
+    const p = ADMIRALTY[reliability];
+    if (!best[family] || p > best[family].p) best[family] = { family, source_key: key, reliability, p };
+  }
+  if (spec.global_critical) best.cisa_kev = { family: "cisa_kev", source_key: "cisa_kev", reliability: "A", p: ADMIRALTY.A };
+  const breakdown = Object.values(best).sort((a, b) => b.p - a.p || a.family.localeCompare(b.family));
+  const sourceKeys = new Set(spec.reports.map(([k]) => k));
+  if (spec.global_critical) sourceKeys.add("cisa_kev");
+  const reviewed = spec.review_status && spec.review_status !== "unreviewed";
+  REGIONAL_INCIDENTS.push({
+    id, title: spec.title, category: spec.category, severity: spec.severity, countries: spec.countries, sectors: spec.sectors ?? [], actors: spec.actors ?? [],
+    cves: spec.cves ?? [], is_claim: !!spec.is_claim, global_critical: !!spec.global_critical, confidence: noisyOr(breakdown.map((e) => e.p)),
+    source_count: sourceKeys.size, independent_source_count: breakdown.length, review_status: spec.review_status ?? "unreviewed",
+    victim_disclosure: spec.victim_disclosure ?? "sector_only", summary_uz: spec.summary_uz, summary_source: spec.summary_source,
+    first_seen_at: iso((spec.hoursAgo + 2 * spec.reports.length) * H), last_seen_at: iso(spec.hoursAgo * H),
+    iocs: spec.iocs ?? [], mentions: spec.mentions ?? [], confidence_breakdown: breakdown, claimed_victim: spec.claimed_victim ?? null,
+    review_note: spec.review_note ?? null, reviewed_by: reviewed ? USERS[1].id : null, reviewed_at: reviewed ? iso((spec.hoursAgo - 1) * H) : null,
+  });
+  spec.reports.forEach(([source_key, status, classifier, classify_note], n) => {
+    const fetchedH = spec.hoursAgo + 2 * (spec.reports.length - n);
+    incidentItems.push({
+      id: uuid(`regional-item-${spec.key}-${n}`), source_key, title: spec.title,
+      snippet: spec.is_claim ? "The group's post lists [ORG] as the victim and threatens to publish the data. Contact: [EMAIL]." : `Report on: ${spec.title.toLowerCase()}. Indicators such as 198.18.0.10 are listed in the advisory.`,
+      canonical_url: `https://${FAMILY[source_key][0]}/reports/${spec.key}-${n}`, language: "en", published_at: iso((fetchedH + 1) * H), fetched_at: iso(fetchedH * H),
+      last_seen_at: iso(fetchedH * H), status, countries: spec.countries, category: spec.category, severity: spec.severity,
+      contains_personal_data: !!spec.is_claim, redaction_counts: spec.is_claim ? { org: 1, email: 1 } : {}, incident_id: id, is_claim: !!spec.is_claim,
+      classifier, classify_note,
+    });
+  });
+}
+
+// Reports that did not join an incident: not yet processed ("new") or not about the region ("rejected").
+const looseItems = Array.from({ length: 12 }, (_, i) => ({
   id: uuid(`regional-item-${i}`),
-  source_key: "example_cert_tj_rss",
-  title: ["Phishing wave imitates a payment service in Tashkent", "Defacement of municipal sites in the .uz zone", "Advisory: patch the mail gateway (CVE-2024-3400)"][i % 3],
-  snippet: i % 2 ? "Victims were asked to call [PHONE] and send card data ([CARD]) to a fake support desk." : "The advisory lists indicators such as 198.18.0.10 and update.example.net.",
-  canonical_url: `https://cert-tj.example/advisories/${1000 + i}`,
+  source_key: ["example_cert_tj_rss", "example_news_central_rss", "example_media_uz_html"][i % 3],
+  title: ["Weekly security digest", "Conference announcement: regional CERT meetup", "Advisory: patch the mail gateway (CVE-2024-3400)"][i % 3],
+  snippet: i % 2 ? "Readers were asked to call [PHONE] to register for the event." : "The advisory lists indicators such as 198.18.0.10 and update.example.net.",
+  canonical_url: `https://${FAMILY[["example_cert_tj_rss", "example_news_central_rss", "example_media_uz_html"][i % 3]][0]}/posts/${1000 + i}`,
   language: "en",
-  published_at: iso(i * 5 * H + H),
-  fetched_at: iso(i * 5 * H),
-  last_seen_at: iso(i * 5 * H),
-  status: "new",
+  published_at: iso(i * 7 * H + H),
+  fetched_at: iso(i * 7 * H),
+  last_seen_at: iso(i * 7 * H),
+  status: i < 4 ? "new" : "rejected",
   countries: i % 3 === 2 ? [] : ["UZ"],
   category: null,
   severity: null,
   contains_personal_data: i % 2 === 1,
-  redaction_counts: i % 2 ? { phone: 1, card: 1 } : {},
+  redaction_counts: i % 2 ? { phone: 1 } : {},
+  incident_id: null,
+  is_claim: null,
+  classifier: i < 4 ? null : "rules",
+  classify_note: i < 4 ? null : "llm_not_relevant",
 }));
+export const REGIONAL_ITEMS = [...incidentItems, ...looseItems];

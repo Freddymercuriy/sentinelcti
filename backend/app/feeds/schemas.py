@@ -29,6 +29,7 @@ class FeedRunOut(BaseModel):
     rejected: int
     allowlisted: int
     error: str | None
+    stats: dict[str, int] = Field(default_factory=dict)
 
 
 class FeedOut(BaseModel):

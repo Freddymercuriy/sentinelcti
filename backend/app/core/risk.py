@@ -125,3 +125,25 @@ def score_exposure(*, data_classes: Iterable[str], is_stealer_log: bool, critica
 def score_system_event(base: int) -> RiskResult:
     """Platform events (e.g. a failing feed) are not weighted by asset criticality."""
     return _result(float(base), {"model": "system", "base": base})
+
+
+REGIONAL_SEVERITY_BASE = {"info": 20, "low": 35, "medium": 50, "high": 70, "critical": 85}
+REGIONAL_CLAIM_PENALTY = 10
+
+
+def score_regional_match(*, severity: str, is_claim: bool, criticality: int | None) -> RiskResult:
+    """A published regional report names an organization asset: incident severity, less for an unconfirmed claim,
+    weighted by the asset's criticality."""
+    base = REGIONAL_SEVERITY_BASE.get(severity, REGIONAL_SEVERITY_BASE["medium"])
+    penalty = REGIONAL_CLAIM_PENALTY if is_claim else 0
+    tenths = _factor_tenths(criticality)
+    return _result(
+        (base - penalty) * tenths / 10,
+        {
+            "model": "regional_match",
+            "base": base,
+            "claim_penalty": penalty,
+            "asset_criticality": criticality,
+            "asset_factor": tenths / 10,
+        },
+    )

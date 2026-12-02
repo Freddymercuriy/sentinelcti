@@ -26,6 +26,7 @@ _EMPTY_IS_NONE = (
     "smtp_host",
     "smtp_username",
     "outbound_proxy_url",
+    "regional_llm_url",
 )
 
 
@@ -140,6 +141,18 @@ class Settings(BaseSettings):
     # question on reusing RIPE data; the refresh task is not scheduled either way.
     regional_ipcountry_enabled: bool = False
     regional_ipcountry_url: str = "https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest"
+    # Open-web collection (app.regional.fetch): a generic product User-Agent (never personal data), a per-response
+    # byte cap (a source config can only lower it), a per-run item cap and the minimum interval between two
+    # requests to one host (a source config can raise it, or lower it to 1 s at the least).
+    regional_user_agent: str = "SentinelCTI-RegionalFeed/0.2 (+passive reader of published security news)"
+    regional_fetch_max_bytes: int = 2 * 1024 * 1024
+    regional_max_items_per_run: int = 200
+    regional_min_host_interval_seconds: float = 5.0
+    # Local LLM (app.regional.llm). The URL is operator configuration (e.g. the ollama-proxy), not user input, so it
+    # is exempt from the private-address SSRF block; unset = no provider (rules-only classification).
+    regional_llm_url: str | None = None
+    regional_llm_model: str = "qwen3.5:9b"
+    regional_llm_timeout_seconds: float = 180.0
 
     @field_validator(*_EMPTY_IS_NONE, mode="before")
     @classmethod

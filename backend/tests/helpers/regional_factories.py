@@ -143,3 +143,27 @@ async def make_item(session: AsyncSession, source: FeedSource | None = None, **k
     session.add(item)
     await session.flush()
     return item
+
+
+async def make_profile(session: AsyncSession, source: FeedSource, **kw: Any) -> Any:
+    """The registry profile of a regional source (an admin approver is created when none is given)."""
+    from app.models import RegionalSourceProfile
+
+    approver = kw.pop("approved_by", None)
+    if approver is None:
+        approver = (await make_admin_user(session)).id
+    values: dict[str, Any] = {
+        "source_id": source.id,
+        "source_type": "news",
+        "country_focus": [],
+        "publication_policy": "review",
+        "legal_ref": "LIA-REG-2026-01",
+        "approved_by": approver,
+        "approved_at": utcnow(),
+        "source_family": source.key,
+    }
+    values.update(kw)
+    profile = RegionalSourceProfile(**values)
+    session.add(profile)
+    await session.flush()
+    return profile

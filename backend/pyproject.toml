@@ -23,6 +23,8 @@ dependencies = [
   "reportlab>=4.2",
   "croniter>=3.0",
   "aiosmtplib>=3.0",
+  "defusedxml>=0.7.1",
+  "selectolax>=1.0.2",
 ]
 
 [dependency-groups]

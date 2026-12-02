@@ -55,6 +55,7 @@ export const INTEGRATION_KINDS = [
   "twilio",
   "shodan",
   "censys",
+  "ransomwarelive",
 ] as const;
 export type IntegrationKind = (typeof INTEGRATION_KINDS)[number];
 export const LAWFUL_BASES = [
@@ -676,8 +677,30 @@ export const CANDIDATE_STATUSES = ["proposed", "approved", "rejected"] as const;
 export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
 export const TERM_KINDS = ["country", "city", "tld", "org", "actor", "campaign", "keyword"] as const;
 export type TermKind = (typeof TERM_KINDS)[number];
-export const REGIONAL_ITEM_STATUSES = ["new", "filtered_out", "candidate", "classified", "review", "published", "rejected"] as const;
+export const REGIONAL_ITEM_STATUSES = ["new", "relevant", "needs_review", "published", "rejected"] as const;
 export type RegionalItemStatus = (typeof REGIONAL_ITEM_STATUSES)[number];
+export const REGIONAL_CATEGORIES = [
+  "ransomware",
+  "data_leak",
+  "phishing_fraud",
+  "ddos_hacktivism",
+  "defacement",
+  "apt_espionage",
+  "malware_campaign",
+  "vulnerability",
+  "access_sale",
+  "other",
+] as const;
+export type RegionalCategory = (typeof REGIONAL_CATEGORIES)[number];
+export const REGIONAL_REVIEW_STATUSES = ["unreviewed", "relevant", "irrelevant"] as const;
+export type RegionalReviewStatus = (typeof REGIONAL_REVIEW_STATUSES)[number];
+export const REGIONAL_REVIEW_ACTIONS = ["relevant", "irrelevant"] as const;
+export type RegionalReviewAction = (typeof REGIONAL_REVIEW_ACTIONS)[number];
+export type VictimDisclosure = "named" | "sector_only";
+/** Who wrote summary_uz: the local LLM, the deterministic template or an analyst. */
+export type SummarySource = "llm" | "template" | "analyst";
+export const REGIONAL_LLM_PROVIDERS = ["ollama"] as const;
+export type RegionalLlmProvider = (typeof REGIONAL_LLM_PROVIDERS)[number];
 
 export interface RegionalSourceProfile {
   source_type: RegionalSourceType;
@@ -812,16 +835,133 @@ export interface RegionalItem {
   severity: Severity | null;
   contains_personal_data: boolean;
   redaction_counts: Record<string, number>;
+  incident_id: Uuid | null;
+  is_claim: boolean | null;
+  /** "rules" or "llm:<model>" */
+  classifier: string | null;
+  /** Reason code when the LLM was not used (llm_disabled, llm_timeout, llm_not_relevant, ...). */
+  classify_note: string | null;
+}
+/** GET /regional/incidents: an incident in the analyst feed (masked title, structured facts, confidence 0..1). */
+export interface RegionalIncident {
+  id: Uuid;
+  title: string;
+  category: RegionalCategory;
+  severity: Severity;
+  /** Empty for global-critical (KEV) incidents that name no country. */
+  countries: RegionalCountry[];
+  sectors: string[];
+  actors: string[];
+  cves: string[];
+  is_claim: boolean;
+  global_critical: boolean;
+  confidence: number;
+  source_count: number;
+  independent_source_count: number;
+  review_status: RegionalReviewStatus;
+  victim_disclosure: VictimDisclosure;
+  /** Uzbek (Latin) summary */
+  summary_uz: string | null;
+  summary_source: SummarySource | null;
+  first_seen_at: IsoDateTime;
+  last_seen_at: IsoDateTime;
+}
+/** One report of an incident (masked fields only). */
+export interface RegionalIncidentItem {
+  id: Uuid;
+  source_key: string;
+  title: string;
+  snippet: string;
+  canonical_url: string | null;
+  language: string | null;
+  published_at: IsoDateTime | null;
+  fetched_at: IsoDateTime;
+  status: RegionalItemStatus;
+  countries: RegionalCountry[];
+  category: string | null;
+  severity: Severity | null;
+  is_claim: boolean | null;
+  classifier: string | null;
+  contains_personal_data: boolean;
+}
+export interface RegionalIncidentSource {
+  key: string;
+  name: string;
+  connector: RegionalConnector;
+  reliability: string;
+  source_type: RegionalSourceType | null;
+  source_family: string | null;
+  publication_policy: PublicationPolicy | null;
+}
+/** The best source of one independent source family behind the confidence score; p is its probability (0..1). */
+export interface ConfidenceEvidence {
+  family: string;
+  source_key: string;
+  reliability: string;
+  p: number;
+}
+export interface RegionalCveLink {
+  cve_id: string;
+  /** false: the CVE is not in the local NVD catalogue (yet) */
+  known: boolean;
+  kev: boolean;
+}
+/** GET /regional/incidents/{id} and POST /regional/incidents/{id}/review */
+export interface RegionalIncidentDetail extends RegionalIncident {
+  iocs: { type: string; value: string }[];
+  /** Names and handles mentioned in the reports: context only, never indicators. */
+  mentions: string[];
+  confidence_breakdown: ConfidenceEvidence[];
+  cve_links: RegionalCveLink[];
+  /** Already masked; null unless the caller has regional:review or the disclosure is "named". */
+  claimed_victim: string | null;
+  review_note: string | null;
+  reviewed_by: Uuid | null;
+  reviewed_at: IsoDateTime | null;
+  items: RegionalIncidentItem[];
+  sources: RegionalIncidentSource[];
+}
+export interface RegionalIncidentReview {
+  action: RegionalReviewAction;
+  /** 1-500 characters after trimming; omitted when empty */
+  note?: string;
+}
+/** GET /regional/llm/status (regional:configure) */
+export interface RegionalLlmStatus {
+  enabled: boolean;
+  provider: string;
+  model: string;
+  configured: boolean;
+  reachable: boolean;
+  model_present: boolean;
+  version: string | null;
+  /** not_configured, unreachable, model_missing, ... */
+  error: string | null;
+  today: { calls: number; prompt_tokens: number; output_tokens: number; errors: number; cache_hits: number };
+  max_daily_calls: number;
+  cap_reached: boolean;
+  telegram_content_allowed: boolean;
+}
+export interface RegionalThresholds {
+  immediate_min_severity: Severity;
+  region_min_score: number;
+  /** Items scoring between this and region_min_score go to the classifier as borderline (<= region_min_score). */
+  region_borderline_score: number;
 }
 export interface RegionalLlmSettings {
   enabled: boolean;
   telegram_content_allowed: boolean;
+  /** Kept for future paid providers; unused by the local model. */
   daily_budget_usd: number;
   telegram_legal_ref?: string | null;
+  provider: RegionalLlmProvider;
+  /** null: the server default model */
+  model: string | null;
+  max_daily_calls: number;
 }
 export interface RegionalSettings {
   publication_policy_by_reliability: Record<Reliability, PublicationPolicy>;
-  thresholds: { immediate_min_severity: Severity; region_min_score: number };
+  thresholds: RegionalThresholds;
   digest: { time: string; timezone: string; enabled: boolean };
   global_critical_enabled: boolean;
   llm: RegionalLlmSettings;
@@ -830,9 +970,16 @@ export interface RegionalSettings {
 }
 export interface RegionalSettingsInput {
   publication_policy_by_reliability: Record<Reliability, PublicationPolicy>;
-  thresholds: { immediate_min_severity: Severity; region_min_score: number };
+  thresholds: RegionalThresholds;
   digest: { time: string; timezone: string; enabled: boolean };
   global_critical_enabled: boolean;
-  llm: { enabled: boolean; telegram_content_allowed: boolean; daily_budget_usd: number };
+  llm: {
+    enabled: boolean;
+    telegram_content_allowed: boolean;
+    daily_budget_usd: number;
+    provider: RegionalLlmProvider;
+    model: string | null;
+    max_daily_calls: number;
+  };
   legal_ref?: string | null;
 }

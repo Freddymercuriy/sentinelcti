@@ -18,6 +18,7 @@ AlertEventType = Literal[
     "vuln.asset_match",
     "exposure.detected",
     "feed.failed",
+    "regional.asset_match",
 ]
 TECHNIQUE_PATTERN = r"^T\d{4}(\.\d{3})?$"
 TechniqueId = Annotated[str, Field(max_length=16)]

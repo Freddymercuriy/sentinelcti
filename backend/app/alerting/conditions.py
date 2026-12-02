@@ -33,6 +33,7 @@ from typing import Any, Literal
 from app.models.alerting import ALERT_EVENT_TYPES, SEVERITIES
 from app.models.foundation import ASSET_TYPES, ENVIRONMENTS
 from app.models.intel import FEED_KEYS, IOC_TYPES, MATCH_TYPES, TLP_LEVELS
+from app.models.regional import COUNTRIES, ITEM_CATEGORIES
 
 FieldType = Literal["number", "string", "boolean", "string_list", "enum"]
 
@@ -52,7 +53,7 @@ MAX_STRING_LENGTH = 200
 MAX_LIST_ITEMS = 100
 CVSS_SEVERITIES = ("none", "low", "medium", "high", "critical")
 # Event types whose payload carries an ``asset_id`` (asset.* fields, asset-weighted risk).
-ASSET_EVENT_TYPES = frozenset({"ioc.asset_match", "vuln.asset_match", "exposure.detected"})
+ASSET_EVENT_TYPES = frozenset({"ioc.asset_match", "vuln.asset_match", "exposure.detected", "regional.asset_match"})
 
 EVENT_TYPE_LABELS: dict[str, str] = {
     "ioc.created": "New indicator ingested",
@@ -62,6 +63,7 @@ EVENT_TYPE_LABELS: dict[str, str] = {
     "vuln.asset_match": "Vulnerability affects an organization asset",
     "exposure.detected": "Credential exposure detected",
     "feed.failed": "Feed run failed",
+    "regional.asset_match": "Regional threat report mentions an organization asset",
 }
 
 Sources = Mapping[str, Mapping[str, Any]]
@@ -131,6 +133,15 @@ FEED_FIELDS = (
     _p("feed.consecutive_failures", "number", "Consecutive failures", "consecutive_failures"),
     _p("feed.error", "string", "Last error", "error"),
 )
+REGIONAL_FIELDS = (
+    _p("regional.category", "enum", "Incident category", "category", ITEM_CATEGORIES),
+    _p("regional.severity", "enum", "Incident severity", "severity", SEVERITIES),
+    _p("regional.countries", "string_list", f"Countries ({', '.join(COUNTRIES)})", "countries"),
+    _p("regional.is_claim", "boolean", "Unconfirmed attacker claim", "is_claim"),
+    _p("regional.confidence", "number", "Incident confidence (0-100)", "confidence"),
+    _p("regional.matched", "string", "Matched asset text", "matched"),
+    _p("regional.source_key", "string", "Reporting source", "source_key"),
+)
 ASSET_FIELDS = (
     FieldSpec("asset.criticality", "number", "Asset criticality (1-5)", None, _from("asset", "criticality")),
     FieldSpec("asset.internet_facing", "boolean", "Internet-facing asset", None, _from("asset", "internet_facing")),
@@ -156,6 +167,7 @@ FIELD_REGISTRY: dict[str, dict[str, FieldSpec]] = {
     "vuln.asset_match": _index(VULN_FIELDS, VULN_MATCH_FIELDS, ASSET_FIELDS, RISK_FIELDS),
     "exposure.detected": _index(EXPOSURE_FIELDS, ASSET_FIELDS, RISK_FIELDS),
     "feed.failed": _index(FEED_FIELDS, RISK_FIELDS),
+    "regional.asset_match": _index(REGIONAL_FIELDS, ASSET_FIELDS, RISK_FIELDS),
 }
 assert set(FIELD_REGISTRY) == set(ALERT_EVENT_TYPES)
 

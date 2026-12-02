@@ -30,7 +30,8 @@ export const NAV: NavGroup[] = [
   {
     label: "Regional",
     items: [
-      { href: "/regional/items", label: "Regional feed", perm: "regional:read", icon: "◈" },
+      { href: "/regional", label: "Regional incidents", perm: "regional:read", icon: "◉" },
+      { href: "/regional/items", label: "Regional items", perm: "regional:read", icon: "◈" },
       { href: "/regional/sources", label: "Sources", perm: "regional:read", icon: "⌖" },
       { href: "/regional/dictionary", label: "Dictionary", perm: "regional:read", icon: "Ⓐ" },
       { href: "/regional/settings", label: "Regional settings", perm: "regional:configure", icon: "⚙" },
@@ -59,4 +60,11 @@ export const NAV: NavGroup[] = [
 
 export function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** The nav entry to highlight: the longest matching href, so "/regional" stays off on "/regional/sources". */
+export function activeHref(pathname: string, hrefs: readonly string[] = NAV.flatMap((g) => g.items.map((i) => i.href))): string | null {
+  let best: string | null = null;
+  for (const href of hrefs) if (isActive(pathname, href) && (best === null || href.length > best.length)) best = href;
+  return best;
 }

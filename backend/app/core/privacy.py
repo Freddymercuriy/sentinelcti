@@ -25,8 +25,10 @@ from app.models import (
     Exposure,
     FeedRun,
     Ioc,
+    LlmCache,
     Notification,
     ProcessingRecord,
+    RegionalIncident,
     RegionalItem,
     RegionalItemTombstone,
     Report,
@@ -173,6 +175,8 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
                 "event_outbox",
                 "regional_items",
                 "regional_tombstones",
+                "regional_incidents",
+                "llm_cache",
                 "processing_records",
             )
         }
@@ -215,6 +219,16 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
         )
     if (c := cutoff("regional_tombstones")) is not None:
         await run("regional_tombstones", delete(RegionalItemTombstone).where(RegionalItemTombstone.seen_at < c))
+    if (c := cutoff("regional_incidents")) is not None:
+        # items keep their own retention: the FK is ON DELETE SET NULL
+        await run(
+            "regional_incidents",
+            delete(RegionalIncident).where(
+                or_(RegionalIncident.retention_until < now, RegionalIncident.last_seen_at < c)
+            ),
+        )
+    if (c := cutoff("llm_cache")) is not None:
+        await run("llm_cache", delete(LlmCache).where(or_(LlmCache.expires_at < now, LlmCache.created_at < c)))
     if not getattr(policies.get("reports"), "legal_hold", False):
         report_cutoff = cutoff("reports") or now
         removed = (

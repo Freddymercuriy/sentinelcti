@@ -21,6 +21,7 @@ from tests.helpers.alerting_factories import (
     ioc_match_payload,
     ioc_payload,
     make_rule,
+    regional_match_payload,
     seed_attack_catalogue,
     vuln_match_payload,
 )
@@ -259,6 +260,24 @@ async def test_exposure_alert_evidence_holds_no_personal_data(session, sessionma
     assert alert.attack_techniques == ["T1078", "T1589.001"]
     assert (alert.entity_type, alert.entity_id) == ("exposure", payload["exposure_id"])
     assert (alert.risk_score, alert.severity) == (77, "high")
+
+
+async def test_regional_asset_match_alerts_once_per_incident_and_asset(session, sessionmaker, notified):
+    asset = await make_asset(session, type="domain", value="bank-victim.uz", criticality=4)
+    await make_rule(
+        session,
+        event_type="regional.asset_match",
+        conditions={"all": [{"field": "regional.countries", "op": "contains", "value": "UZ"}]},
+    )
+    await session.commit()
+    first = regional_match_payload(asset.id)
+    await emit_and_dispatch(session, sessionmaker, "regional.asset_match", first)
+    await emit_and_dispatch(session, sessionmaker, "regional.asset_match", regional_match_payload(asset.id))
+    (alert,) = await all_alerts(session)
+    assert (alert.entity_type, alert.entity_id) == ("regional_incident", first["incident_id"])
+    assert alert.occurrences == 2 and alert.title == "Regional phishing fraud report mentions bank-victim.uz"
+    assert alert.evidence["matched"] == "bank-victim.uz" and alert.evidence["source_key"] == "uz_news"
+    assert alert.severity in {"medium", "high"}
 
 
 async def test_feed_failures_dedupe_per_source(session, sessionmaker, notified):

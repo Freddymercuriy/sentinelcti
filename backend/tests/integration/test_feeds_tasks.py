@@ -104,3 +104,27 @@ def test_tasks_are_registered_and_scheduled_every_minute():
     assert tasks.BEAT_SCHEDULE["feeds-schedule"] == {"task": "sentinel.feeds.schedule", "schedule": 60.0}
     assert {"sentinel.feeds.schedule", "sentinel.feeds.pull"} <= set(celery_app.tasks)
     assert celery_app.amqp.router.route({}, "sentinel.feeds.schedule")["queue"].name == "feeds"
+
+
+async def test_regional_sources_are_pulled_on_the_regional_queue(session, enqueued, monkeypatch):
+    from tests.helpers.regional_factories import make_regional_source
+
+    await make_regional_source(session, "uz_cert_rss", connector="rss")
+    await session.commit()
+    regional = []
+    monkeypatch.setattr(tasks, "enqueue_regional_pull", lambda key, *a: regional.append(key))
+
+    due = await tasks.schedule_due(now=NOW)
+
+    assert sorted(due) == ["cisa_kev", "nvd", "uz_cert_rss"]
+    assert regional == ["uz_cert_rss"] and "uz_cert_rss" not in {k for k, _, _ in enqueued}
+
+
+def test_enqueue_regional_pull_sends_the_regional_task(monkeypatch):
+    from app.workers.celery_app import celery_app
+
+    sent = []
+    monkeypatch.setattr(celery_app, "send_task", lambda name, args: sent.append((name, args)))
+    user = uuid.uuid4()
+    tasks.enqueue_regional_pull("uz_cert_rss", "manual", user)
+    assert sent == [("sentinel.regional.pull", ["uz_cert_rss", "manual", str(user)])]

@@ -39,6 +39,9 @@ REGIONAL_TABLES = (
     "regional_item_tombstones",
     "regional_settings",
     "ip_country_ranges",
+    "regional_incidents",
+    "llm_cache",
+    "llm_usage_daily",
 )
 
 
@@ -167,6 +170,64 @@ async def test_newest_revision_downgrades_and_upgrades_again(migrated_database):
                 ).scalars()
             )
             assert not {"connector", "module", "config"} & columns
+        _alembic(url, "upgrade", "head")
+    finally:
+        await engine.dispose()
+
+
+async def test_0003_migrates_stage_1_rows_and_downgrades_cleanly(migrated_database):
+    url, _ = migrated_database
+    _alembic(url, "upgrade", "0002")
+    engine = create_async_engine(url)
+    source_id, item_id, record_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO processing_records (id, check_type, subject_type, subject_ref, lawful_basis, "
+                    "purpose, lia_ref, performed_by_system, retention_until) VALUES (:id, 'regional_watch', "
+                    "'feed_source', 'example_rss', 'legitimate_interests', 'Regional threat monitoring', "
+                    "'LIA-SENTINEL-001', 'test', now() + interval '1 day')"
+                ),
+                {"id": record_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO feed_sources (id, key, name, connector, module, config) VALUES "
+                    "(:id, 'example_rss', 'Example', 'rss', 'regional', '{}'::jsonb)"
+                ),
+                {"id": source_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO regional_items (id, source_id, title, snippet, content_sha256, status, "
+                    "processing_record_id, retention_until) VALUES (:id, :source, 'Title', 'Snippet', :sha, "
+                    "'review', :record, now() + interval '1 day')"
+                ),
+                {"id": item_id, "source": source_id, "sha": "a" * 64, "record": record_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO regional_settings (id, thresholds, llm) VALUES (1, "
+                    """'{"region_min_score": 50}'::jsonb, '{"enabled": true}'::jsonb) ON CONFLICT (id) DO UPDATE """
+                    "SET thresholds = EXCLUDED.thresholds, llm = EXCLUDED.llm"
+                )
+            )
+        _alembic(url, "upgrade", "head")
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT status FROM regional_items WHERE id = :id"), {"id": item_id}) == (
+                "new"
+            )  # stage-1 placeholder statuses go back through the pipeline
+            thresholds, llm = (await conn.execute(text("SELECT thresholds, llm FROM regional_settings"))).one()
+            assert thresholds["region_borderline_score"] == 25 and thresholds["region_min_score"] == 50
+            assert llm == {"enabled": True, "provider": "ollama", "model": None, "max_daily_calls": 500}
+            assert await conn.scalar(text("SELECT stats FROM feed_runs LIMIT 1")) is None  # column exists
+        _alembic(url, "downgrade", "0002")
+        async with engine.connect() as conn:
+            thresholds, llm = (await conn.execute(text("SELECT thresholds, llm FROM regional_settings"))).one()
+            assert "region_borderline_score" not in thresholds and llm == {"enabled": True}
+            for table in ("regional_incidents", "llm_cache", "llm_usage_daily"):
+                assert await conn.scalar(text("SELECT to_regclass(:t)"), {"t": f"public.{table}"}) is None
         _alembic(url, "upgrade", "head")
     finally:
         await engine.dispose()

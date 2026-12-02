@@ -13,11 +13,18 @@ Per observation, inside the runner's transaction:
    fragment) and drop tracking parameters (``utm_*``, ``fbclid``, ``gclid`` ...); hash it (``url_sha256``) and the
    normalized masked content (``content_sha256``);
 5. dedupe within the source on ``external_id``, then ``url_sha256``: a re-sighting only moves ``last_seen_at``
-   (counted as ``updated``);
+   (counted as ``updated``). An observation whose ``url_sha256`` or ``content_sha256`` matches a tombstone of the
+   source (an item the region filter found irrelevant and deleted) is not stored again; the tombstone's ``seen_at``
+   moves instead, so it lives as long as the source keeps listing the item (counted as ``updated``);
 6. insert ``regional_items`` (status ``new``, the run's processing record, ``retention_until`` from the
    ``regional_items`` retention policy) and emit ``regional.item_created`` ``{item_id, source_key, status}``.
 
-The raw text exists only in memory. Classification and the region filter come in stage 2.
+Structured claim sources (``ransomwarelive``) pass organization-level fields in ``ReportObservation.extra``; only
+these keys are read: ``claimed_victim`` (masked like the text, at most 300 characters), ``country`` (one of the five),
+``sector`` (mapped onto ``app.regional.sectors.SECTORS``), ``actor`` and ``is_claim``.
+
+The raw text exists only in memory. The region filter, classification and clustering run afterwards, on the stored
+masked text (``app.regional.pipeline``, task ``sentinel.regional.process``).
 """
 
 from __future__ import annotations
@@ -41,8 +48,9 @@ from app.core.events import emit
 from app.core.redact import redact_text
 from app.feeds.base import ReportObservation, SinkContext, SinkCounts, register_sink
 from app.intel.canonical import InvalidIndicator, canonical_url
-from app.models import RegionalItem, RetentionPolicy
-from app.models.regional import MAX_SNIPPET, MAX_TITLE
+from app.models import RegionalItem, RegionalItemTombstone, RetentionPolicy
+from app.models.regional import COUNTRIES, MAX_SNIPPET, MAX_TITLE, MAX_VICTIM
+from app.regional.sectors import map_sector
 
 CHUNK_SIZE = 500
 MAX_EXTERNAL_ID = 512
@@ -70,6 +78,11 @@ class PreparedItem:
     published_at: dt.datetime | None
     content_sha256: str
     redaction_counts: dict[str, int]
+    claimed_victim: str | None = None
+    countries: tuple[str, ...] = ()
+    sectors: tuple[str, ...] = ()
+    actors: tuple[str, ...] = ()
+    is_claim: bool | None = None
 
 
 # --------------------------------------------------------------------------- normalization
@@ -152,6 +165,13 @@ def prepare(observation: ReportObservation) -> PreparedItem | None:
     published = observation.published_at
     if published is not None and published.tzinfo is None:
         published = published.replace(tzinfo=dt.UTC)
+    extra = observation.extra or {}
+    victim_raw = " ".join(str(extra.get("claimed_victim") or "").split())
+    victim = cut_words(masked(victim_raw[: 4 * MAX_VICTIM]), MAX_VICTIM) if victim_raw else ""
+    country = str(extra.get("country") or "").strip().upper()
+    sector = map_sector(str(extra["sector"])) if extra.get("sector") else None
+    actor = " ".join(str(extra.get("actor") or "").split())[:100]
+    is_claim = extra.get("is_claim")
     return PreparedItem(
         external_id=external_id or None,
         canonical_url=url,
@@ -162,6 +182,11 @@ def prepare(observation: ReportObservation) -> PreparedItem | None:
         published_at=published,
         content_sha256=sha256_hex(f"{title}\n{snippet}".casefold()),
         redaction_counts=dict(counts),
+        claimed_victim=victim or None,
+        countries=(country,) if country in COUNTRIES else (),
+        sectors=(sector,) if sector else (),
+        actors=(actor,) if actor else (),
+        is_claim=is_claim if isinstance(is_claim, bool) else None,
     )
 
 
@@ -199,6 +224,32 @@ async def _existing(ctx: SinkContext, prepared: Sequence[PreparedItem]) -> tuple
     return by_external, by_url
 
 
+async def _tombstoned(ctx: SinkContext, prepared: Sequence[PreparedItem]) -> set[str]:
+    """Hashes of ``prepared`` that match a tombstone of this source; those tombstones are refreshed."""
+    url_hashes = {p.url_sha256 for p in prepared if p.url_sha256}
+    contents = {p.content_sha256 for p in prepared}
+    if not prepared:
+        return set()
+    rows = await ctx.session.execute(
+        update(RegionalItemTombstone)
+        .where(
+            RegionalItemTombstone.source_id == ctx.source.id,
+            or_(
+                RegionalItemTombstone.url_sha256.in_(url_hashes),
+                RegionalItemTombstone.content_sha256.in_(contents),
+            ),
+        )
+        .values(seen_at=ctx.now)
+        .returning(RegionalItemTombstone.url_sha256, RegionalItemTombstone.content_sha256)
+    )
+    hits: set[str] = set()
+    for url_hash, content_hash in rows:
+        if url_hash:
+            hits.add(url_hash)
+        hits.add(content_hash)
+    return hits
+
+
 async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservation], retention: int) -> SinkCounts:
     counts = SinkCounts()
     prepared: list[PreparedItem] = []
@@ -210,6 +261,7 @@ async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservatio
             prepared.append(item)
 
     by_external, by_url = await _existing(ctx, prepared)
+    tombstoned = await _tombstoned(ctx, prepared)
     seen_ids: set[uuid.UUID] = set()
     new_rows: list[dict[str, Any]] = []
     batch_external: set[str] = set()
@@ -220,6 +272,9 @@ async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservatio
         )
         if known is not None:
             seen_ids.add(known)
+            counts.updated += 1
+            continue
+        if (item.url_sha256 and item.url_sha256 in tombstoned) or item.content_sha256 in tombstoned:
             counts.updated += 1
             continue
         if (item.external_id and item.external_id in batch_external) or (
@@ -249,6 +304,11 @@ async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservatio
                 "status": "new",
                 "contains_personal_data": bool(item.redaction_counts),
                 "redaction_counts": item.redaction_counts,
+                "claimed_victim": item.claimed_victim,
+                "countries": list(item.countries),
+                "sectors": list(item.sectors),
+                "actors": list(item.actors),
+                "is_claim": item.is_claim,
                 "processing_record_id": ctx.run.processing_record_id,
                 "retention_until": ctx.now + dt.timedelta(days=retention),
             }

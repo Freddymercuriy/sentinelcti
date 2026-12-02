@@ -16,6 +16,7 @@ from tests.helpers.alerting_factories import (
     ioc_match_payload,
     ioc_payload,
     kev_added_payload,
+    regional_match_payload,
     url_ioc_payload,
     vuln_match_payload,
     vuln_payload,
@@ -154,6 +155,12 @@ def test_exposure_suggests_valid_accounts_and_credentials():
         ("vuln.created", vuln_payload(), "vuln:CVE-2024-3400", ("vulnerability", "CVE-2024-3400")),
         ("vuln.kev_added", kev_added_payload(), "vuln:CVE-2024-3400", ("vulnerability", "CVE-2024-3400")),
         ("feed.failed", feed_failed_payload(source_key="otx", run_id="r-1"), "feed:otx", ("feed_run", "r-1")),
+        (
+            "regional.asset_match",
+            regional_match_payload(ASSET_ID),
+            f"regional:2b2b2b2b-0000-4000-8000-000000000002:asset:{ASSET_ID}",
+            ("regional_incident", "2b2b2b2b-0000-4000-8000-000000000002"),
+        ),
     ],
 )
 def test_entity_keys(event_type, payload, key, entity):
@@ -193,6 +200,7 @@ ALL_PAYLOADS = [
     ("ioc.created", url_ioc_payload()),
     ("exposure.detected", exposure_payload(ASSET_ID)),
     ("feed.failed", feed_failed_payload()),
+    ("regional.asset_match", regional_match_payload(ASSET_ID)),
 ]
 
 
@@ -264,3 +272,24 @@ def test_feed_evidence_truncates_the_error():
     ev = templates.evidence("feed.failed", feed_failed_payload(error="E" * 5000))
     assert len(ev["error"]) <= 500
     assert set(ev) == {"source_key", "run_id", "consecutive_failures", "error"}
+
+
+def test_regional_match_scoring_follows_severity_claim_and_criticality():
+    confirmed = scoring.score_event("regional.asset_match", regional_match_payload(ASSET_ID), criticality=5)
+    claim = scoring.score_event("regional.asset_match", regional_match_payload(ASSET_ID, is_claim=True), criticality=5)
+    low = scoring.score_event("regional.asset_match", regional_match_payload(ASSET_ID, severity="low"), criticality=1)
+    assert confirmed.score > claim.score > low.score
+    assert confirmed.breakdown["model"] == "regional_match" and claim.breakdown["claim_penalty"] == 10
+    assert risk.score_regional_match(severity="bogus", is_claim=False, criticality=None) == risk.score_regional_match(
+        severity="medium", is_claim=False, criticality=None
+    )
+
+
+def test_regional_match_title_names_the_asset_and_the_claim_state():
+    title, summary = templates.render(
+        "regional.asset_match", regional_match_payload(ASSET_ID, is_claim=True), asset_value="bank-victim.uz"
+    )
+    assert title == "Regional phishing fraud report mentions bank-victim.uz (unconfirmed claim)"
+    assert "UZ" in summary and "masked" in summary
+    evidence = templates.evidence("regional.asset_match", regional_match_payload(ASSET_ID))
+    assert evidence["matched"] == "bank-victim.uz" and evidence["countries"] == ["UZ"]

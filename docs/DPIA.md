@@ -81,6 +81,8 @@ flowchart LR
 | Org ITSM / reset webhook | Internal or processor | `{exposure_id, email, breach, requested_by, requested_at}`; sensitive breaches sent as `"restricted"` | Org choice | Existing corporate DPA |
 | HIBP | Independent source (not a processor) | Receives only verified domain names and the API key | Australia (service operator) | Personal data flows *to* the controller; the request carries no personal data, so no Chapter V transfer by the controller |
 | abuse.ch, OTX, NVD, CISA, MISP communities, MITRE | Independent sources | Receive API keys and time cursors only | Switzerland, US, community | No personal data exported |
+| Module 8 sources: registry RSS/HTML sites, GDELT DOC API, ransomware.live PRO API | Independent sources | Receive a query or a time window (ransomware.live: the API key); nothing about data subjects | Per source; GDELT US, ransomware.live EU (to be confirmed) | Personal data flows *to* the controller and is masked before storage; no Chapter V transfer by the controller |
+| Local LLM (Ollama `qwen3.5:9b` on the platform host, through `ollama-proxy`) | Internal component, not a processor | Stored, masked, truncated item text (≤ 4000 characters); never Telegram content without the recorded legal basis | The platform host | No transfer: classification never leaves the host. A hosted fallback (OpenRouter) is undecided and would need this table, a DPA and a transfer assessment first |
 
 The full email address leaves the platform only for a password reset, to org-owned endpoints (`app/exposure/reset.py`). Gap: email channel recipients are not restricted to org domains (TM-09).
 
@@ -167,6 +169,10 @@ Defaults come from `backend/app/models/seed.py::DEFAULT_RETENTION_DAYS` and are 
 | `event_outbox` | 30 d | Processed events (`done`) older than 30 d | Masked email |
 | `reports` | 90 d | Reports past `expires_at` or older than 90 d, and their files (only inside the storage root) | Aggregates only |
 | `processing_records` | 1095 d (3 y) | Records past their own `retention_until` (set at creation) that no remaining feed run or exposure references | No (counts and codes) |
+| `regional_items` | 180 d | Items past `retention_until` or fetched more than 180 d ago (masked text only) | Masked; may name organisations |
+| `regional_tombstones` | 14 d | Hashes of irrelevant items, `seen_at` older than 14 d | No |
+| `regional_incidents` | 365 d | Incidents past `retention_until` (moves with `last_seen_at`) or last seen more than 365 d ago; their items stay, unlinked | Masked; masked claimed victim (an organisation) |
+| `llm_cache` | 30 d | Cache entries past `expires_at` or created more than 30 d ago (validated model output, no input text) | Masked summaries at most |
 | `audit_log` | 2555 d (7 y) | **Not purged by the job**: the table is append-only; retention is designed as monthly partition rotation, not yet implemented (TM-06) | IP, user agent, display names |
 
 Not covered by a retention class today:
@@ -266,6 +272,24 @@ processing record per run) and a region dictionary. It adds **no collectors**: n
 yet, so no personal data is processed. Telegram content is not sent to an external LLM unless an admin records a
 legal reference, and the default is off. The full DPIA update for Module 8 (sources, data subjects in published
 reports, Telegram, images, onion listings, local law questions) lands before Stage 2 goes live; DA-12 stays open.
+
+Module 8, Stage 2 (2026-12-02): collectors for RSS, HTML, the GDELT DOC API and ransomware.live, the region filter,
+local-LLM classification and incident clustering. Facts relevant to this assessment:
+- **Masking first, then everything else.** The pipeline reads only stored, masked text; an LLM sees at most 4000
+  characters of it. Items below the region threshold are deleted and only their hashes kept (14 days).
+- **No profiling of individuals.** Victims are organisations; `claimed_victim` (from ransomware.live) is masked,
+  `victim_disclosure` defaults to `sector_only` and the API shows the masked name only to `regional:review`. No
+  person names are extracted; actors are dictionary terms with a published `source_ref`. ransomware.live claims are
+  internal corroboration only (`publication_policy` locked to `never`) until legal review.
+- **Local LLM, no cross-border transfer.** Classification runs on the platform host (Ollama behind an allowlisting
+  proxy); the model's output is post-validated and its summary dropped when it adds countries or indicators that
+  are not in the input. Cache 30 days; usage counters hold numbers only.
+- **Telegram gate.** Telegram content never reaches any LLM unless `telegram_content_allowed` is on **and** a
+  `telegram_legal_ref` is recorded (audited). Stage 2 has no Telegram collector yet.
+- **Asset matches** compare reports with the organisation's own verified assets only.
+- Retention: incidents 365 d, LLM cache 30 d (table in §5).
+Still open before go-live: DA-12 (full Module 8 DPIA section incl. published-report data subjects and local law),
+the ransomware.live terms and lawful basis for internal use, and the RIPE IP-to-country terms (refresh stays off).
 
 ---
 

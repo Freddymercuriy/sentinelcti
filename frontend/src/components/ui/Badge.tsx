@@ -62,6 +62,13 @@ const STATUS_TONES: Record<string, string> = {
   allowlisted: "border-slate-500/40 bg-slate-500/10 text-slate-300",
   expired: "border-slate-500/40 bg-slate-500/10 text-slate-400",
   disabled: "border-slate-600/40 bg-slate-600/10 text-slate-400",
+  // regional items and incident review
+  relevant: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+  published: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+  needs_review: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+  unreviewed: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+  irrelevant: "border-slate-500/40 bg-slate-500/10 text-slate-400",
+  rejected: "border-slate-500/40 bg-slate-500/10 text-slate-400",
 };
 
 export function StatusBadge({ status }: { status: string | null | undefined }) {

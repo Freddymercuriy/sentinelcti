@@ -21,6 +21,8 @@ DEFAULT_RETENTION_DAYS = {
     "event_outbox": 30,
     "regional_items": 180,
     "regional_tombstones": 14,
+    "regional_incidents": 365,
+    "llm_cache": 30,
 }
 
 
