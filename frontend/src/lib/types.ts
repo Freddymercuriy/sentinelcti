@@ -839,8 +839,12 @@ export interface RegionalItem {
   is_claim: boolean | null;
   /** "rules" or "llm:<model>" */
   classifier: string | null;
-  /** Reason code when the LLM was not used (llm_disabled, llm_timeout, llm_not_relevant, ...). */
+  /** Reason code when the LLM was not used (llm_disabled, llm_timeout, telegram_gate, ...). */
   classify_note: string | null;
+  /** The source's connector; Telegram items link to https://t.me/<channel>/<id> (canonical_url). */
+  connector: RegionalConnector;
+  /** Telegram posts: the post had attachments (never downloaded). */
+  has_media: boolean;
 }
 /** GET /regional/incidents: an incident in the analyst feed (masked title, structured facts, confidence 0..1). */
 export interface RegionalIncident {
@@ -865,6 +869,8 @@ export interface RegionalIncident {
   summary_source: SummarySource | null;
   first_seen_at: IsoDateTime;
   last_seen_at: IsoDateTime;
+  /** At least one report comes from a Telegram connector. */
+  telegram: boolean;
 }
 /** One report of an incident (masked fields only). */
 export interface RegionalIncidentItem {
@@ -883,6 +889,8 @@ export interface RegionalIncidentItem {
   is_claim: boolean | null;
   classifier: string | null;
   contains_personal_data: boolean;
+  connector: RegionalConnector;
+  has_media: boolean;
 }
 export interface RegionalIncidentSource {
   key: string;
@@ -941,6 +949,17 @@ export interface RegionalLlmStatus {
   max_daily_calls: number;
   cap_reached: boolean;
   telegram_content_allowed: boolean;
+}
+/** GET /regional/telegram/status (regional:configure): never the phone, the api_hash, the session or a code. */
+export interface RegionalTelegramStatus {
+  api_credentials_present: boolean;
+  session_present: boolean;
+  account_first_name: string | null;
+  logged_in_at: IsoDateTime | null;
+  last_flood_wait: { seconds: number; at: IsoDateTime; source_key: string | null } | null;
+  web_sources_enabled: number;
+  mtproto_sources_enabled: number;
+  login_command: string;
 }
 export interface RegionalThresholds {
   immediate_min_severity: Severity;

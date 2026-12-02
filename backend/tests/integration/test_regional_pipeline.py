@@ -265,7 +265,7 @@ async def test_telegram_items_never_reach_the_llm_without_flag_and_legal_ref(ses
     await run([item.id], provider)
 
     assert provider.calls == []
-    assert (await reload(session, RegionalItem, item.id)).classify_note == "llm_telegram_blocked"
+    assert (await reload(session, RegionalItem, item.id)).classify_note == "telegram_gate"
 
     other = await make_item(session, source, title="Samarqandda fishing hujumi", snippet="Bank mijozlari.")
     await session.commit()

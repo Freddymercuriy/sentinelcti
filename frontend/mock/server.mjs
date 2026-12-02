@@ -562,6 +562,7 @@ const LEGAL_REF = /^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$/;
 const SOURCE_KEY = /^[a-z0-9][a-z0-9_]{0,47}$/;
 const COUNTRIES5 = ["UZ", "KZ", "KG", "TJ", "TM"];
 const CONNECTORS = ["rss", "html", "gdelt", "ransomwarelive", "telegram_web", "telegram_mtproto", "onion"];
+const TELEGRAM = ["telegram_web", "telegram_mtproto"];
 const requireLegalRef = (b, key = "legal_ref") => {
   const v = typeof b[key] === "string" ? b[key].trim() : "";
   if (v.length < 2 || v.length > 64 || !LEGAL_REF.test(v)) v422(["body", key], "String should match the legal reference pattern", "string_pattern_mismatch");
@@ -571,7 +572,11 @@ const checkConfig = (connector, config) => {
   if (config === null || typeof config !== "object" || Array.isArray(config)) fail(422, "invalid_config", "config must be an object");
   if (Object.keys(config).some((k) => /(password|secret|token|api[_-]?key|credential|authorization|cookie|session|header)/i.test(k))) fail(422, "invalid_config", "config keys must not hold secrets; use the write-only secret field");
   if (["rss", "html"].includes(connector) && !/^https:\/\/[^/@\s]+/.test(config.url ?? "")) fail(422, "invalid_config", "url: url must use https");
-  if (connector.startsWith("telegram") && !/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(config.channel ?? "")) fail(422, "invalid_config", "channel: invalid format");
+  if (connector === "telegram_web" && !/^[A-Za-z0-9_]{5,32}$/.test(config.username ?? "")) fail(422, "invalid_config", "username: invalid format");
+  if (connector === "telegram_mtproto") {
+    if (config.invite_link !== undefined && !config.invite_approval_ref) fail(422, "invalid_config", "config: invite_link needs invite_approval_ref (the owner's recorded approval for this channel)");
+    if (config.invite_link === undefined && !/^[A-Za-z0-9_]{5,32}$/.test(config.username ?? "")) fail(422, "invalid_config", "username: invalid format");
+  }
   if (connector === "onion" && !/^http:\/\/[a-z2-7]{56}\.onion\/?$/.test(config.base_url ?? "")) fail(422, "invalid_config", "base_url: invalid format");
   return config;
 };
@@ -582,15 +587,17 @@ function createRegionalSource(b, extra = {}) {
   if (!CONNECTORS.includes(b.connector)) v422(["body", "connector"], "Input should be a regional connector", "enum");
   const legal_ref = requireLegalRef(b);
   const reliability = b.reliability ?? "C";
+  const telegram = TELEGRAM.includes(b.connector);
+  if (telegram && b.source_type !== "telegram_channel") fail(422, "validation_error", "Telegram sources must use source_type 'telegram_channel'");
   const source = {
-    key: b.key, name: b.name, connector: b.connector, connector_available: false, enabled: false, status: "disabled", reliability,
+    key: b.key, name: b.name, connector: b.connector, connector_available: telegram, enabled: false, status: "disabled", reliability,
     interval_seconds: b.interval_seconds ?? 3600, config: checkConfig(b.connector, b.config ?? {}), lawful_basis: "legitimate_interests",
     purpose: "Network and information security: regional threat intelligence from published sources", lia_ref: b.lia_ref ?? "LIA-SENTINEL-001",
     last_run_at: null, last_success_at: null, consecutive_failures: 0, last_run: null,
     profile: {
       source_type: b.source_type, country_focus: b.country_focus ?? [], language: b.language ?? null,
-      publication_policy: b.publication_policy ?? DB.REGIONAL_SETTINGS.publication_policy_by_reliability[reliability], legal_ref,
-      approved_by: ME().user.id, approved_at: new Date().toISOString(), source_family: b.key, attribution: null, notes: b.notes ?? null,
+      publication_policy: b.publication_policy ?? (telegram ? "review" : DB.REGIONAL_SETTINGS.publication_policy_by_reliability[reliability]), legal_ref,
+      approved_by: ME().user.id, approved_at: new Date().toISOString(), source_family: telegram && b.config?.username ? `telegram:${b.config.username.toLowerCase()}` : b.key, attribution: null, notes: b.notes ?? null,
     },
     ...extra,
   };
@@ -617,6 +624,9 @@ for (const action of ["enable", "disable"]) {
   route("POST", `${V}/regional/sources/{key}/${action}`, "regional:configure", (p) => {
     const src = regionalSource(p.key);
     if (action === "enable" && !src.connector_available) fail(409, "connector_unavailable", "This source's connector is not available in this release");
+    if (action === "enable" && src.connector === "telegram_mtproto" && !(DB.TELEGRAM_STATUS.api_credentials_present && DB.TELEGRAM_STATUS.session_present)) {
+      fail(409, "telegram_not_logged_in", "Store the Telegram API credentials (make load-secrets) and log in (make telegram-login) first");
+    }
     src.enabled = action === "enable";
     src.status = src.enabled ? "never_run" : "disabled";
     audit(`regional.source.${action}`, "feed_source", src.key);
@@ -719,8 +729,12 @@ const CATEGORIES = ["ransomware", "data_leak", "phishing_fraud", "ddos_hacktivis
 const SEVERITIES5 = ["info", "low", "medium", "high", "critical"];
 const REVIEW_STATUSES = ["unreviewed", "relevant", "irrelevant"];
 const INCIDENT_KEYS = ["id", "title", "category", "severity", "countries", "sectors", "actors", "cves", "is_claim", "global_critical", "confidence", "source_count", "independent_source_count", "review_status", "victim_disclosure", "summary_uz", "summary_source", "first_seen_at", "last_seen_at"];
-const INCIDENT_ITEM_KEYS = ["id", "source_key", "title", "snippet", "canonical_url", "language", "published_at", "fetched_at", "status", "countries", "category", "severity", "is_claim", "classifier", "contains_personal_data"];
-const incidentOut = (i) => pickKeys(i, INCIDENT_KEYS);
+const INCIDENT_ITEM_KEYS = ["id", "source_key", "title", "snippet", "canonical_url", "language", "published_at", "fetched_at", "status", "countries", "category", "severity", "is_claim", "classifier", "contains_personal_data", "connector", "has_media"];
+// telegram: at least one report of the incident comes from a Telegram connector
+const incidentOut = (i) => ({
+  ...pickKeys(i, INCIDENT_KEYS),
+  telegram: DB.REGIONAL_ITEMS.some((it) => it.incident_id === i.id && TELEGRAM.includes(it.connector)),
+});
 const enumQuery = (q, key, values) => {
   if (q[key] !== undefined && !values.includes(q[key])) v422(["query", key], `Input should be one of ${values.join(", ")}`, "literal_error");
 };
@@ -788,6 +802,10 @@ route("POST", `${V}/regional/incidents/{id}/review`, "regional:review", (p, _q, 
   }
   audit("regional.incident.review", "regional_incident", i.id, { from, to: b.action, note, items_updated: updated });
   return incidentDetail(i);
+});
+route("GET", `${V}/regional/telegram/status`, "regional:configure", () => {
+  const enabled = (c) => DB.REGIONAL_SOURCES.filter((x) => x.enabled && x.connector === c).length;
+  return { ...DB.TELEGRAM_STATUS, web_sources_enabled: enabled("telegram_web"), mtproto_sources_enabled: enabled("telegram_mtproto") };
 });
 route("GET", `${V}/regional/llm/status`, "regional:configure", () => {
   const llm = DB.REGIONAL_SETTINGS.llm;

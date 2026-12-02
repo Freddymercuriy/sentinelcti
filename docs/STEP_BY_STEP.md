@@ -28,6 +28,7 @@ Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#c
 - [Step 11: Web frontend](#step-11-web-frontend)
 - [Step 12: Deployment](#step-12-deployment)
 - [Step 13: Module 8, Central Asia threat feed (Stage 1: foundation)](#step-13-module-8-central-asia-threat-feed-stage-1-foundation)
+- [Step 15: Module 8, Stage 4: reading Telegram](#step-15-module-8-stage-4-reading-telegram)
 - [Coming next](#coming-next)
 - [Appendix A: Domain events](#appendix-a-domain-events)
 - [Appendix B: Celery tasks and beat schedule](#appendix-b-celery-tasks-and-beat-schedule)
@@ -1636,6 +1637,93 @@ sc -X POST "$API/api/v1/feeds/<key>/run"    # regional sources go to the regiona
 sc "$API/api/v1/regional/incidents?country=UZ" | jq '.items[] | {title, category, severity, confidence, is_claim}'
 cd backend && uv run python scripts/regional_llm_eval.py --rules-only   # the no-model baseline
 ```
+
+## Step 15: Module 8, Stage 4: reading Telegram
+
+Branch `feat/regional-4-telegram`, built on `main` at `8a28352` (Stages 1 and 2 merged); not merged yet. Stage 3
+(publishing) comes later: the owner chose to build Stage 4 first.
+
+**Goal.** Read public Telegram channels about Central Asia security as two more regional connectors. `telegram_web`
+(the default) reads the public web preview `https://t.me/s/<username>` and needs no account. `telegram_mtproto`
+reads the same channels through a separate reader account (Telethon) when the preview is not enough. Both keep only
+the message id, date, masked text, message link and attachment hashes. Owner decision of 2026-12-02: the MTProto
+login is allowed before the lawyer's answer to L7 (DPIA §8, BACKLOG RG-04/RG-10); Telegram content still reaches no
+LLM unless an admin allows it with a legal reference.
+
+**Files** (under `backend/` unless noted)
+
+| Path | Purpose |
+|---|---|
+| `migrations/versions/20261205_0004_regional_telegram.py` | integration kinds `telegram_mtproto`, `telegram_session`; `feed_sources.next_run_at`; `regional_items.has_media`, `media_sha256` |
+| `app/regional/telegram/allowlist.py` | The read-only Telethon request allowlist (`check_request`), `ForbiddenTelegramMethod` for everything else |
+| `app/regional/telegram/client.py` | `GuardedTelegramClient` (no updates, no automatic flood sleep), the single-client slot (asyncio lock + advisory lock), flood handling, `TelethonReader` |
+| `app/regional/telegram/observe.py` | The minimisation boundary: post → `ReportObservation` (username, id, date, text, link, media flag/hashes only) |
+| `app/regional/telegram/web.py` | t.me/s parser (selectolax); removes author, forward, reply, reaction and view markup first |
+| `app/regional/telegram/login.py`, `app/cli.py` | `telegram-login` / `telegram-logout`; `load-secrets` reads `TELEGRAM_API_ID` + `TELEGRAM_API_HASH` |
+| `app/regional/connectors/telegram_{web,mtproto}.py` | The two connectors (cursor `min_id`, ≤ 100 messages per run) |
+| `app/feeds/runner.py`, `app/feeds/status.py` | Connector-declared integrations as extra secrets (scrubbed from errors); `next_run_at` back-off |
+| `app/api/v1/regional.py`, `app/regional/registry.py` | `GET /regional/telegram/status`; Telegram source rules (`telegram_channel`, policy `review`, login needed to enable MTProto) |
+| `Makefile`, `docker-compose.yml`, `.env.example` | `make telegram-login`, `make telegram-logout`; `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` for the bootstrap container |
+| `deploy/k8s/base/networkpolicies.yaml` | Commented `telegram-reader` egress example (Telegram IP ranges) |
+| `frontend/src/app/regional/` | Telegram source creation, Settings → Telegram reader card, Telegram badge, media badge and message link |
+
+**Use the web preview (no account)**
+
+1. Regional → Sources → New source: connector `telegram_web`, channel username (e.g. `example_channel`; a leading
+   `@` or a `https://t.me/...` link is reduced to the username), a legal reference. The source type is fixed to
+   `telegram_channel` and the publication policy defaults to `review`.
+2. Enable it and regenerate the proxy allowlist: `python -m app.cli egress-allowlist` now lists `t.me`.
+3. Run it (`POST /feeds/<key>/run`). The first run pages back with `?before=` up to 100 posts; later runs read only
+   posts newer than the cursor. Check once that the stored items match the channel page (BACKLOG RG-13: the
+   selectors were built without contacting Telegram).
+
+**Set up the reader account (MTProto, optional)**
+
+1. Create a **separate** Telegram account for the reader, never a personal one; a separate SIM is recommended.
+   Telegram may limit or ban accounts it considers abusive, and the ban should cost only the reader (DPIA §8).
+2. Sign in with that account at https://my.telegram.org → "API development tools", create an application and copy
+   `api_id` and `api_hash`.
+3. Put them in the host's `.env` (never commit it):
+   ```bash
+   TELEGRAM_API_ID=<api_id>
+   TELEGRAM_API_HASH=<api_hash>
+   ```
+4. `make load-secrets`: stores both, Vault-encrypted, as integration `telegram_mtproto` (result `set`; `error:incomplete`
+   if only one is set). You can then delete them from `.env`.
+5. `make telegram-login`, on the host, in a terminal: it runs `python -m app.cli telegram-login` in a one-off worker
+   container with a TTY. Type the reader's phone number, the code Telegram sends, and the two-step password if the
+   account has one; nothing is echoed and none of it is stored. It prints exactly `logged in as <first name> (session
+   stored)` and stores only the session, Vault-encrypted, as integration `telegram_session` (audit `telegram.login`).
+6. Regional → Settings → Telegram reader shows whether the credentials and the session are present, the account's
+   first name, the login time and the last flood wait; it never shows a secret.
+7. Add a source with connector `telegram_mtproto` and the channel username as above, then enable it (409
+   `telegram_not_logged_in` until steps 4–5 are done). Private invite links need `invite_approval_ref` and still fail
+   with `invite_join_not_implemented`: the reader never joins anything (BACKLOG RG-11).
+
+**Log out**
+
+`make telegram-logout` ends the session on Telegram (`auth.logOut`) and deletes `telegram_session` (audit
+`telegram.logout`); it prints `logged out (session deleted)`. If Telegram cannot be reached, the stored session is
+deleted anyway and you are told to end it from an official app: Settings → Devices. To rotate the API credentials,
+change `.env` and run `make load-secrets` again.
+
+**Limits and failures.** One MTProto client per deployment (advisory lock), interval at least 900 s, at most 100
+messages per run. A flood wait of up to 60 s is slept; a longer one fails the run with `telegram_flood_wait`, and the
+scheduler skips the source until `next_run_at`. Groups and unknown or private channels fail with
+`telegram_channel_unavailable`. Errors never contain the api_hash, session, phone number or code. In Kubernetes,
+MTProto needs direct egress to Telegram's ranges (ARCHITECTURE §4.5, BACKLOG RG-12); Compose does not restrict it.
+
+**Tests**
+
+- Unit: `tests/unit/test_regional_telegram.py` (configs, t.me/s parsing with synthetic fixtures under
+  `tests/fixtures/regional/telegram/`, paging and cursor, host pinning, the allowlist including every forbidden
+  category, minimisation, media hashes, flood handling and `min_id` in the reader, connector failures).
+- Integration: `tests/integration/test_regional_telegram.py` (API rules, runs end to end with a fake reader, flood
+  pause and `next_run_at`, the single-client lock, the Telegram→LLM gate end to end, status endpoint, items and
+  incidents, egress, `load-secrets`, login/logout CLI with a fake client, a random-secret leak test over errors,
+  logs and audit), plus `test_migrations.py` (0004 up and down) and `test_route_permissions.py`.
+- Frontend: Telegram cases in `src/app/regional/regional.test.tsx` and `src/lib/regional.test.ts`, and the Stage 4
+  case in `mock/server.test.mjs`. No test contacts Telegram.
 
 ## Coming next
 

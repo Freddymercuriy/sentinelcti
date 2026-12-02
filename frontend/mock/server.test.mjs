@@ -174,6 +174,32 @@ describe("mock API", () => {
       expect((await items("?review_status=irrelevant")).some((i) => i.id === ddos.id)).toBe(true);
     });
 
+    it("serves the Telegram status, badges and source rules (Stage 4)", async () => {
+      await as("analyst");
+      expect((await fetch(`${base}/api/v1/regional/telegram/status`)).status).toBe(403);
+      await as("admin");
+      const status = await fetch(`${base}/api/v1/regional/telegram/status`).then((r) => r.json());
+      expect(status).toMatchObject({ session_present: false, web_sources_enabled: 1, mtproto_sources_enabled: 0, login_command: "make telegram-login" });
+      const incidents = (await list("?limit=100").then((r) => r.json())).items;
+      const tg = incidents.find((i) => i.telegram);
+      expect(tg).toBeDefined();
+      const detail = await fetch(`${base}/api/v1/regional/incidents/${tg.id}`).then((r) => r.json());
+      const item = detail.items.find((it) => it.connector === "telegram_web");
+      expect(item.canonical_url).toMatch(/^https:\/\/t\.me\/example_channel\/\d+$/);
+      const { csrf_token } = await me();
+      const create = (body) => post("/api/v1/regional/sources", { name: "Example", reliability: "E", legal_ref: "LIA-REG-07", country_focus: ["UZ"], source_type: "telegram_channel", ...body }, csrf_token);
+      expect((await create({ key: "example_tg_bad", connector: "telegram_web", config: { username: "bad-name" } })).status).toBe(422);
+      const web = await create({ key: "example_tg_web", connector: "telegram_web", config: { username: "example_channel_two" } }).then((r) => r.json());
+      expect(web.profile.publication_policy).toBe("review");
+      const invite = await create({ key: "example_tg_private", connector: "telegram_mtproto", config: { invite_link: "https://t.me/+AbCdEfGh1234" } });
+      expect(invite.status).toBe(422);
+      const mt = await create({ key: "example_tg_mt", connector: "telegram_mtproto", config: { username: "example_channel_three" } });
+      expect(mt.status).toBe(201);
+      const enable = await post("/api/v1/regional/sources/example_tg_mt/enable", undefined, csrf_token);
+      expect(enable.status).toBe(409);
+      expect((await enable.json()).error.code).toBe("telegram_not_logged_in");
+    });
+
     it("serves the LLM status to regional:configure only", async () => {
       await as("analyst");
       expect((await fetch(`${base}/api/v1/regional/llm/status`)).status).toBe(403);

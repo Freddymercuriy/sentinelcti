@@ -671,7 +671,14 @@ REGIONAL_SOURCES.push(
   liveSource("example_news_central_rss", "Example Central Asia News", "rss", "C", { url: "https://news-ca.example/feed/" }, "news", ["UZ", "KZ", "KG", "TJ", "TM"], "auto_labeled", "news-ca.example"),
   liveSource("example_vendor_research_rss", "Example Threat Research", "rss", "B", { url: "https://research-lab.example/feed/" }, "vendor_research", [], "auto", "research-lab.example"),
   liveSource("example_leaksite_monitor", "Example Leak-Site Monitor", "ransomwarelive", "D", { countries: ["UZ", "KZ", "KG", "TJ", "TM"] }, "aggregator", ["UZ", "KZ", "KG", "TJ", "TM"], "review", "leakwatch.example"),
+  // Stage 4: a public channel read through its web preview (placeholder username)
+  liveSource("example_tg_channel", "Example Telegram Channel", "telegram_web", "E", { username: "example_channel" }, "telegram_channel", ["UZ"], "review", "telegram:example_channel"),
 );
+// GET /regional/telegram/status: no MTProto login in the mock (telegram_web needs none)
+export const TELEGRAM_STATUS = {
+  api_credentials_present: false, session_present: false, account_first_name: null, logged_in_at: null,
+  last_flood_wait: null, login_command: "make telegram-login",
+};
 let termSeq = 0;
 const term = (kind, value, country, weight, aliases = [], source_ref = null) => ({
   id: uuid(`regional-term-${++termSeq}`), kind, value, normalized: value.toLowerCase(), country, lang: null, script: /[Ѐ-ӿ]/.test(value) ? "cyrl" : "latn",
@@ -697,6 +704,9 @@ export const REGIONAL_TERMS = [
 // are stored masked ("[ORG] ...") as the backend masker leaves them.
 const ADMIRALTY = { A: 0.9, B: 0.75, C: 0.6, D: 0.4, E: 0.2, F: 0.3 };
 const FAMILY = Object.fromEntries(REGIONAL_SOURCES.map((s) => [s.key, [s.profile.source_family, s.reliability]]));
+const CONNECTOR_OF = Object.fromEntries(REGIONAL_SOURCES.map((s) => [s.key, s.connector]));
+const reportUrl = (source_key, path, n) =>
+  CONNECTOR_OF[source_key]?.startsWith("telegram") ? `https://t.me/example_channel/${100 + n}` : `https://${FAMILY[source_key][0]}/${path}`;
 export const REGIONAL_LLM_DEFAULT_MODEL = "example-model:7b";
 export const REGIONAL_LLM_MODELS = ["example-model:7b", "example-model:14b"];
 export const REGIONAL_LLM_USAGE = { calls: 42, prompt_tokens: 51234, output_tokens: 8120, errors: 1, cache_hits: 9 };
@@ -708,7 +718,7 @@ const INCIDENT_SPECS = [
     sectors: ["finance"], summary_source: "llm", review_status: "relevant", victim_disclosure: "named", hoursAgo: 3,
     summary_uz: "Toshkentda to'lov xizmatini taqlid qiluvchi fishing to'lqini qayd etildi. Foydalanuvchilardan karta ma'lumotlari so'ralmoqda.",
     iocs: [{ type: "domain", value: "pay-support.example.net" }, { type: "url", value: "https://pay-support.example.net/login" }],
-    mentions: ["@example_support_bot"], reports: [["example_media_uz_html", "published", LLM, null], ["example_news_central_rss", "published", "rules", "llm_timeout"]],
+    mentions: ["@example_support_bot"], reports: [["example_media_uz_html", "published", LLM, null], ["example_news_central_rss", "published", "rules", "llm_timeout"], ["example_tg_channel", "needs_review", "rules", "telegram_gate"]],
   },
   {
     key: "ransom-claim-kz", title: "Ransomware group claims data theft from a logistics company in Kazakhstan", category: "ransomware", severity: "critical", countries: ["KZ"],
@@ -788,10 +798,10 @@ for (const spec of INCIDENT_SPECS) {
     incidentItems.push({
       id: uuid(`regional-item-${spec.key}-${n}`), source_key, title: spec.title,
       snippet: spec.is_claim ? "The group's post lists [ORG] as the victim and threatens to publish the data. Contact: [EMAIL]." : `Report on: ${spec.title.toLowerCase()}. Indicators such as 198.18.0.10 are listed in the advisory.`,
-      canonical_url: `https://${FAMILY[source_key][0]}/reports/${spec.key}-${n}`, language: "en", published_at: iso((fetchedH + 1) * H), fetched_at: iso(fetchedH * H),
+      canonical_url: reportUrl(source_key, `reports/${spec.key}-${n}`, n), language: CONNECTOR_OF[source_key]?.startsWith("telegram") ? null : "en", published_at: iso((fetchedH + 1) * H), fetched_at: iso(fetchedH * H),
       last_seen_at: iso(fetchedH * H), status, countries: spec.countries, category: spec.category, severity: spec.severity,
       contains_personal_data: !!spec.is_claim, redaction_counts: spec.is_claim ? { org: 1, email: 1 } : {}, incident_id: id, is_claim: !!spec.is_claim,
-      classifier, classify_note,
+      classifier, classify_note, connector: CONNECTOR_OF[source_key], has_media: CONNECTOR_OF[source_key]?.startsWith("telegram") ?? false,
     });
   });
 }
@@ -817,5 +827,7 @@ const looseItems = Array.from({ length: 12 }, (_, i) => ({
   is_claim: null,
   classifier: i < 4 ? null : "rules",
   classify_note: i < 4 ? null : "llm_not_relevant",
+  connector: CONNECTOR_OF[["example_cert_tj_rss", "example_news_central_rss", "example_media_uz_html"][i % 3]],
+  has_media: false,
 }));
 export const REGIONAL_ITEMS = [...incidentItems, ...looseItems];

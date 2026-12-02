@@ -80,6 +80,7 @@ MAX_SUMMARY = 1200
 MAX_NOTE = 500
 MAX_VICTIM = 300
 MAX_CLASSIFY_NOTE = 64
+MAX_MEDIA = 10
 
 _COUNTRY_ARRAY = "ARRAY[" + ", ".join(f"'{c}'" for c in COUNTRIES) + "]::text[]"
 
@@ -252,6 +253,10 @@ class RegionalItem(TimestampMixin, Base):
     iocs: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     mentions: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     classify_note: Mapped[str | None]  # a reason code (e.g. llm_timeout), never text from the item
+    # Telegram posts: whether the post had attachments, and sha256 of each attachment's file metadata (never the
+    # file itself; media are not downloaded)
+    has_media: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    media_sha256: Mapped[list[str]] = mapped_column(default=list, server_default=text("'{}'"))
     incident_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("regional_incidents.id", ondelete="SET NULL"))
     processing_record_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("processing_records.id"))
     retention_until: Mapped[dt.datetime | None]
@@ -262,6 +267,7 @@ class RegionalItem(TimestampMixin, Base):
         CheckConstraint(f"char_length(classify_note) <= {MAX_CLASSIFY_NOTE}", name="classify_note_length"),
         CheckConstraint("jsonb_typeof(iocs) = 'array'", name="iocs_array"),
         CheckConstraint("jsonb_typeof(mentions) = 'array'", name="mentions_array"),
+        CheckConstraint(f"cardinality(media_sha256) <= {MAX_MEDIA}", name="media_sha256_count"),
         enum_check("category", ITEM_CATEGORIES, nullable=True),
         enum_check("severity", SEVERITIES, nullable=True),
         _countries_subset("countries"),

@@ -211,3 +211,37 @@ spec:
           port: 514
         - protocol: UDP
           port: 514
+# --- Example only (not applied): a future `telegram-reader` deployment for the telegram_mtproto connector.
+# MTProto is not HTTP and cannot go through the FQDN egress proxy; Telegram data centres are reached by IP. Allow
+# only Telegram's published ranges (https://core.telegram.org/resources/cidr.txt, checked 2026-12-02; re-check
+# before use, the list changes) plus the data stores (add this component to the data-store policy above).
+# The default worker keeps no MTProto egress; telegram_web needs none of this (it goes through the proxy to t.me).
+#
+# apiVersion: networking.k8s.io/v1
+# kind: NetworkPolicy
+# metadata:
+#   name: telegram-reader-egress
+# spec:
+#   podSelector:
+#     matchLabels:
+#       app.kubernetes.io/component: telegram-reader
+#   policyTypes: [Egress]
+#   egress:
+#     - to:
+#         - ipBlock: { cidr: 91.108.4.0/22 }
+#         - ipBlock: { cidr: 91.108.8.0/22 }
+#         - ipBlock: { cidr: 91.108.12.0/22 }
+#         - ipBlock: { cidr: 91.108.16.0/22 }
+#         - ipBlock: { cidr: 91.108.20.0/22 }
+#         - ipBlock: { cidr: 91.108.56.0/22 }
+#         - ipBlock: { cidr: 91.105.192.0/23 }
+#         - ipBlock: { cidr: 149.154.160.0/20 }
+#         - ipBlock: { cidr: 185.76.151.0/24 }
+#         - ipBlock: { cidr: "2001:b28:f23c::/48" }
+#         - ipBlock: { cidr: "2001:b28:f23d::/48" }
+#         - ipBlock: { cidr: "2001:b28:f23f::/48" }
+#         - ipBlock: { cidr: "2001:67c:4e8::/48" }
+#         - ipBlock: { cidr: "2a0a:f280::/32" }
+#       ports:
+#         - protocol: TCP
+#           port: 443

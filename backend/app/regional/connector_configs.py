@@ -13,8 +13,12 @@ One strict pydantic model per connector (unknown keys are refused). Rules:
 * ``gdelt``: a short ``query``, GDELT's FIPS country codes (``TI`` = Tajikistan, ``TX`` = Turkmenistan) and
   ``max_records`` (<= 250, the API maximum);
 * ``ransomwarelive``: ISO 3166 alpha-2 codes of the five countries and ``include_press``;
-* ``telegram_web``/``telegram_mtproto``: a public channel username; ``invite_approved_ref`` (mtproto only) is a
-  legal reference, stored but unused in this stage;
+* ``telegram_web``: ``username``, a public channel username (Telegram: a-z, 0-9 and underscores, 5-32 characters,
+  case-insensitive; https://core.telegram.org/method/account.updateUsername);
+* ``telegram_mtproto``: either ``username``, or a private ``invite_link`` (``https://t.me/+<hash>`` or
+  ``https://t.me/joinchat/<hash>``) that is accepted only together with ``invite_approval_ref``, the reference of the
+  owner's recorded approval for that channel. Joining is not implemented: such a source fails its runs with
+  ``invite_join_not_implemented`` (BACKLOG);
 * ``onion``: a v3 ``http://<56 base32>.onion`` address and up to 10 list paths. Never resolved here (DNS for
   .onion would leak the lookup); onion sources are never seeded as candidates.
 
@@ -28,7 +32,15 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from selectolax.lexbor import LexborHTMLParser, SelectolaxError
 
 from app.core import ssrf
@@ -39,7 +51,8 @@ from app.models.regional import COUNTRIES, LEGAL_REF_PATTERN, MAX_LEGAL_REF
 Resolver = Callable[[str], Awaitable[list[str]]]
 
 GDELT_FIPS = ("UZ", "KZ", "KG", "TI", "TX")  # GDELT sourcecountry/FIPS 10-4: TI = Tajikistan, TX = Turkmenistan
-TELEGRAM_CHANNEL_PATTERN = r"^[A-Za-z][A-Za-z0-9_]{3,31}$"
+TELEGRAM_USERNAME_PATTERN = r"^[A-Za-z0-9_]{5,32}$"  # core.telegram.org/method/account.updateUsername
+TELEGRAM_INVITE_PATTERN = r"^https://t\.me/(?:\+|joinchat/)[A-Za-z0-9_-]{8,64}$"
 ONION_V3_PATTERN = r"^http://[a-z2-7]{56}\.onion/?$"
 MAX_URL = 2048
 MAX_FETCH_BYTES = 2 * 1024 * 1024  # SENTINEL_REGIONAL_FETCH_MAX_BYTES default; a config can only lower it
@@ -172,12 +185,38 @@ class RansomwareLiveConfig(_Strict):
         return value
 
 
+def _strip_at(value: Any) -> Any:
+    return value.strip().removeprefix("@") if isinstance(value, str) else value
+
+
 class TelegramWebConfig(_Strict):
-    channel: str = Field(pattern=TELEGRAM_CHANNEL_PATTERN)
+    username: str = Field(pattern=TELEGRAM_USERNAME_PATTERN)
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _username(cls, value: Any) -> Any:
+        return _strip_at(value)
 
 
-class TelegramMtprotoConfig(TelegramWebConfig):
-    invite_approved_ref: LegalRef | None = None
+class TelegramMtprotoConfig(_Strict):
+    username: str | None = Field(default=None, pattern=TELEGRAM_USERNAME_PATTERN)
+    invite_link: str | None = Field(default=None, pattern=TELEGRAM_INVITE_PATTERN)
+    invite_approval_ref: LegalRef | None = None
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _username(cls, value: Any) -> Any:
+        return _strip_at(value)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> TelegramMtprotoConfig:
+        if (self.username is None) == (self.invite_link is None):
+            raise ValueError("give exactly one of username or invite_link")
+        if self.invite_link is not None and self.invite_approval_ref is None:
+            raise ValueError("invite_link needs invite_approval_ref (the owner's recorded approval for this channel)")
+        if self.invite_link is None and self.invite_approval_ref is not None:
+            raise ValueError("invite_approval_ref only applies to an invite_link")
+        return self
 
 
 class OnionConfig(_Strict):

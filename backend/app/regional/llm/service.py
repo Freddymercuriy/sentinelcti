@@ -23,7 +23,7 @@ from app.config import get_settings
 from app.regional.dictionary import Matcher
 from app.regional.llm import budget, cache, lock
 from app.regional.llm.base import ClassifyInput, ClassifyOutput, LLMProvider, ProviderError
-from app.regional.llm.gate import telegram_allowed
+from app.regional.llm.gate import TELEGRAM_GATE_NOTE, telegram_allowed
 from app.regional.llm.ollama import OllamaProvider
 from app.regional.llm.validate import Validated, post_validate
 
@@ -105,11 +105,11 @@ class LlmService:
     async def refine(
         self, session: AsyncSession, inp: ClassifyInput, *, connector: str, now: dt.datetime
     ) -> Refinement:
+        if not telegram_allowed(connector, self.settings):
+            return self._note(TELEGRAM_GATE_NOTE)  # checked first: no health check, cache lookup or call at all
         if (reason := await self.unavailable()) is not None:
             return self._note(reason)
         assert self.provider is not None
-        if not telegram_allowed(connector, self.settings):
-            return self._note("llm_telegram_blocked")
         provider, model = self.provider.name, self.provider.model
         key = cache.cache_key(provider, model, inp)
         hit = await cache.cached(session, key, now)

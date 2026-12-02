@@ -1,5 +1,5 @@
 import { Badge } from "@/components/ui/Badge";
-import { confidencePercent } from "@/lib/regional";
+import { confidencePercent, telegramMessageLink } from "@/lib/regional";
 import type { RegionalIncident } from "@/lib/types";
 
 const CONFIDENCE_TONE = (c: number) =>
@@ -20,10 +20,33 @@ export function ConfidenceBadge({ incident }: { incident: Pick<RegionalIncident,
   );
 }
 
-/** Claim, global-critical and confidence badges shared by the feed and the incident page. */
-export function IncidentFlags({ incident }: { incident: Pick<RegionalIncident, "is_claim" | "global_critical"> }) {
+const TELEGRAM_TONE = "border-cyan-500/40 bg-cyan-500/10 text-cyan-300";
+
+/** Marks content read from Telegram (never sent to an LLM unless a lawyer approved it). */
+export function TelegramBadge() {
+  return (
+    <Badge className={TELEGRAM_TONE} title="Read from a public Telegram channel; kept away from the LLM unless legally approved">
+      Telegram
+    </Badge>
+  );
+}
+
+/** "Open in Telegram" for a t.me message URL; nothing for any other URL. */
+export function TelegramLink({ url }: { url: string | null | undefined }) {
+  const link = telegramMessageLink(url);
+  if (!link) return null;
+  return (
+    <a href={link} target="_blank" rel="noopener noreferrer nofollow" className="text-sky-300 hover:underline">
+      Open in Telegram
+    </a>
+  );
+}
+
+/** Claim, global-critical, Telegram and confidence badges shared by the feed and the incident page. */
+export function IncidentFlags({ incident }: { incident: Pick<RegionalIncident, "is_claim" | "global_critical"> & { telegram?: boolean } }) {
   return (
     <>
+      {incident.telegram ? <TelegramBadge /> : null}
       {incident.is_claim ? (
         <Badge className="border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300" title="Unverified claim by a threat actor">
           Claim

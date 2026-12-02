@@ -291,6 +291,35 @@ local-LLM classification and incident clustering. Facts relevant to this assessm
 Still open before go-live: DA-12 (full Module 8 DPIA section incl. published-report data subjects and local law),
 the ransomware.live terms and lawful basis for internal use, and the RIPE IP-to-country terms (refresh stays off).
 
+Module 8, Stage 4 (2026-12-02): reading public Telegram channels (`telegram_web` through the public web preview
+`t.me/s/<username>`, no account; optional `telegram_mtproto` through a separate reader account).
+- **Owner decision of 2026-12-02 (recorded here and in BACKLOG RG-04/RG-12).** Stage 4 is built and the MTProto
+  login is allowed **before** the lawyer answers question L7 (Telegram terms: reading public channels with a
+  separate account; analysing Telegram text with an LLM; showing channel content in the UI). The owner accepts
+  that risk. The Telegram→LLM gate stays closed: Telegram content reaches no LLM, the local one included, unless
+  `telegram_content_allowed` is on **and** a `telegram_legal_ref` is recorded (items get `classify_note =
+  telegram_gate`; tested end to end in `test_regional_telegram.py`).
+- **Minimisation at the observation boundary.** `app/regional/telegram/observe.py` is the only place a post becomes
+  a report. It keeps the channel username (from the source config), message id, date, the text (masked by the sink
+  with `redact_text` before storage), the message URL `https://t.me/<username>/<id>`, an attachment flag and the
+  sha256 of each attachment's file metadata. Author, signature (`post_author`), `from_id`, forwards (`fwd_from`),
+  replies and their authors, comments, reactions, views and member lists are never read; the t.me/s parser removes
+  those elements before reading the post. Any other observation field raises an error (tested). Media are not
+  downloaded (Stage 5). Groups (megagroups) are refused: only broadcast channels are read.
+- **No profiling, no joins, read only.** The MTProto client allows only resolve-username, channel info and history
+  requests (login adds the sign-in calls); everything else, including join, send, contacts and participants, is
+  refused before it is sent. Invite links need a recorded owner approval and still fail with
+  `invite_join_not_implemented`.
+- **Secrets.** The api_id/api_hash and the session string are Vault-encrypted integrations. The phone number, the
+  login code and the 2FA password are typed by the owner at `make telegram-login` and are never stored, printed,
+  logged or audited.
+- **Account-ban risk.** Telegram may limit or ban an account that uses the API in ways it considers abusive. The
+  reader account is a separate account (a separate SIM is recommended), never the owner's personal one, so a ban
+  costs only the reader. The reader stays well inside limits: one client, at most 100 messages per run, runs at
+  least 900 s apart, no update stream; a flood wait above 60 s stops the source until Telegram's retry time.
+  `telegram_web` remains the default and needs no account.
+- Retention as other regional items (180 d). Still open: L7 (lawyer), DA-12.
+
 ---
 
 ## 9. Actions

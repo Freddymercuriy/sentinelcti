@@ -227,7 +227,7 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 | `POST /regional/candidates/{id}/reject` | `regional:configure` | `{note}` (1–500) → `Candidate`; 409 unless `proposed` |
 
 - `RegionalSource` = `{key, name, connector, connector_available, enabled, status, reliability, interval_seconds, config, lawful_basis, purpose, lia_ref, last_run_at, last_success_at, consecutive_failures, last_run: FeedRun | null, profile}`
-- `profile` = `{source_type, country_focus, language, publication_policy, legal_ref, approved_by, approved_at, source_family, attribution, notes}`; `publication_policy` defaults from the settings by reliability; `source_family` defaults to the web host without `www.` or `telegram:<channel>`.
+- `profile` = `{source_type, country_focus, language, publication_policy, legal_ref, approved_by, approved_at, source_family, attribution, notes}`; `publication_policy` defaults from the settings by reliability; `source_family` defaults to the web host without `www.` or `telegram:<username>`.
 - `Candidate` = `{id, key, name, url, connector, source_type, country_focus, language, suggested_reliability, evidence_url, rationale, status, decided_by, decided_at, decision_note, source_key}`
 - `source_type`: `cert`, `regulator`, `vendor_research`, `news`, `regional_media`, `aggregator`, `telegram_channel`, `onion_site`. `publication_policy`: `auto`, `auto_labeled`, `review`, `never`.
 
@@ -239,8 +239,8 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 | html | `{url, item_selector, title_selector, link_selector?, date_selector?, summary_selector?, list_selector?, date_formats? (≤ 5), fetch_article? (default false), article_selector?, max_articles_per_run? (1–30, default 10), max_items? (1–200)}`; the selectors are needed before enabling |
 | gdelt | `{query (≤ 200), countries: FIPS subset of UZ, KZ, KG, TI, TX}` |
 | ransomwarelive | `{countries: subset of the five ISO codes}`; the API key lives only in integration `ransomwarelive` (Vault Transit); `publication_policy` is locked to `never` (409 `publication_policy_locked`) |
-| telegram_web | `{channel}` (public channel name, `^[A-Za-z][A-Za-z0-9_]{3,31}$`) |
-| telegram_mtproto | `{channel, invite_approved_ref?}` |
+| telegram_web | `{username}`: a public channel username, `^[A-Za-z0-9_]{5,32}$` (a leading `@` or a `https://t.me/<username>` link is accepted and reduced to the username). `source_type` must be `telegram_channel`; `publication_policy` defaults to `review` |
+| telegram_mtproto | exactly one of `{username}` or `{invite_link: https://t.me/+<hash>, invite_approval_ref}` (an invite link needs the owner's approval reference). Invite links are stored but runs fail with `invite_join_not_implemented` (no joins in this release). Enabling needs the API credentials and a stored login session: otherwise 409 `telegram_not_logged_in` (also on `PATCH /feeds/{key}` with `enabled: true`) |
 | onion | `{base_url: http://<56 base32 chars>.onion/, list_paths: [1–10 paths]}`; never proposed as a candidate |
 
 ### Dictionary
@@ -261,13 +261,20 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 | `GET /regional/incidents/{id}` | `regional:read` | `IncidentDetail`; 404 `not_found` |
 | `POST /regional/incidents/{id}/review` | `regional:review` | `{action: "relevant" or "irrelevant", note? (1–500)}` → `IncidentDetail`; audited `regional.incident.review` (`from`, `to`, `note`, `items_updated`). Nothing is deleted: `irrelevant` hides the incident from the default feed and marks its `relevant`/`needs_review` items `rejected`; `relevant` moves its `needs_review` items to `relevant` |
 
-- `Incident` = `{id, title, category, severity, countries, sectors, actors, cves, is_claim, global_critical, confidence (0–1), source_count, independent_source_count, review_status, victim_disclosure, summary_uz, summary_source, first_seen_at, last_seen_at}`
-- `IncidentDetail` = `Incident` + `{iocs: [{type, value}], mentions, confidence_breakdown: [{family, source_key, reliability, p}], cve_links: [{cve_id, known, kev}], claimed_victim, review_note, reviewed_by, reviewed_at, items: [{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, status, countries, category, severity, is_claim, classifier, contains_personal_data}], sources: [{key, name, connector, reliability, source_type, source_family, publication_policy}]}`. `claimed_victim` (masked, an organisation) is `null` unless the caller has `regional:review` or `victim_disclosure` is `named`. `mentions` are hosts named in the text (e.g. the victim's site), never indicators.
+- `Incident` = `{id, title, category, severity, countries, sectors, actors, cves, is_claim, global_critical, confidence (0–1), source_count, independent_source_count, review_status, victim_disclosure, summary_uz, summary_source, first_seen_at, last_seen_at, telegram}`; `telegram` is true when at least one report comes from a Telegram connector
+- `IncidentDetail` = `Incident` + `{iocs: [{type, value}], mentions, confidence_breakdown: [{family, source_key, reliability, p}], cve_links: [{cve_id, known, kev}], claimed_victim, review_note, reviewed_by, reviewed_at, items: [{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, status, countries, category, severity, is_claim, classifier, contains_personal_data, connector, has_media}], sources: [{key, name, connector, reliability, source_type, source_family, publication_policy}]}`. `claimed_victim` (masked, an organisation) is `null` unless the caller has `regional:review` or `victim_disclosure` is `named`. `mentions` are hosts named in the text (e.g. the victim's site), never indicators.
 
 ### Local LLM (Stage 2)
 | Endpoint | Permission | Notes |
 |---|---|---|
 | `GET /regional/llm/status` | `regional:configure` | `{enabled, provider, model, configured, reachable, model_present, version, error, today: {calls, prompt_tokens, output_tokens, errors, cache_hits}, max_daily_calls, cap_reached, telegram_content_allowed}`. `configured` = `SENTINEL_REGIONAL_LLM_URL` is set; reachability comes from `GET /api/tags` and `/api/version` through the proxy; `error` is a code (`not_configured`, `unreachable`, `model_missing`, `http_<status>`), never upstream text |
+
+### Telegram (Stage 4)
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `GET /regional/telegram/status` | `regional:configure` | `{api_credentials_present, session_present, account_first_name, logged_in_at, last_flood_wait: {seconds, at, source_key} or null, web_sources_enabled, mtproto_sources_enabled, login_command}`. Never returns the api_id, api_hash, session, phone number or code. Login and logout are not API operations: the owner runs `make telegram-login` / `make telegram-logout` on the host |
+
+Run failure codes of the Telegram connectors: `telegram_not_logged_in`, `telegram_flood_wait` (the source is paused until `next_run_at`), `telegram_channel_unavailable` (unknown, private, or a group instead of a broadcast channel), `invite_join_not_implemented`, `telegram_busy` (another process holds the MTProto client), `forbidden_telegram_method`.
 
 ### Items and settings
 | Endpoint | Permission | Notes |
@@ -276,7 +283,7 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 | `GET /regional/settings` | `regional:read` | `Settings` |
 | `PUT /regional/settings` | `regional:configure` | `{publication_policy_by_reliability: {A..F}, thresholds: {immediate_min_severity, region_min_score 1–100, region_borderline_score? 1–100 ≤ region_min_score (default half the minimum)}, digest: {time HH:MM, timezone (IANA), enabled}, global_critical_enabled, llm: {enabled, telegram_content_allowed, daily_budget_usd, provider? ("ollama"), model? (null = server default), max_daily_calls? (1–20000, default 500)}, legal_ref?}`; switching `telegram_content_allowed` on needs `legal_ref` (422 `legal_ref_required`) |
 
-- `Item` = `{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, last_seen_at, status, countries, category, severity, contains_personal_data, redaction_counts, incident_id, is_claim, classifier, classify_note}`; `status` is `new`, `relevant`, `needs_review`, `published` or `rejected`; `classifier` is `rules` or `llm:<model>`; `classify_note` a reason code. Text fields are masked; `redaction_counts` holds counts per category (`email`, `phone`, `card`, `national_id`, `passport`, `secret`, `address`), never values.
+- `Item` = `{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, last_seen_at, status, countries, category, severity, contains_personal_data, redaction_counts, incident_id, is_claim, classifier, classify_note, connector, has_media}`; `connector` is the source's connector (`telegram_web`/`telegram_mtproto` mark Telegram posts, whose `canonical_url` is `https://t.me/<username>/<id>`); `has_media` says the post had attachments (never downloaded); `status` is `new`, `relevant`, `needs_review`, `published` or `rejected`; `classifier` is `rules` or `llm:<model>`; `classify_note` a reason code (`telegram_gate`: a Telegram item the LLM was not allowed to see). Text fields are masked; `redaction_counts` holds counts per category (`email`, `phone`, `card`, `national_id`, `passport`, `secret`, `address`), never values.
 - `Settings` = the `PUT` body without `legal_ref`, plus `llm.telegram_legal_ref`, `updated_by`, `updated_at`.
 
 ## Domain events (transactional outbox → `app.core.events`)

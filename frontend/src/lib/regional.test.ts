@@ -16,7 +16,9 @@ import {
   sourceKeyError,
   sourceRefError,
   summarySourceLabel,
+  isTelegram,
   targetError,
+  telegramMessageLink,
   vulnHref,
   type IncidentFilterState,
 } from "./regional";
@@ -44,13 +46,17 @@ describe("regional form rules", () => {
     expect(buildConfig("rss", " https://cert.example/feed/ ", [])).toEqual({ url: "https://cert.example/feed/" });
     expect(buildConfig("gdelt", "ransomware", [])).toEqual({ query: "ransomware", countries: ["UZ", "KZ", "KG", "TI", "TX"] });
     expect(buildConfig("ransomwarelive", "", ["UZ"])).toEqual({ countries: ["UZ"] });
-    expect(buildConfig("telegram_web", "@example_channel", [])).toEqual({ channel: "example_channel" });
+    expect(buildConfig("telegram_web", "@example_channel", [])).toEqual({ username: "example_channel" });
+    expect(buildConfig("telegram_mtproto", "https://t.me/example_channel", [])).toEqual({ username: "example_channel" });
     expect(buildConfig("onion", "http://x.onion", [])).toEqual({ base_url: "http://x.onion", list_paths: ["/"] });
   });
 
   it("validates the connector target", () => {
     expect(targetError("telegram_web", "@ab")).not.toBeNull();
     expect(targetError("telegram_web", "example_channel")).toBeNull();
+    expect(targetError("telegram_mtproto", "1channel_9")).toBeNull();
+    expect(targetError("telegram_mtproto", "https://t.me/+AbCdEfGh1234")).not.toBeNull();
+    expect(targetError("telegram_web", "a".repeat(33))).not.toBeNull();
     expect(targetError("onion", `http://${"a".repeat(56)}.onion`)).toBeNull();
     expect(targetError("onion", "http://short.onion")).not.toBeNull();
     expect(targetError("gdelt", "q".repeat(201))).not.toBeNull();
@@ -133,5 +139,21 @@ describe("regional incident helpers", () => {
     expect(maxDailyCallsError(0)).toBe("1-20000");
     expect(maxDailyCallsError(20001)).toBe("1-20000");
     expect(maxDailyCallsError(1.5)).toBe("1-20000");
+  });
+});
+
+describe("telegram helpers", () => {
+  it("accepts only real t.me message links", () => {
+    expect(telegramMessageLink("https://t.me/example_channel/101")).toBe("https://t.me/example_channel/101");
+    for (const bad of [null, "", "https://t.me/example_channel", "https://evil.example/example_channel/1", "javascript:alert(1)", "https://t.me/s/example_channel/1"]) {
+      expect(telegramMessageLink(bad)).toBeNull();
+    }
+  });
+
+  it("knows both Telegram connectors", () => {
+    expect(isTelegram("telegram_web")).toBe(true);
+    expect(isTelegram("telegram_mtproto")).toBe(true);
+    expect(isTelegram("rss")).toBe(false);
+    expect(isTelegram(null)).toBe(false);
   });
 });

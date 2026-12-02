@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+TELEGRAM_GATE_NOTE = "telegram_gate"  # regional_items.classify_note of a Telegram item the gate kept from the LLM
 TELEGRAM_CONNECTORS = frozenset({"telegram_web", "telegram_mtproto"})
 
 

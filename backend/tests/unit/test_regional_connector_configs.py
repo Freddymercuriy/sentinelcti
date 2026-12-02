@@ -83,14 +83,17 @@ async def test_ransomwarelive_uses_iso_codes_of_the_five_countries():
 
 
 async def test_telegram_channels_are_public_usernames():
-    assert await check("telegram_web", {"channel": "uzcert_news"}) == {"channel": "uzcert_news"}
-    for bad in ("1abc", "ab", "a" * 33, "@uzcert", "https://t.me/uzcert", "uz-cert"):
-        with pytest.raises(ConfigError, match="channel"):
-            await check("telegram_web", {"channel": bad})
-    with pytest.raises(ConfigError, match="invite_approved_ref"):
-        await check("telegram_web", {"channel": "uzcert_news", "invite_approved_ref": "LIA-1"})
-    mtproto = {"channel": "uzcert_news", "invite_approved_ref": "LEGAL-2026-07"}
-    assert await check("telegram_mtproto", mtproto) == mtproto
+    # core.telegram.org/method/account.updateUsername: a-z (case-insensitive), 0-9 and underscores, 5-32 characters
+    assert await check("telegram_web", {"username": "example_news"}) == {"username": "example_news"}
+    assert await check("telegram_web", {"username": "@example_news"}) == {"username": "example_news"}
+    for bad in ("abcd", "a" * 33, "https://t.me/example", "example-news"):
+        with pytest.raises(ConfigError, match="username"):
+            await check("telegram_web", {"username": bad})
+    with pytest.raises(ConfigError, match="extra fields"):
+        await check("telegram_web", {"username": "example_news", "invite_approval_ref": "LIA-1"})
+    invite = {"invite_link": "https://t.me/+AbCdEfGh1234", "invite_approval_ref": "LEGAL-2026-07"}
+    assert await check("telegram_mtproto", invite) == invite
+    assert await check("telegram_mtproto", {"username": "example_news"}) == {"username": "example_news"}
 
 
 async def test_onion_needs_a_v3_address_and_is_never_resolved():

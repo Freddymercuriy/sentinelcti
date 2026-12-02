@@ -364,6 +364,8 @@ services:
       HIBP_API_KEY: ${HIBP_API_KEY:-}
       MISP_API_KEY: ${MISP_API_KEY:-}
       MISP_BASE_URL: ${MISP_BASE_URL:-}
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
       vault-init: { condition: service_completed_successfully }

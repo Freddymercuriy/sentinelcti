@@ -24,7 +24,7 @@ KUBECONFORM_FLAGS := -strict -summary -kubernetes-version $(K8S_VERSION) -ignore
 	-schema-location default \
 	-schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
-.PHONY: help gen-env up down clean logs ps build migrate seed bootstrap attack-sync load-secrets e2e totp psql \
+.PHONY: help gen-env up down clean logs ps build migrate seed bootstrap attack-sync load-secrets telegram-login telegram-logout e2e totp psql \
 	test lint fmt typecheck k8s-render k8s-validate actionlint tools
 
 help: ## List targets
@@ -70,8 +70,16 @@ bootstrap: .env ## Deploy step: load third-party keys from .env (if set) and que
 attack-sync: .env ## Queue sentinel.feeds.attack_sync now
 	$(COMPOSE) exec -T worker celery -A app.workers.celery_app call sentinel.feeds.attack_sync --queue feeds
 
-load-secrets: .env ## Store NVD/abuse.ch/OTX/HIBP/MISP keys from .env as encrypted integration secrets
+load-secrets: .env ## Store NVD/abuse.ch/OTX/HIBP/MISP keys and Telegram api_id/hash from .env as encrypted secrets
 	$(COMPOSE) --profile tools run --rm bootstrap python -m app.cli load-secrets
+
+# Interactive (owner only): phone, code and 2FA password are read with getpass inside the worker image and never
+# echoed or stored; only the Telegram session is stored, Vault-encrypted. Needs a TTY (-it).
+telegram-login: .env ## Log the Telegram reader account in (interactive; needs make load-secrets first)
+	$(COMPOSE) run --rm -it --no-deps worker python -m app.cli telegram-login
+
+telegram-logout: .env ## Log the Telegram reader session out and delete the stored session
+	$(COMPOSE) run --rm --no-deps worker python -m app.cli telegram-logout
 
 e2e: .env ## Scripted OIDC + TOTP login, RBAC and Vault checks against the running stack
 	cd backend && $(UV) run --frozen python ../scripts/e2e_login.py

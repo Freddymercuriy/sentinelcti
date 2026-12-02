@@ -8,8 +8,18 @@ import { ConfirmProvider, ToastProvider } from "@/components/ui/Overlay";
 import { createApiClient } from "@/lib/api";
 import { AuthProvider } from "@/lib/auth";
 import { can, type Me, type Permission } from "@/lib/permissions";
-import type { RegionalCandidate, RegionalIncident, RegionalIncidentDetail, RegionalLlmStatus, RegionalSettings } from "@/lib/types";
+import type {
+  RegionalCandidate,
+  RegionalIncident,
+  RegionalIncidentDetail,
+  RegionalItem,
+  RegionalLlmStatus,
+  RegionalSettings,
+  RegionalSource,
+  RegionalTelegramStatus,
+} from "@/lib/types";
 import RegionalIncidentPage from "./incidents/[id]/page";
+import RegionalItemsPage from "./items/page";
 import RegionalIncidentsPage from "./page";
 import RegionalSettingsPage from "./settings/page";
 import RegionalSourcesPage from "./sources/page";
@@ -90,6 +100,7 @@ const incident: RegionalIncident = {
   summary_source: "llm",
   first_seen_at: "2026-12-01T08:00:00+00:00",
   last_seen_at: "2026-12-02T08:00:00+00:00",
+  telegram: false,
 };
 const globalIncident: RegionalIncident = {
   ...incident,
@@ -132,6 +143,8 @@ const detail: RegionalIncidentDetail = {
       is_claim: true,
       classifier: "llm:example-model:7b",
       contains_personal_data: true,
+      connector: "ransomwarelive",
+      has_media: false,
     },
   ],
   sources: [
@@ -437,5 +450,137 @@ describe("dictionary term form", () => {
       value: "Example Panda",
       source_ref: "https://vendor.example/report",
     });
+  });
+});
+
+describe("Telegram reading (stage 4)", () => {
+  const telegramItem: RegionalItem = {
+    id: "item-tg",
+    source_key: "example_tg",
+    title: "Toshkentda fishing hujumi",
+    snippet: "Bank mijozlariga soxta SMS yuborilmoqda.",
+    canonical_url: "https://t.me/example_channel/101",
+    language: null,
+    published_at: "2026-12-01T08:00:00+00:00",
+    fetched_at: "2026-12-01T08:05:00+00:00",
+    last_seen_at: "2026-12-01T08:05:00+00:00",
+    status: "relevant",
+    countries: ["UZ"],
+    category: "phishing_fraud",
+    severity: "medium",
+    contains_personal_data: false,
+    redaction_counts: {},
+    incident_id: "inc-tg",
+    is_claim: null,
+    classifier: "rules",
+    classify_note: "telegram_gate",
+    connector: "telegram_web",
+    has_media: true,
+  };
+  const telegramStatus: RegionalTelegramStatus = {
+    api_credentials_present: true,
+    session_present: false,
+    account_first_name: null,
+    logged_in_at: null,
+    last_flood_wait: { seconds: 42, at: "2026-12-02T09:00:00+00:00", source_key: "example_mt" },
+    web_sources_enabled: 2,
+    mtproto_sources_enabled: 0,
+    login_command: "make telegram-login",
+  };
+
+  it("badges Telegram items, links the message and explains the gate", async () => {
+    const rss: RegionalItem = { ...telegramItem, id: "item-rss", source_key: "example_rss", canonical_url: "https://news.example/a", connector: "rss", has_media: false, classify_note: null, title: "RSS item" };
+    const { wrap } = setup(viewer, { "GET /regional/items": { items: [telegramItem, rss], next_cursor: null } });
+    wrap(<RegionalItemsPage />);
+    expect(await screen.findByText(telegramItem.title)).toBeInTheDocument();
+    const [tgRow, rssRow] = screen.getAllByRole("row").slice(1);
+    expect(within(tgRow!).getByText("Telegram")).toBeInTheDocument();
+    expect(within(tgRow!).getByRole("link", { name: "Open in Telegram" })).toHaveAttribute("href", "https://t.me/example_channel/101");
+    expect(within(tgRow!).getByText("media")).toBeInTheDocument();
+    expect(within(tgRow!).getByText("telegram gate")).toBeInTheDocument();
+    expect(within(rssRow!).queryByText("Telegram")).not.toBeInTheDocument();
+    expect(within(rssRow!).queryByRole("link", { name: "Open in Telegram" })).not.toBeInTheDocument();
+  });
+
+  it("marks Telegram incidents in the feed and on the incident page", async () => {
+    const tgIncident: RegionalIncident = { ...incident, id: "inc-tg", title: "Phishing wave against bank customers", is_claim: false, telegram: true };
+    const feed = setup(viewer, { "GET /regional/incidents": { items: [tgIncident, globalIncident], next_cursor: null } });
+    feed.wrap(<RegionalIncidentsPage />);
+    await screen.findByRole("link", { name: tgIncident.title });
+    const [row, other] = screen.getAllByRole("row").slice(1);
+    expect(within(row!).getByText("Telegram")).toBeInTheDocument();
+    expect(within(other!).queryByText("Telegram")).not.toBeInTheDocument();
+  });
+
+  it("shows the message link in an incident's reports", async () => {
+    const tgDetail: RegionalIncidentDetail = {
+      ...detail,
+      telegram: true,
+      items: [{ ...detail.items[0]!, id: "item-tg", canonical_url: "https://t.me/example_channel/101", connector: "telegram_mtproto" }],
+    };
+    const { wrap } = setup(viewer, { "GET /regional/incidents/inc-1": tgDetail });
+    wrap(<RegionalIncidentPage />);
+    const reports = await screen.findByRole("table", { name: "Reports" });
+    expect(within(reports).getByText("Telegram")).toBeInTheDocument();
+    expect(within(reports).getByRole("link", { name: "Open in Telegram" })).toHaveAttribute("href", "https://t.me/example_channel/101");
+  });
+
+  it("creates telegram_web and telegram_mtproto sources with the channel username", async () => {
+    const created = { key: "example_tg" } as RegionalSource;
+    const { wrap, fetchImpl } = setup(admin, { "GET /regional/sources": [], "POST /regional/sources": created });
+    wrap(<RegionalSourcesPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "New source" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Key"), "example_tg");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Example channel");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Connector"), "telegram_web");
+    expect(within(dialog).getByLabelText("Source type")).toHaveValue("telegram_channel");
+    expect(within(dialog).getByLabelText("Source type")).toBeDisabled();
+    expect(within(dialog).getByRole("note")).toHaveTextContent("no account needed");
+    await userEvent.type(within(dialog).getByLabelText("Channel username"), "bad-name");
+    expect(within(dialog).getByText(/5-32 characters/)).toBeInTheDocument();
+    await userEvent.clear(within(dialog).getByLabelText("Channel username"));
+    await userEvent.type(within(dialog).getByLabelText("Channel username"), "@example_channel");
+    await userEvent.type(within(dialog).getByLabelText("Legal reference"), "LIA-REG-07");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Register" }));
+    await waitFor(() => expect(bodyOf(fetchImpl, "POST", "/regional/sources")).toBeDefined());
+    expect(bodyOf(fetchImpl, "POST", "/regional/sources")).toMatchObject({
+      connector: "telegram_web",
+      config: { username: "example_channel" },
+      source_type: "telegram_channel",
+      publication_policy: null,
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "New source" }));
+    const second = screen.getByRole("dialog");
+    await userEvent.selectOptions(within(second).getByLabelText("Connector"), "telegram_mtproto");
+    expect(within(second).getByRole("note")).toHaveTextContent("make telegram-login");
+  });
+
+  it("shows the Telegram reader status with login instructions and no secrets", async () => {
+    const { wrap } = setup(admin, {
+      "GET /regional/settings": settings,
+      "GET /regional/llm/status": llmStatus,
+      "GET /regional/telegram/status": telegramStatus,
+    });
+    wrap(<RegionalSettingsPage />);
+    const card = await screen.findByLabelText("Telegram status");
+    expect(within(card).getByRole("note")).toHaveTextContent("run make telegram-login on the host");
+    expect(within(card).getByText("2 web preview / 0 MTProto")).toBeInTheDocument();
+    expect(within(card).getByText(/^42 s at/)).toHaveTextContent("(example_mt)");
+    expect(within(card).getByText("make telegram-logout")).toBeInTheDocument();
+  });
+
+  it("hides the login note once a session is stored", async () => {
+    const { wrap } = setup(admin, {
+      "GET /regional/settings": settings,
+      "GET /regional/llm/status": llmStatus,
+      "GET /regional/telegram/status": { ...telegramStatus, session_present: true, account_first_name: "Reader", logged_in_at: "2026-12-02T08:00:00+00:00", last_flood_wait: null },
+    });
+    wrap(<RegionalSettingsPage />);
+    const card = await screen.findByLabelText("Telegram status");
+    expect(within(card).queryByRole("note")).not.toBeInTheDocument();
+    expect(within(card).getByText("Reader")).toBeInTheDocument();
+    expect(within(card).getByText("none")).toBeInTheDocument();
   });
 });

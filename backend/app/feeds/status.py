@@ -46,4 +46,6 @@ def feed_status(source: FeedSource, *, has_key: bool) -> FeedStatus:
 
 
 def is_due(source: FeedSource, now: dt.datetime) -> bool:
+    if source.next_run_at is not None and source.next_run_at > now:
+        return False  # the source asked us to back off (e.g. a Telegram FLOOD_WAIT)
     return source.last_run_at is None or source.last_run_at + dt.timedelta(seconds=source.interval_seconds) <= now
