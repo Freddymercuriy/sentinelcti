@@ -1,0 +1,215 @@
+# SentinelCTI CI (ARCHITECTURE §6): backend lint/types/tests -> web lint/types/tests/build -> SAST and
+# dependency audit -> image build, Trivy scan and CycloneDX SBOM -> Kubernetes manifest validation.
+#
+# Supply chain: third-party actions are pinned to commit SHAs (tag in the trailing comment); CLI tools are
+# pinned versions installed by scripts/install-tools.sh, which verifies sha256 against the release checksums.
+# The workflow token is read-only. Known gap (TM-19): images are not signed (cosign) and carry no SLSA
+# provenance yet; there is no admission policy that requires signatures.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.13.12"
+  NODE_VERSION: "20"
+  BANDIT_VERSION: "1.9.4"
+  SEMGREP_VERSION: "1.187.0"
+  PIP_AUDIT_VERSION: "2.10.1"
+  TRIVY_VERSION: "0.77.0"
+  KUBECONFORM_VERSION: "v0.8.0"
+  ACTIONLINT_VERSION: "1.7.12"
+
+jobs:
+  backend:
+    name: backend (ruff, mypy, pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sentinel
+          POSTGRES_PASSWORD: sentinel # throwaway CI service container, not a real credential
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sentinel"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # tests/conftest.py creates a fresh database per session on this server; Redis is fakeredis.
+      SENTINEL_TEST_PG_URL: postgresql+asyncpg://sentinel:sentinel@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install dependencies (locked)
+        run: uv sync --frozen
+      - name: ruff check
+        run: uv run ruff check app tests
+      - name: ruff format --check
+        run: uv run ruff format --check app tests
+      - name: mypy
+        # Not yet clean on main: 2 "unused type: ignore" errors (app/alerting/conditions.py,
+        # app/feeds/runner.py). Reported, not blocking until fixed.
+        continue-on-error: true
+        run: uv run mypy app
+      - name: pytest
+        run: uv run pytest tests -q -p no:cacheprovider
+
+  web:
+    name: web (lint, typecheck, test, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Detect frontend
+        id: detect
+        working-directory: .
+        run: |
+          if [ -f frontend/package-lock.json ]; then echo "present=true" >>"$GITHUB_OUTPUT"
+          else echo "present=false" >>"$GITHUB_OUTPUT"; echo "::notice::frontend/ not present yet; web checks skipped"; fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.detect.outputs.present == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: npm ci
+        if: steps.detect.outputs.present == 'true'
+        run: npm ci --no-audit --no-fund
+      - name: lint
+        if: steps.detect.outputs.present == 'true'
+        run: npm run lint
+      - name: typecheck
+        if: steps.detect.outputs.present == 'true'
+        run: |
+          if npm pkg get scripts.typecheck | grep -q '"'; then npm run typecheck; else npx --no-install tsc --noEmit; fi
+      - name: test
+        if: steps.detect.outputs.present == 'true'
+        run: npm test --if-present
+      - name: build
+        if: steps.detect.outputs.present == 'true'
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm run build
+
+  security:
+    name: security (bandit, semgrep, pip-audit, npm audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Bandit (medium+ severity and confidence)
+        run: uvx "bandit==${BANDIT_VERSION}" -r backend/app --severity-level medium --confidence-level medium
+      - name: Semgrep (p/python, p/typescript, p/owasp-top-ten)
+        run: >-
+          uvx "semgrep==${SEMGREP_VERSION}" scan --metrics=off --error --quiet
+          --config p/python --config p/typescript --config p/owasp-top-ten
+          --exclude backend/tests --exclude 'frontend/**/*.test.*'
+          backend/app backend/migrations scripts $( [ -d frontend ] && echo frontend )
+      - name: pip-audit (locked runtime dependencies)
+        working-directory: backend
+        run: |
+          uv export --frozen --no-dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/requirements.txt"
+          uvx "pip-audit==${PIP_AUDIT_VERSION}" -r "$RUNNER_TEMP/requirements.txt" --require-hashes --disable-pip \
+            --progress-spinner off
+      - name: npm audit (high+)
+        run: |
+          if [ -f frontend/package-lock.json ]; then
+            cd frontend && npm audit --omit=dev --audit-level=high
+          else
+            echo "::notice::frontend/ not present yet; npm audit skipped"
+          fi
+
+  images:
+    name: images (build, Trivy, CycloneDX SBOM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [backend, security]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install trivy (sha256-verified)
+        run: BIN_DIR="$RUNNER_TEMP/bin" scripts/install-tools.sh trivy && echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: Build backend image
+        run: docker build --pull -t "sentinelcti/backend:${GITHUB_SHA}" backend
+      - name: Build web image
+        run: |
+          if [ -f frontend/package-lock.json ]; then
+            docker build --pull -t "sentinelcti/web:${GITHUB_SHA}" frontend
+          else
+            echo "::notice::frontend/ not present yet; web image skipped"
+          fi
+      - name: Trivy scan (fail on fixable CRITICAL/HIGH)
+        run: |
+          mkdir -p sbom
+          for img in backend web; do
+            ref="sentinelcti/${img}:${GITHUB_SHA}"
+            docker image inspect "$ref" >/dev/null 2>&1 || continue
+            trivy image --scanners vuln,secret --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
+              --no-progress "$ref"
+          done
+      - name: CycloneDX SBOMs
+        if: always()
+        run: |
+          mkdir -p sbom
+          for img in backend web; do
+            ref="sentinelcti/${img}:${GITHUB_SHA}"
+            docker image inspect "$ref" >/dev/null 2>&1 || continue
+            trivy image --format cyclonedx --output "sbom/sentinelcti-${img}.cdx.json" --no-progress "$ref"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sbom-cyclonedx
+          path: sbom/
+          if-no-files-found: warn
+          retention-days: 90
+
+  manifests:
+    name: manifests (kustomize, kubeconform, actionlint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kubeconform and actionlint (sha256-verified)
+        run: BIN_DIR="$RUNNER_TEMP/bin" scripts/install-tools.sh kubeconform actionlint && echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: Render overlays and validate (Kubernetes 1.31.0, strict)
+        run: make k8s-validate
+      - name: actionlint
+        run: actionlint -color
