@@ -1,0 +1,287 @@
+"""The ``report`` sink (see ``app.feeds.base``): stores published reports as masked ``regional_items``.
+
+Per observation, inside the runner's transaction:
+
+1. normalize: HTML -> text with nh3 (no tags kept; script/style content dropped), entities unescaped, whitespace
+   collapsed;
+2. mask personal data and secrets with ``app.core.redact.redact_text`` (title, body, URL and external id). Masking
+   runs on the whole normalized text *before* cutting, so a cut can never split a card number or e-mail address
+   into a part the masker no longer recognizes;
+3. cut: title <= 500 and snippet <= 1000 characters, on a word boundary. A report without a title gets the start
+   of its body as title; a report with neither is ``rejected``;
+4. canonicalize the URL (``app.intel.canonical.canonical_url``: lowercase host, no default port, user-info or
+   fragment) and drop tracking parameters (``utm_*``, ``fbclid``, ``gclid`` ...); hash it (``url_sha256``) and the
+   normalized masked content (``content_sha256``);
+5. dedupe within the source on ``external_id``, then ``url_sha256``: a re-sighting only moves ``last_seen_at``
+   (counted as ``updated``);
+6. insert ``regional_items`` (status ``new``, the run's processing record, ``retention_until`` from the
+   ``regional_items`` retention policy) and emit ``regional.item_created`` ``{item_id, source_key, status}``.
+
+The raw text exists only in memory. Classification and the region filter come in stage 2.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import html
+import re
+import uuid
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, cast
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+import nh3
+from sqlalchemy import Table, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from app.core.events import emit
+from app.core.redact import redact_text
+from app.feeds.base import ReportObservation, SinkContext, SinkCounts, register_sink
+from app.intel.canonical import InvalidIndicator, canonical_url
+from app.models import RegionalItem, RetentionPolicy
+from app.models.regional import MAX_SNIPPET, MAX_TITLE
+
+CHUNK_SIZE = 500
+MAX_EXTERNAL_ID = 512
+DEFAULT_RETENTION_DAYS = 180
+# Raw text beyond this point can never reach the 1000-char snippet; it is dropped before masking (keeps it fast).
+MAX_BODY_INPUT = 4 * MAX_SNIPPET
+MAX_TITLE_INPUT = 4 * MAX_TITLE
+TRACKING_PARAMS = frozenset({"fbclid", "gclid", "dclid", "gbraid", "wbraid", "yclid", "msclkid", "mc_cid", "mc_eid"})
+ITEM_TABLE = cast(Table, RegionalItem.__table__)
+
+_BLOCK_TAG = re.compile(
+    r"<(/?)(p|div|br|li|ul|ol|h[1-6]|tr|td|th|table|blockquote|section|article|header|footer|pre|hr)\b", re.I
+)
+_LANGUAGE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$")
+
+
+@dataclass(frozen=True)
+class PreparedItem:
+    external_id: str | None
+    canonical_url: str | None
+    url_sha256: str | None
+    title: str
+    snippet: str
+    language: str | None
+    published_at: dt.datetime | None
+    content_sha256: str
+    redaction_counts: dict[str, int]
+
+
+# --------------------------------------------------------------------------- normalization
+
+
+def html_to_text(value: str | None, *, limit: int | None = None) -> str:
+    """Plain text from (possibly) HTML: tags removed, entities unescaped, whitespace collapsed."""
+    if not value:
+        return ""
+    raw = value if limit is None else _cut_raw(value, limit)
+    spaced = _BLOCK_TAG.sub(r" <\1\2", raw)
+    cleaned = nh3.clean(spaced, tags=set())
+    return " ".join(html.unescape(cleaned).split())
+
+
+def _cut_raw(value: str, limit: int) -> str:
+    if len(value) <= limit:
+        return value
+    cut = value[:limit]
+    space = max(cut.rfind(" "), cut.rfind("\n"), cut.rfind("\t"))
+    return cut[:space] if space > 0 else cut
+
+
+def cut_words(value: str, limit: int) -> str:
+    """At most ``limit`` characters, ending on a word boundary when there is one."""
+    if len(value) <= limit:
+        return value
+    cut = value[: limit + 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > 0 else value[:limit]).rstrip()
+
+
+def clean_url(url: str | None) -> str | None:
+    """Canonical http(s) URL without tracking parameters, or ``None``."""
+    if not url:
+        return None
+    try:
+        canonical = canonical_url(url.strip())
+    except InvalidIndicator:
+        return None
+    parts = urlsplit(canonical)
+    if parts.scheme not in ("http", "https"):
+        return None
+    if parts.query:
+        pairs = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if not k.lower().startswith("utm_") and k.lower() not in TRACKING_PARAMS
+        ]
+        if len(pairs) != len(parse_qsl(parts.query, keep_blank_values=True)):
+            canonical = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs, safe=":/@[]"), ""))
+    return canonical
+
+
+def sha256_hex(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def prepare(observation: ReportObservation) -> PreparedItem | None:
+    """Normalize, mask, cut and hash one observation; ``None`` when nothing is left to store."""
+    counts: Counter[str] = Counter()
+
+    def masked(value: str) -> str:
+        result = redact_text(value)
+        counts.update(result.counts)
+        return result.text
+
+    body = masked(html_to_text(observation.text, limit=MAX_BODY_INPUT))
+    title = masked(html_to_text(observation.title, limit=MAX_TITLE_INPUT))
+    title = cut_words(title, MAX_TITLE) if title else cut_words(body, MAX_TITLE)
+    if not title:
+        return None
+    snippet = cut_words(body, MAX_SNIPPET)
+
+    url = clean_url(observation.url)
+    url = masked(url) if url else None
+    external_id = " ".join((observation.external_id or "").split())
+    external_id = masked(external_id)[:MAX_EXTERNAL_ID] if external_id else ""
+    language = (observation.language or "").strip().lower()
+    published = observation.published_at
+    if published is not None and published.tzinfo is None:
+        published = published.replace(tzinfo=dt.UTC)
+    return PreparedItem(
+        external_id=external_id or None,
+        canonical_url=url,
+        url_sha256=sha256_hex(url) if url else None,
+        title=title,
+        snippet=snippet,
+        language=language if _LANGUAGE.match(language) else None,
+        published_at=published,
+        content_sha256=sha256_hex(f"{title}\n{snippet}".casefold()),
+        redaction_counts=dict(counts),
+    )
+
+
+# --------------------------------------------------------------------------- persistence
+
+
+async def _retention_days(ctx: SinkContext) -> int:
+    days = await ctx.session.scalar(
+        select(RetentionPolicy.retention_days).where(RetentionPolicy.data_class == "regional_items")
+    )
+    return int(days or DEFAULT_RETENTION_DAYS)
+
+
+IdIndex = dict[str, uuid.UUID]
+
+
+async def _existing(ctx: SinkContext, prepared: Sequence[PreparedItem]) -> tuple[IdIndex, IdIndex]:
+    external_ids = {p.external_id for p in prepared if p.external_id}
+    url_hashes = {p.url_sha256 for p in prepared if p.url_sha256}
+    if not external_ids and not url_hashes:
+        return {}, {}
+    rows = await ctx.session.execute(
+        select(RegionalItem.id, RegionalItem.external_id, RegionalItem.url_sha256).where(
+            RegionalItem.source_id == ctx.source.id,
+            or_(RegionalItem.external_id.in_(external_ids), RegionalItem.url_sha256.in_(url_hashes)),
+        )
+    )
+    by_external: IdIndex = {}
+    by_url: IdIndex = {}
+    for item_id, external_id, url_hash in rows:
+        if external_id:
+            by_external[external_id] = item_id
+        if url_hash:
+            by_url[url_hash] = item_id
+    return by_external, by_url
+
+
+async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservation], retention: int) -> SinkCounts:
+    counts = SinkCounts()
+    prepared: list[PreparedItem] = []
+    for observation in observations:
+        item = prepare(observation)
+        if item is None:
+            counts.rejected += 1
+        else:
+            prepared.append(item)
+
+    by_external, by_url = await _existing(ctx, prepared)
+    seen_ids: set[uuid.UUID] = set()
+    new_rows: list[dict[str, Any]] = []
+    batch_external: set[str] = set()
+    batch_urls: set[str] = set()
+    for item in prepared:
+        known = (by_external.get(item.external_id) if item.external_id else None) or (
+            by_url.get(item.url_sha256) if item.url_sha256 else None
+        )
+        if known is not None:
+            seen_ids.add(known)
+            counts.updated += 1
+            continue
+        if (item.external_id and item.external_id in batch_external) or (
+            item.url_sha256 and item.url_sha256 in batch_urls
+        ):
+            counts.updated += 1  # repeated within this batch: a re-sighting of the row inserted below
+            continue
+        if item.external_id:
+            batch_external.add(item.external_id)
+        if item.url_sha256:
+            batch_urls.add(item.url_sha256)
+        new_rows.append(
+            {
+                "id": uuid.uuid4(),
+                "source_id": ctx.source.id,
+                "run_id": ctx.run.id,
+                "external_id": item.external_id,
+                "canonical_url": item.canonical_url,
+                "url_sha256": item.url_sha256,
+                "title": item.title,
+                "snippet": item.snippet,
+                "language": item.language,
+                "published_at": item.published_at,
+                "fetched_at": ctx.now,
+                "last_seen_at": ctx.now,
+                "content_sha256": item.content_sha256,
+                "status": "new",
+                "contains_personal_data": bool(item.redaction_counts),
+                "redaction_counts": item.redaction_counts,
+                "processing_record_id": ctx.run.processing_record_id,
+                "retention_until": ctx.now + dt.timedelta(days=retention),
+            }
+        )
+
+    if seen_ids:
+        await ctx.session.execute(
+            update(RegionalItem).where(RegionalItem.id.in_(seen_ids)).values(last_seen_at=ctx.now)
+        )
+    if new_rows:
+        # ON CONFLICT DO NOTHING covers both partial unique indexes; runs of one source never overlap (source lock).
+        result = await ctx.session.execute(
+            pg_insert(ITEM_TABLE).values(new_rows).on_conflict_do_nothing().returning(ITEM_TABLE.c.id)
+        )
+        created = list(result.scalars())
+        counts.created += len(created)
+        counts.updated += len(new_rows) - len(created)
+        for item_id in created:
+            await emit(
+                ctx.session,
+                "regional.item_created",
+                entity_type="regional_item",
+                entity_id=item_id,
+                payload={"item_id": str(item_id), "source_key": ctx.source.key, "status": "new"},
+            )
+    return counts
+
+
+@register_sink("report")
+async def store_reports(ctx: SinkContext, items: Sequence[Any]) -> SinkCounts:
+    retention = await _retention_days(ctx)
+    total = SinkCounts()
+    observations = cast(Sequence[ReportObservation], items)
+    for start in range(0, len(observations), CHUNK_SIZE):
+        total += await _store_chunk(ctx, observations[start : start + CHUNK_SIZE], retention)
+    return total
