@@ -8,7 +8,12 @@
                                encrypted integration secrets. Keys never appear on the command line, in
                                output or in the audit log (only name + status).
   egress-allowlist             print the FQDNs the enabled regional sources may reach (one per line, sorted),
-                               for the production egress proxy's allowlist (ARCHITECTURE §4.5)
+                               for the production egress proxy's allowlist (ARCHITECTURE §4.5); "#" lines are
+                               notes (e.g. MTProto needs IP ranges, not FQDNs)
+  telegram-login               interactive (owner only, `make telegram-login`): log the Telegram reader account
+                               in; phone, code and 2FA password are read with getpass and never shown or stored;
+                               only the session is stored (Vault-encrypted integration telegram_session)
+  telegram-logout              log the reader session out on Telegram and delete the stored session
 
 Recognised variables for ``load-secrets``: see ``SECRET_ENV_VARS`` / ``CONFIG_ENV_VARS``.
 """
@@ -37,6 +42,11 @@ SECRET_ENV_VARS: dict[str, tuple[str, str]] = {
 CONFIG_ENV_VARS: dict[str, tuple[str, str]] = {
     "MISP_BASE_URL": ("misp", "base_url"),
 }
+# integration name -> (kind, variables): secrets made of several variables, stored together as one encrypted value
+# (Telegram: api_id and api_hash from my.telegram.org; both are kept out of plaintext config)
+COMPOSITE_SECRET_ENV_VARS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "telegram_mtproto": ("telegram_mtproto", ("TELEGRAM_API_ID", "TELEGRAM_API_HASH")),
+}
 
 
 def parse_env_file(path: str | Path) -> dict[str, str]:
@@ -63,14 +73,29 @@ async def load_secrets(env: Mapping[str, str]) -> dict[str, str]:
     """Upsert integrations from ``env``; returns ``{integration name: set|unchanged|skipped|error:<code>}``."""
     from app.core import audit, crypto, integrations
     from app.models import Integration
+    from app.regional.telegram.client import encode_api_credentials
 
     results: dict[str, str] = {}
+    wanted: list[tuple[str, str, str]] = []
+    for var, (name, kind) in SECRET_ENV_VARS.items():
+        value = (env.get(var) or "").strip()
+        if value:
+            wanted.append((name, kind, value))
+        else:
+            results[name] = "skipped"
+    for name, (kind, variables) in COMPOSITE_SECRET_ENV_VARS.items():
+        parts = [(env.get(v) or "").strip() for v in variables]
+        if not any(parts):
+            results[name] = "skipped"
+        elif not all(parts):
+            results[name] = "error:incomplete"
+        else:
+            try:
+                wanted.append((name, kind, encode_api_credentials(*parts)))
+            except ValueError:
+                results[name] = "error:invalid_value"
     async with db.get_sessionmaker()() as session:
-        for var, (name, kind) in SECRET_ENV_VARS.items():
-            value = (env.get(var) or "").strip()
-            if not value:
-                results[name] = "skipped"
-                continue
+        for name, kind, value in wanted:
             integ = await integrations.get_integration(session, name)
             created = integ is None
             if integ is None:
@@ -164,12 +189,25 @@ async def _load_secrets(args: argparse.Namespace) -> int:
 
 
 async def _egress_allowlist(args: argparse.Namespace) -> int:
-    from app.regional.egress import egress_hosts
+    from app.regional.egress import egress_comments, egress_hosts
 
     async with db.get_sessionmaker()() as session:
         hosts = await egress_hosts(session)
-    print("\n".join(hosts))
+        comments = await egress_comments(session)
+    print("\n".join([*comments, *hosts]))
     return 0
+
+
+async def _telegram_login(args: argparse.Namespace) -> int:
+    from app.regional.telegram.login import login
+
+    return await login()
+
+
+async def _telegram_logout(args: argparse.Namespace) -> int:
+    from app.regional.telegram.login import logout
+
+    return await logout()
 
 
 COMMANDS = {
@@ -179,6 +217,8 @@ COMMANDS = {
     "purge": _purge,
     "dispatch": _dispatch,
     "load-secrets": _load_secrets,
+    "telegram-login": _telegram_login,
+    "telegram-logout": _telegram_logout,
 }
 
 
