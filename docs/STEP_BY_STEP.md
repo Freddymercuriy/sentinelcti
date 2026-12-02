@@ -32,6 +32,7 @@ Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#c
 - [Step 15: Module 8, Stage 4: reading Telegram](#step-15-module-8-stage-4-reading-telegram)
 - [Step 16: Module 8, Stage 3: publishing to a Telegram channel](#step-16-module-8-stage-3-publishing-to-a-telegram-channel)
 - [Step 17: Module 8, Stage 5: image analysis](#step-17-module-8-stage-5-image-analysis)
+- [Step 18: Module 8, Stage 6: onion listings](#step-18-module-8-stage-6-onion-listings)
 - [Coming next](#coming-next)
 - [Appendix A: Domain events](#appendix-a-domain-events)
 - [Appendix B: Celery tasks and beat schedule](#appendix-b-celery-tasks-and-beat-schedule)
@@ -1893,8 +1894,9 @@ page shows the same rows under each report. Nothing links to or shows an image.
 
 **Turning it off.** Switch "Analyse attached images" off: no new URLs are kept, and URLs still waiting are dropped
 within 15 minutes. Files already in quarantine are deleted by their deadline (7 days at most) while the media worker
-runs; to delete them at once, stop it (`docker compose --profile media down`) and remove the `media` volume
-(`docker volume ls | grep media`, then `docker volume rm <name>`). Derived rows stay for 180 days.
+runs; to delete them at once, stop and remove its container (`docker compose --profile media rm -sf media-worker`;
+`down` would stop the whole stack) and remove the `media` volume (`docker volume ls | grep media`, then
+`docker volume rm <name>`). Derived rows stay for 180 days.
 
 **Reason codes** (`note`, shown in the UI): refused by the decoder (`rejected`): `decode_decompression_bomb`,
 `decode_too_many_pixels`, `decode_unidentified`, `decode_corrupt`, `decode_memory`, `decode_timeout`,
@@ -1925,6 +1927,138 @@ runs; to delete them at once, stop it (`docker compose --profile media down`) an
   the strict file deadline, the review cap on publication, API fields and reviewer-only OCR text, the audited
   switch), `test_migrations.py` (0006 up and down), `test_route_permissions.py`, `test_regional_egress.py`.
 - Frontend: `src/app/regional/media.test.tsx` and the Stage 5 case in `mock/server.test.mjs`.
+
+## Step 18: Module 8, Stage 6: onion listings
+
+Branch `feat/regional-6-darkweb`, built on `main` at `3d29254` (Stages 1-5 merged); not merged yet. No migration:
+the `onion` connector, the `onion_site` source type and the `darkweb_watch` check type exist since migration 0002.
+
+**Goal.** Read the listing pages of ransomware leak sites that exist only as onion services, as unverified claims
+about organisations, the way ransomware.live claims are used. The owner's rules hold everywhere:
+
+- the owner enters every onion address personally; nothing in the platform searches for, guesses, seeds or proposes
+  one (onion candidates are impossible by DB CHECK);
+- reading is passive: the configured listing pages only, with no login, CAPTCHA, form, JavaScript, download or link
+  following, and no contact with actors;
+- everything is off by default: compose profile `darkweb` (Kubernetes replicas 0), sources created disabled with
+  `regional:configure` and a `legal_ref`, publication locked to `never`, and onion content never reaches any LLM
+  (no setting opens that gate).
+
+**Files** (under `backend/` unless noted)
+
+| Path | Purpose |
+|---|---|
+| `app/regional/darkweb/client.py` | `OnionClient`: v3 host check before anything, `socks5h` proxy only (`SENTINEL_DARKWEB_PROXY_URL`, `trust_env=False`), the listed paths only, per-host spacing, 200 + `text/html` + 2 MB (also decompressed), no redirects or cookies, errors that never name the site |
+| `app/regional/darkweb/check.py`, `../Makefile` | `make darkweb-check`: direct TCP, DNS and a clearnet CONNECT through Tor must all fail |
+| `app/regional/darkweb/__init__.py`, `app/feeds/tasks.py`, `app/regional/tasks.py`, `app/workers/celery_app.py` | Queue `darkweb` and `sentinel.darkweb.pull`; the scheduler and manual runs send onion sources there only, once per source until the pull starts; the regional task refuses them |
+| `app/regional/connectors/onion.py`, `app/regional/connector_configs.py` | The connector: selector profile, text-only parsing (no link attribute is read), login/CAPTCHA detection, claims with the victim masked and replaced in the text, no URL |
+| `app/regional/registry.py`, `app/api/v1/regional.py`, `app/api/v1/feeds.py`, `app/regional/schemas.py` | `onion_site` type, policy lock (409), `darkweb_watch` purpose, `leaksite:<group>` family, ransomware.live overlap warnings, the `onion` incident flag; `PATCH /feeds/{key}` cannot enable an onion source |
+| `app/regional/llm/gate.py`, `llm/service.py`, `media/process.py` | `onion_gate`: no model sees onion content or an image linked to it |
+| `app/regional/pipeline/process.py`, `pipeline/region.py`, `app/feeds/runner.py`, `app/regional/fetch.py` | The claimed victim counts for the region score; onion runs record `darkweb_watch`; the Redis request slot shared with the web fetcher |
+| `app/core/ssrf.py` | `.onion` names are refused before any DNS lookup (RFC 7686) everywhere else in the platform |
+| `app/regional/egress.py`, `app/cli.py` | `egress-allowlist` never lists onion hosts and says so in a comment |
+| `../deploy/tor/Dockerfile`, `../deploy/tor/torrc` | The tor image: Debian trixie `tor` 0.4.9.15, uid 10050, `SocksPort 0.0.0.0:9050 OnionTrafficOnly`, `SafeSocks 1`, `ClientOnly 1`; no DNS, control, trans, NATD or HTTP tunnel port |
+| `../docker-compose.yml` | Profile `darkweb`: `tor` (networks `darkweb` + `tor-egress`) and `darkweb-worker` (networks `darkweb` + `data`, no `app`) |
+| `../deploy/k8s/` | `tor` and `darkweb-worker` deployments (replicas 0), service accounts, NetworkPolicies (worker → tor:9050 and the data stores, no DNS; tor → public internet), dev and prod overlay patches |
+| `../.github/workflows/ci.yml` | The tor image is built and scanned in CI (never started) |
+| `frontend/src/app/regional/sources/page.tsx`, `frontend/src/components/regional/IncidentBadges.tsx`, `frontend/src/lib/regional.ts` | Onion registration (admin) with the owner-approval warning, fixed type and locked policy; enable warnings; "Onion" badges; no link for onion items |
+
+**1. Before you start.** The owner approves each onion source and records the legal reference (a lawyer's view on
+reading leak sites is still open: BACKLOG RG-06b). The owner types the address in; copy it from nowhere else.
+
+**2. Start Tor and the darkweb worker.**
+```bash
+docker compose --profile darkweb up -d
+docker compose --profile darkweb ps tor darkweb-worker     # the worker is healthy after about 30 s
+```
+The first run builds `sentinelcti/tor:dev` from `deploy/tor` (Debian trixie `tor`). `make up` does not start
+either service. Tor needs some time to bootstrap after a start; onion runs before that may fail
+(`OnionUnreachable`). The worker consumes only the `darkweb` queue, runs read-only as uid 10001 without a Vault token,
+and sits on the internal networks `darkweb` (with `tor`) and `data`: it has no internet route and no DNS for public
+names. Only `tor` reaches the internet, through its own `tor-egress` network.
+
+**3. Check the isolation.** Run this after every start and every network change, before enabling a source:
+```bash
+make darkweb-check
+# PASS  direct TCP to 1.1.1.1:443 fails: blocked (...)
+# PASS  DNS for example.com fails: no answer (gaierror)
+# PASS  Tor refuses the clearnet host example.com: refused (SOCKS5 reply code ...)
+# darkweb-check: OK
+```
+Any `FAIL` means the worker could reach the internet without Tor (for example Docker older than 26.0 forwards DNS
+from internal networks, CVE-2024-29018, or Tor runs without `OnionTrafficOnly`). Stop the profile and fix it first.
+The check contacts no onion service.
+
+**4. Register the source** (Regional → Sources → New source, admin; or the API). Choose the connector "onion",
+type the address (`http://` + 56 base32 characters + `.onion`; v2 and other hosts are refused) and the legal
+reference. The source type is fixed to `onion_site` and the publication policy to "Never (locked)". The source is
+created disabled with `list_paths: ["/"]`.
+```bash
+sc -X POST "$API/api/v1/regional/sources" -d '{"key":"<key>","name":"<name>","connector":"onion",
+  "config":{"base_url":"http://<the address the owner typed>.onion","list_paths":["/"]},
+  "reliability":"D","source_type":"onion_site","legal_ref":"<legal reference>","country_focus":[]}'
+```
+
+**5. Describe the listing page.** Name the group and give the CSS selectors of one listing (the owner reads the
+page structure; the platform has no preview and fetches nothing while the source is disabled):
+```bash
+sc -X PATCH "$API/api/v1/regional/sources/<key>" -d '{"config":{"base_url":"http://<address>.onion",
+  "list_paths":["/"],"group":"<group name>","item_selector":"<one listing>","victim_selector":"<victim name>",
+  "date_selector":"<date>","summary_selector":"<short text>"}}'
+```
+`item_selector` and `victim_selector` (or `title_selector`) are required before enabling (409 `config_incomplete`).
+Up to 10 `list_paths` (each starts with one `/`); `min_interval_seconds` (default 10) spaces requests to the site;
+`max_items` caps one run. Links on the page are never read, so every page to read must be listed.
+
+**6. Enable it** (Sources → Enable). While an enabled ransomware.live source exists, the page shows a warning if it
+already reports claims of the same group or if the group is not set (also returned as `warnings` and stored in the
+audit log):
+enabling proceeds, but do not read a site over Tor that the aggregator already covers; disable the source unless
+the aggregator misses its listings. The scheduler then queues a pull on the `darkweb` queue every interval, and
+"Run now" (`POST /feeds/{key}/run`) queues the same task. While the worker is stopped, at most one pull per source
+waits in the queue (a Redis marker and the task's `expires`, both set to the interval and at least 900 s).
+
+**7. Check.** Regional → Items: onion items carry an "Onion" badge, classifier note "onion gate" and no link; the
+title names the group, the victim shows only as the masked `claimed_victim` to reviewers. Incidents with an onion
+report carry the badge and are never published. `FeedRun.error` names a listed path by its position only (see
+API.md for the error types).
+
+**Kubernetes.** Build and push the image (`docker build -t <registry>/sentinelcti/tor:<tag> deploy/tor`) and pin
+it in the overlay (`images:` `sentinelcti-tor`, digest in prod). Then scale tor first, the worker second (the
+worker finds tor through the `TOR_SERVICE_HOST`/`TOR_SERVICE_PORT` variables of the Service, which exists from the
+apply on), and run the check in the pod:
+```bash
+kubectl -n sentinelcti scale deployment/tor --replicas=1
+kubectl -n sentinelcti rollout status deployment/tor
+kubectl -n sentinelcti scale deployment/darkweb-worker --replicas=1
+kubectl -n sentinelcti exec deploy/darkweb-worker -- python -m app.regional.darkweb.check
+```
+The worker has no DNS (`dnsPolicy: None`), so its data-store URLs must not need it: the dev overlay builds them from
+service variables; in prod replace the `hostAliases` and the /32 addresses in `overlays/prod/darkweb-patch.yaml`
+with the managed PostgreSQL and Redis addresses. The check also proves that the cluster's CNI enforces the
+NetworkPolicies.
+
+**Turning it off.** Disable the onion sources, then `docker compose --profile darkweb stop darkweb-worker tor`
+(Kubernetes: scale both to 0). A pull already queued expires by itself; stored claims follow the regional retention.
+
+**Tests**
+
+- Unit: `tests/unit/test_regional_darkweb.py` (host, path and proxy rules with no socket; the real httpx stack
+  against the local fake SOCKS5 server `tests/helpers/fake_tor.py`: address type 3 with the onion name and
+  `getaddrinfo` patched to fail, Tor down with environment proxies set, unreachable services, redirects, error
+  statuses, content types, the size cap and a gzip bomb, cookies; the connector's parsing, masking, budget, login
+  and CAPTCHA walls; the config rules; the LLM gate; the isolation check). Every address is a fake
+  `"a" * 56 + ".onion"`-style name; nothing contacts Tor or an onion service.
+- `tests/unit/test_deploy_darkweb.py`: the compose file (profiles, networks, no `app` network, the queue), the torrc
+  options, the Dockerfile, and the Kubernetes policies evaluated against the pod labels.
+- `tests/unit/test_ssrf.py::test_onion_names_are_refused_without_a_lookup`.
+- Integration: `tests/integration/test_regional_darkweb.py` (RBAC, the 409 policy lock, the type rule, the
+  `darkweb_watch` purpose, enable warnings and their audit, `/feeds` refusing to enable, the queue routing and the
+  one-waiting-pull guard, the task refusals, an end-to-end run through the fake Tor into the pipeline with the LLM
+  on and no model call, the API flags), `test_regional_media.py` (an image shared with an onion item never reaches
+  the model).
+- Frontend: the onion cases in `src/app/regional/regional.test.tsx`, `src/lib/regional.test.ts` and
+  `mock/server.test.mjs`.
 
 ## Coming next
 
@@ -1987,7 +2121,8 @@ Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served b
 | `sentinel.reports.schedule` | reports | every 60 s | `app/reports/tasks.py` |
 | `sentinel.reports.generate` | reports | enqueued by `POST /reports/generate` and the schedule | `app/reports/tasks.py` |
 | `sentinel.feeds.nvd_lookup_cves` | feeds | enqueued by the regional pipeline for unknown CVE ids (each at most once a day) | `app/vulns/tasks.py` |
-| `sentinel.regional.pull` | regional | enqueued by the scheduler and `POST /feeds/{key}/run` for regional sources | `app/regional/tasks.py` |
+| `sentinel.regional.pull` | regional | enqueued by the scheduler and `POST /feeds/{key}/run` for regional sources except `onion` | `app/regional/tasks.py` |
+| `sentinel.darkweb.pull` | darkweb | enqueued by the scheduler and `POST /feeds/{key}/run` for `onion` sources, at most one waiting per source (Redis marker, Celery `expires`); only the darkweb worker consumes it | `app/regional/tasks.py` |
 | `sentinel.regional.process` | regional | enqueued per run in chunks of 20 items | `app/regional/tasks.py` |
 | `sentinel.regional.process_pending` | regional | every 5 min (items still `new` after 10 min) | `app/regional/tasks.py` |
 | `sentinel.regional.refresh_ip_country` | regional | not scheduled; started by hand, and only runs with `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED=true` | `app/regional/tasks.py` |
