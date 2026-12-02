@@ -2,10 +2,10 @@
 
 This guide walks through SentinelCTI in the order it was built, as recorded by
 `git log --reverse --first-parent main`. Each step says what was added, how it works, which tests prove it and
-how to try it. Baseline: `main` at `56cd553`. Paths are relative to the repository root unless a section says
+how to try it. Baseline: `main` at `a195411`. Paths are relative to the repository root unless a section says
 otherwise; inside `backend/` code, `app/...` means `backend/app/...`.
 
-New steps are appended to this file as further work streams merge (see [Coming next](#coming-next)).
+Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#coming-next).
 
 ## Contents
 
@@ -26,6 +26,7 @@ New steps are appended to this file as further work streams merge (see [Coming n
 - [Step 9: Outputs: notifications and reports](#step-9-outputs-notifications-and-reports)
 - [Step 10: Security and privacy documents](#step-10-security-and-privacy-documents)
 - [Step 11: Web frontend](#step-11-web-frontend)
+- [Step 12: Deployment](#step-12-deployment)
 - [Coming next](#coming-next)
 - [Appendix A: Domain events](#appendix-a-domain-events)
 - [Appendix B: Celery tasks and beat schedule](#appendix-b-celery-tasks-and-beat-schedule)
@@ -103,8 +104,8 @@ Modules plug in by convention (`backend/app/core/discovery.py`): any package und
   `sentinel`); override with `SENTINEL_TEST_PG_URL`.
 - Redis 7 for the API and workers (sessions, rate limits, Celery broker, SSE pub/sub); tests use fakeredis.
 - An OIDC identity provider for browser logins (Keycloak in development; client `sentinel-web`, realm roles
-  `sentinel-admin`, `sentinel-analyst`, `sentinel-viewer`, `sentinel-service-reader`). The deploy step will ship a
-  dev realm; until then bring your own.
+  `sentinel-admin`, `sentinel-analyst`, `sentinel-viewer`, `sentinel-service-reader`). Step 12 ships a dev realm
+  (`deploy/keycloak/realm-sentinel.json`) with the compose stack.
 - Optional: OpenSearch 2.x (IOC index), Vault or OpenBao (Transit), an SMTP server.
 
 ### Install, test, lint
@@ -1085,7 +1086,7 @@ assessment, each tied to code paths and tests, so reviewers can check what is im
 **How it works (summary)**
 
 - Each control is marked Implemented (path and usually a test), Designed, Planned (feat/web, feat/deploy) or Gap.
-  feat/web has since merged (Step 11); feat/deploy has not.
+  feat/web and feat/deploy have since merged (Steps 11 and 12).
 - Threat model: 27 risks, 4 High, 14 Medium, 9 Low. The High ones (TM-01, TM-04, TM-19, TM-20) must close before
   production; TM-01 is that asset verification is an admin attestation (`dns_txt` / `hibp_verified` are not
   checked automatically). Abuse cases range from profiling individuals and HIBP queries for non-owned domains to
@@ -1216,11 +1217,227 @@ npm run lint && npm run typecheck && npm test && npm run build      # quality ga
 Against the real backend: API on port 8000, `npm run dev` (3100), backend `SENTINEL_PUBLIC_BASE_URL=http://localhost:3100`.
 Container builds must set `SENTINEL_API_ORIGIN` at build time (`next build` bakes the rewrite in).
 
+## Step 12: Deployment
+
+Merge `3d61e2c` (feat/deploy, 6 commits), followed by two fixes on `main`: `c66fc85` (mypy clean, CI `mypy` step
+blocking) and `a195411` (vitest 4.1.12 and a postcss override; `npm audit` clean).
+
+**Goal.** Ship SentinelCTI as two hardened images and run it three ways: a local compose stack with MFA logins,
+Vault-encrypted secrets and a scripted end-to-end check; Kubernetes manifests for dev and prod; and a CI pipeline
+that gates every change.
+
+**Files**
+
+| Path | Purpose |
+|---|---|
+| *Images* | |
+| `backend/Dockerfile`, `backend/.dockerignore` | Python 3.12 slim, build and runtime stages; one image runs api (default CMD), worker, beat, migrate and bootstrap |
+| `frontend/Dockerfile`, `frontend/.dockerignore` | Three-stage Node 20 image (deps, build, runtime) running the Next.js standalone server on port 3000 |
+| *Compose dev stack* | |
+| `docker-compose.yml` | postgres, redis, opensearch, vault, vault-init, keycloak, mailpit, migrate, api, worker, beat, bootstrap, web, proxy |
+| `.env.example`, `scripts/gen-env.sh` | Every secret is a `<generate:...>` placeholder; `make gen-env` fills them into a git-ignored `.env` (mode 600) |
+| `deploy/postgres/init/10-sentinel-roles.sh` | First-start init: roles `sentinel_owner` (owns database and schema) and `sentinel_app` (runtime) |
+| `deploy/vault/init.sh`, `deploy/vault/policy-sentinel-app.hcl` | Transit engine, the two keys, policy `sentinel-app` and the app token |
+| `deploy/keycloak/realm-sentinel.json` | Realm `sentinel`: password + OTP browser flow with AMR references, clients, four realm roles, demo users |
+| `deploy/proxy/default.conf` | nginx edge: `/api/` to api:8000 (SSE unbuffered), `/` to web:3000, overwrites `X-Forwarded-*`, per-IP rate limit |
+| `scripts/e2e_login.py`, `scripts/totp.py` | End-to-end check of the running stack; current TOTP code of a demo user |
+| *Kubernetes* | |
+| `deploy/k8s/base/` | Namespace, ServiceAccounts, report PVC, Deployments api/web/worker/beat, Jobs migrate/bootstrap, Services, Ingress, NetworkPolicies, PDBs, HPAs |
+| `deploy/k8s/overlays/dev/` | Single replicas; in-cluster Postgres, Redis, OpenSearch, Vault (dev mode + `vault-init` Job), Mailpit and their policies |
+| `deploy/k8s/overlays/prod/` | Three replicas, images by digest, ExternalSecrets, managed data stores by CIDR (`networkpolicies-patch.yaml`) |
+| `deploy/vault/k8s-auth.sh` | Run once by a Vault operator: Transit keys, policies, Kubernetes auth roles `sentinel-app` and `sentinelcti-eso` |
+| `scripts/k8s-dev-secrets.sh` | Random Secrets for the dev overlay (no secret lives in git) |
+| *CI and tooling* | |
+| `.github/workflows/ci.yml` | Jobs `backend`, `web`, `security`, `images`, `manifests` |
+| `Makefile` | Entry points (`make help`): stack, database, e2e, tests, lint, typecheck, Kubernetes render/validate, actionlint |
+| `scripts/install-tools.sh` | Pinned kubeconform, actionlint and trivy, sha256-verified against the release checksums |
+| `deploy/README.md` | Deployment runbook |
+| *Fixes after the merge* | |
+| `backend/app/alerting/conditions.py`, `backend/app/feeds/runner.py` | `c66fc85`: two unused `type: ignore` comments removed; `ci.yml` drops `continue-on-error` from `mypy` |
+| `frontend/package.json`, `frontend/package-lock.json`, `frontend/vitest.config.mts` | `a195411`: vitest 4.1.12, `overrides.next.postcss` 8.5.34; JSX runtime set through `oxc` for vite 8 |
+
+**How it works**
+
+- **Images.** Both run as uid/gid 10001 (`sentinel`) on a read-only root filesystem; the only writable paths are
+  `/tmp` (tmpfs or `emptyDir`), `/app/.next/cache` for web and the reports volume `/data/reports`. Base images are
+  pinned by digest. The backend installs `uv sync --frozen --no-dev` into `/opt/venv`, byte-compiles `app` and
+  `migrations` so nothing writes `__pycache__`, removes pip and applies Debian security updates; its default CMD
+  runs uvicorn on `app.main:create_app` (`--factory`, `--proxy-headers`, port 8000), and `FORWARDED_ALLOW_IPS` must
+  be narrowed per environment. The web build takes build arg `SENTINEL_API_ORIGIN` (default `http://api:8000`, right
+  for compose and for the api Service) and `next build` bakes it into the `/api/*` rewrite; the runtime stage keeps
+  only `.next/standalone`, `.next/static` and `public`, deletes npm/npx/yarn/corepack and runs `node server.js`.
+  Node 20 is end-of-life; the Dockerfile notes the move to 22 or 24.
+- **Compose services and ports.** Only three host ports, all on 127.0.0.1: 8088 edge proxy, 8080 Keycloak, 8025
+  Mailpit UI. Networks: `edge` (proxy, api, web; fixed subnet, the proxy's fixed IP `SENTINEL_EDGE_PROXY_IP` is the
+  api's `FORWARDED_ALLOW_IPS`), `app` (api, worker, beat, keycloak, mailpit; outbound access) and `data` (postgres,
+  redis, opensearch, vault; `internal: true`, no egress). Every service has `restart: "no"`, so the stack never starts
+  with the Docker daemon. Backend, web and proxy containers drop all capabilities (`cap_drop: [ALL]`) and set
+  `no-new-privileges`. api, worker and beat wait for `migrate` to complete; api and worker also for `vault-init`;
+  web waits for a healthy api. The proxy resolves upstreams per request, so `/api` works and `/` returns 502 when
+  web is not running. `make up` includes web only when `frontend/package.json` exists (`WEB=0` or `WEB=1` overrides).
+- **Compose app settings.** `SENTINEL_MFA_REQUIRED=true`, `SENTINEL_CRYPTO_PROVIDER=vault`, SMTP to Mailpit on 1025,
+  `SENTINEL_SESSION_COOKIE_SECURE=false` (plain HTTP dev only). The browser-facing issuer is
+  `http://localhost:8080/realms/sentinel`; `SENTINEL_OIDC_DISCOVERY_URL` and `SENTINEL_OIDC_BACKCHANNEL_BASE_URL`
+  use the internal host instead (back-channel base `http://keycloak:8080/realms/sentinel`, realm path included), and
+  the app swaps the issuer prefix for it.
+- **Keycloak OTP and AMR.** Browser flow `sentinel browser`: SSO cookie, or subflow `sentinel browser forms` with
+  `auth-username-password-form` then `auth-otp-form`, both REQUIRED for every user. OTP policy: TOTP, HmacSHA1, 6
+  digits, 30 s, codes not reusable. Each execution has an authenticator config with `default.reference.value`
+  (`pwd`, `otp`) and `default.reference.maxAge` 28800 s; without `maxAge` Keycloak drops the reference. The
+  `oidc-amr-mapper` on client `sentinel-web` writes `amr: ["pwd", "otp"]` into ID and access tokens, which passes
+  the API's check because `otp` is in the default `SENTINEL_MFA_AMR_VALUES`
+  (`mfa, otp, totp, hwk, swk, webauthn`); `SENTINEL_MFA_ACR_VALUES` stays empty. A realm-role mapper puts
+  `realm_access.roles` into the ID token (the `SENTINEL_OIDC_ROLE_CLAIM` default).
+- **Other realm settings.** `sentinel-web` is confidential with PKCE S256 and redirect URI
+  `http://localhost:8088/api/auth/callback`. `siem-connector` is client-credentials only, with audience
+  `sentinel-api` and realm role `sentinel-service-reader`. Brute-force protection (5 failures, waits 60 to 900 s),
+  password policy (length 12, upper, lower, digit, special, not the username, history 3), access tokens 300 s, SSO
+  idle 1800 s and max 28800 s, refresh-token rotation. Demo users `admin`, `analyst`, `viewer` get a password and a
+  TOTP credential from `.env` through `${KC_DEMO_*}` placeholders substituted at import; the two client secrets
+  likewise.
+- **Vault Transit keys.** `vault-init` (compose), the dev overlay's `vault-init` Job and `deploy/vault/k8s-auth.sh`
+  (prod) enable `transit` and create `sentinel-integrations` and `sentinel-pii` (`aes256-gcm96`, `derived=true`,
+  `exportable=false`), the defaults of `vault_integrations_key` and `vault_pii_key`. Policy `sentinel-app` allows only
+  encrypt, decrypt and rewrap on those two keys, plus read on `secret/data/sentinelcti/*`. In compose (and the dev
+  overlay) the app uses token `SENTINEL_VAULT_APP_TOKEN`; the root token is used by `vault-init` only. In the prod
+  overlay the api, worker, beat and jobs ServiceAccounts log in through Kubernetes auth role `sentinel-app`
+  (`SENTINEL_VAULT_K8S_ROLE`) with a projected token, audience `vault`, at `/var/run/secrets/vault/token`
+  (`SENTINEL_VAULT_K8S_JWT_PATH`).
+- **Database roles and migrate.** The Postgres init script creates `sentinel_owner` and `sentinel_app` and sets
+  `sentinel.app_role`, which the baseline migration's `GRANTS_SQL` reads to grant DML. `migrate` runs
+  `alembic upgrade head` and then `python -m app.cli seed`, both as `sentinel_owner` through
+  `SENTINEL_MIGRATIONS_DATABASE_URL`, because the seed writes `audit_chain_head`, which the app role may not modify.
+- **ATT&CK sync and load-secrets at deploy.** `bootstrap` (compose profile `tools`, run by `make up`; in Kubernetes a
+  Job) runs `python -m app.cli load-secrets` (Step 4) and then queues `sentinel.feeds.attack_sync` on queue `feeds`.
+  Without that first run the ATT&CK catalogue stays empty until the weekly beat entry (Sunday 04:15 UTC). Keys come
+  from `.env` (`NVD_API_KEY`, `ABUSECH_AUTH_KEY`, `OTX_API_KEY`, `HIBP_API_KEY`, `MISP_API_KEY`, `MISP_BASE_URL`)
+  or the optional Secret `sentinel-integration-keys`; empty ones are skipped. The sync peaks at about 280 MB; the
+  worker memory limit is 1 GiB in compose and 1536Mi in Kubernetes.
+- **Kubernetes base and overlays.** Namespace `sentinelcti`, ConfigMap `sentinel-config` (MFA required, Vault crypto,
+  JSON logs, rate limits), Secrets `sentinel-app-secrets` and `sentinel-migrate-secrets` referenced but never in git.
+  api (2 replicas, `maxUnavailable: 0`, probes `/api/health/live` and `/api/health/ready`), web, worker (all queues)
+  and beat (exactly one replica, `Recreate`). HPAs: api and web 2 to 6, worker 2 to 8; PDBs `minAvailable: 1`. Job
+  `migrate` is an Argo CD PreSync hook and `bootstrap` a PostSync hook. Pods run non-root with
+  `readOnlyRootFilesystem`, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp and
+  `automountServiceAccountToken: false`. Dev overlay: one replica, HPA 1 to 2, PDBs removed, host
+  `sentinel.localtest.me`, data stores labelled `sentinelcti.io/datastore=<name>`, Secrets from
+  `scripts/k8s-dev-secrets.sh`. Prod overlay: `SENTINEL_ENVIRONMENT=production`, three replicas, images by digest,
+  outbound HTTP through an egress proxy (`SENTINEL_OUTBOUND_PROXY_URL`, `HTTPS_PROXY`, `NO_PROXY`). Every
+  `*.example.com` host, RFC 5737 CIDR and `sha256:000...` digest is a placeholder to replace.
+- **NetworkPolicies (TM-21).** `default-deny-all` (ingress and egress) and `allow-dns`, then `web-ingress` and
+  `api-ingress` from ingress-nginx (api also from web), `web-egress-api`, `app-egress-datastores` (api, worker, beat,
+  migrate, bootstrap to 5432, 6379, 9200, 8200; prod patches in IP blocks), `egress-proxy` (api, worker, bootstrap to
+  port 3128) and `worker-egress-smtp-syslog` (587/465 and 6514/514 per destination, because SMTP and syslog cannot
+  use an HTTP proxy).
+- **ExternalSecrets (prod).** ServiceAccount `sentinel-external-secrets`, SecretStore `vault-sentinelcti` and
+  ExternalSecrets `sentinel-app-secrets`, `sentinel-migrate-secrets` and `sentinel-integration-keys`, read from Vault
+  KV `secret/sentinelcti/{app,migrations,integrations}` through Vault role `sentinelcti-eso` (read-only).
+- **Deploy order** (`deploy/README.md`): Vault, then Secrets, then the `migrate` Job, then api, web, worker and beat,
+  then the `bootstrap` Job.
+- **CI jobs** (push to `main`, pull requests, manual; token `contents: read`; actions pinned by commit SHA):
+  `backend` (`uv sync --frozen`, `ruff check`, `ruff format --check`, `mypy app`, which blocks since `c66fc85`,
+  `pytest` against a Postgres 16 service container); `web` (`npm ci`, lint, typecheck, test, build); `security`
+  (Bandit medium+, Semgrep `p/python`, `p/typescript` and `p/owasp-top-ten`, pip-audit on the locked runtime
+  dependencies, `npm audit --omit=dev --audit-level=high`); `images` (builds both images, Trivy fails on fixable
+  CRITICAL/HIGH, CycloneDX SBOMs uploaded as artifact `sbom-cyclonedx`); `manifests` (`make k8s-validate`,
+  `actionlint`). Known gap (TM-19): no cosign signatures, SLSA provenance or signature-enforcing admission policy.
+
+**Key code**
+
+`docker-compose.yml`, extension field `x-backend` (shared by migrate, api, worker, beat and bootstrap):
+
+```yaml
+x-backend: &backend
+  image: sentinelcti/backend:dev
+  build:
+    context: ./backend
+  restart: "no"
+  user: "10001:10001"
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [app, data]
+```
+
+`deploy/keycloak/realm-sentinel.json`, `authenticatorConfig` (referenced by the two executions of
+`sentinel browser forms`):
+
+```json
+  "authenticatorConfig": [
+    {
+      "alias": "sentinel amr pwd",
+      "config": { "default.reference.value": "pwd", "default.reference.maxAge": "28800" }
+    },
+    {
+      "alias": "sentinel amr otp",
+      "config": { "default.reference.value": "otp", "default.reference.maxAge": "28800" }
+    }
+  ],
+```
+
+`docker-compose.yml`, service `migrate`:
+
+```yaml
+  migrate:
+    <<: *backend
+    restart: "no"
+    # Both steps run as the schema owner: the seed writes audit_chain_head, which the app role may not modify.
+    command: ["sh", "-c", 'alembic upgrade head && SENTINEL_DATABASE_URL="$$SENTINEL_MIGRATIONS_DATABASE_URL" python -m app.cli seed']
+    environment:
+      <<: *backend-env
+      SENTINEL_MIGRATIONS_DATABASE_URL: postgresql+asyncpg://sentinel_owner:${SENTINEL_DB_OWNER_PASSWORD:?run make gen-env}@postgres:5432/sentinel
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [data]
+```
+
+**Tests and verification.** No new unit tests; the backend and frontend suites are unchanged.
+
+- `make e2e` runs `scripts/e2e_login.py` against the running stack, one line per check, stopping at the first
+  failure. It checks readiness through the proxy; the viewer's raw ID token (`amr` contains `otp`,
+  `realm_access.roles` is `["sentinel-viewer"]`, the issuer); an analyst login through the BFF (code + PKCE + TOTP)
+  whose `/api/auth/me` permissions equal `app.security.rbac` and whose `PUT /api/v1/integrations/nvd` gets 403; an
+  admin `PUT` of the same integration that is stored as `vault:` ciphertext with no plaintext in Postgres; an
+  `auth.login` audit entry with `mfa=true` and the client IP from `X-Forwarded-For`; a `siem-connector`
+  client-credentials token that reads `/api/v1/alerts` but gets 403 on `/api/v1/integrations`; logout (then 401);
+  and, unless `E2E_WEB=0`, the web UI's per-request nonce CSP (exactly one header, none added at the edge).
+- `make k8s-validate` renders both overlays with `kubectl kustomize` into `out/k8s/{dev,prod}.yaml` and runs
+  kubeconform `-strict` against Kubernetes 1.31.0. At `a195411`: dev 45 resources, prod 36, all valid.
+- `make actionlint` lints `.github/workflows/ci.yml`; clean at `a195411`.
+- After the fixes, `mypy app` (run by `make typecheck` and CI) reports no issues in 156 source files, and
+  `cd frontend && npm audit` finds 0 vulnerabilities.
+
+**Try it** (Docker with Compose v2, `openssl`, and `uv` for `make e2e` and `make totp`)
+
+```bash
+make gen-env                  # .env from .env.example with random secrets (refuses to overwrite; FORCE=1 does)
+make up                       # build, start, wait until healthy (300 s), then make bootstrap
+make e2e                      # OIDC + TOTP login, RBAC, Vault ciphertext and web CSP checks
+make totp USER=analyst        # current TOTP code of a demo user
+make ps                       # service status; make logs S=api follows one service
+make down                     # stop, keep volumes (make clean also deletes them)
+make tools                    # kubeconform and actionlint into ~/.local/bin, sha256-verified
+make k8s-validate             # render out/k8s/{dev,prod}.yaml and validate them
+make actionlint               # lint the GitHub Actions workflow
+```
+
+While the stack runs, open `http://localhost:8088` and log in as `analyst` with `KC_DEMO_ANALYST_PASSWORD` from
+`.env` and the code from `make totp`. Mail sent by the app lands in Mailpit at `http://localhost:8025`. The Keycloak
+admin console is at `http://localhost:8080`, user `KEYCLOAK_ADMIN_USER` in the master realm.
+
 ## Coming next
 
-- **Deploy** (feat/deploy, per its task brief): hardened Dockerfiles, a docker-compose dev stack (Postgres, Redis,
-  OpenSearch, Keycloak with MFA, Vault Transit, Mailpit, api, worker, beat, web), Kubernetes manifests, CI and a
-  Makefile. Its step is appended here when it merges.
+Nothing is left in the MVP build: every work stream in the build plan has merged and has a step above. The
+follow-up backlog lives in the Step 10 documents:
+
+- `docs/THREAT_MODEL.md` §10 "Open items": close the High risks TM-01, TM-04, TM-19 and TM-20 before production;
+  reconcile the HIBP-verified domains with `assets` (TM-01); decide the TLP policy (TM-08, TM-09); agree the SIEM
+  destination and Object Lock bucket for audit anchors (TM-05); re-run the model now that feat/web and feat/deploy
+  have merged (§5.1, §5.7, §8); review at every new module or integration and at least every six months.
+- `docs/DPIA.md` §9 "Actions": DA-01 to DA-12. Eight are due before go-live (DA-01 to DA-06, DA-09, DA-11), three in
+  the next release (DA-07, DA-08, DA-10), and DA-12 before Modules 5 and 6 are built.
 
 ## Appendix A: Domain events
 
