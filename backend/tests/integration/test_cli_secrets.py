@@ -1,3 +1,4 @@
+import pytest
 from sqlalchemy import select
 
 from app import cli
@@ -34,6 +35,42 @@ async def test_load_secrets_is_idempotent_and_keeps_config(session):
     assert (await cli.load_secrets({**env, "MISP_API_KEY": "rotated"}))["misp"] == "set"
     session.expire_all()  # the CLI wrote through its own session; drop this session's cached row
     assert await integrations.get_secret(session, "misp") == "rotated"
+
+
+async def test_load_secrets_replaces_a_secret_that_can_no_longer_be_decrypted(session):
+    """The dev stack's Vault keeps its Transit keys in memory: after its container restarts, every earlier ciphertext
+    is unreadable. ``make up`` runs load-secrets each time, so it must store the .env value again, not crash."""
+    env = {"NVD_API_KEY": "nvd-key-before-restart"}
+    assert (await cli.load_secrets(env))["nvd"] == "set"
+    nvd = await integrations.get_integration(session, "nvd")
+    nvd.secret_ciphertext = await crypto.encrypt_secret("nvd-key-before-restart", context="another-key")
+    await session.commit()
+    with pytest.raises(crypto.CryptoError):
+        await integrations.get_secret(session, "nvd")
+
+    assert (await cli.load_secrets(env))["nvd"] == "replaced"
+    session.expire_all()
+    assert await integrations.get_secret(session, "nvd") == "nvd-key-before-restart"
+    assert (await cli.load_secrets(env))["nvd"] == "unchanged"
+    rows = (await session.execute(select(AuditLog).where(AuditLog.target_id == "nvd"))).scalars().all()
+    assert [r.details["previous_secret_unreadable"] for r in rows] == [False, True]
+    assert "nvd-key-before-restart" not in str([r.details for r in rows])
+
+
+async def test_load_secrets_still_fails_when_vault_cannot_encrypt(session, monkeypatch):
+    """An unreachable Vault is not an unreadable secret: storing the new value fails, so the command fails."""
+    env = {"NVD_API_KEY": "nvd-key"}
+    assert (await cli.load_secrets(env))["nvd"] == "set"
+    nvd = await integrations.get_integration(session, "nvd")
+    nvd.secret_ciphertext = await crypto.encrypt_secret("nvd-key", context="another-key")
+    await session.commit()
+
+    async def vault_down(*args, **kwargs):
+        raise crypto.CryptoError("vault encrypt failed (ConnectError)")
+
+    monkeypatch.setattr(crypto, "encrypt_secret", vault_down)
+    with pytest.raises(crypto.CryptoError):
+        await cli.load_secrets(env)
 
 
 async def test_load_secrets_refuses_kind_mismatch(session):

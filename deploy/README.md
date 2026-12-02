@@ -19,6 +19,10 @@ make down         # stop (keeps volumes)        make clean   # stop and delete v
   (default `http://api:8000`, right for compose and for the api Service in Kubernetes). The edge proxy adds no
   CSP; the app sets a per-request nonce CSP in its middleware.
 - Data stores sit on an internal network without egress; only the proxy, Keycloak and Mailpit publish ports.
+- **Vault is in dev mode (in memory).** After `make down`, `docker compose stop` or a reboot it has new Transit keys
+  and every earlier secret is unreadable. `make up` stores the `.env` keys again (`load-secrets` result
+  `replaced`); re-enter keys set on the Integrations page, re-enable the regional feed channel, and run
+  `make telegram-login` again (docs/STEP_BY_STEP.md Step 12). Production needs a persistent Vault (BACKLOG RG-17).
 
 ## MFA with Keycloak
 
@@ -133,7 +137,8 @@ proxy.
 - **Reading, MTProto** (`telegram_mtproto`, optional): put `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env`,
   `make load-secrets`, then `make telegram-login` (interactive, on the host: a one-off worker container with a TTY;
   the number, code and 2FA password are typed by the owner and never stored). `make telegram-logout` ends the
-  session on Telegram and deletes it. MTProto is TCP, not HTTP: in Compose the worker reaches Telegram directly
+  session on Telegram and deletes it. On the dev stack the session does not survive a restart (Vault dev mode,
+  above): log in again and end the old session in a Telegram app (Settings → Devices). MTProto is TCP, not HTTP: in Compose the worker reaches Telegram directly
   (Compose has no egress enforcement); in Kubernetes it needs a separate `telegram-reader` with a policy for
   Telegram's published ranges, which is not built yet (BACKLOG RG-12, commented example at the end of
   `deploy/k8s/base/networkpolicies.yaml`). Until then use `telegram_web` in Kubernetes.

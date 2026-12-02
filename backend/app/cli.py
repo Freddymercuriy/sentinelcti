@@ -24,6 +24,12 @@ token encrypted as the channel secret (Vault Transit). It never contacts Telegra
 the UI, which runs the Bot API checks (getMe, getChat, getChatMember).
 
 Recognised variables for ``load-secrets``: see ``SECRET_ENV_VARS`` / ``CONFIG_ENV_VARS``.
+
+A stored secret that can no longer be decrypted is replaced with the value from the environment (result
+``replaced``). This happens on the dev stack after the ``vault`` container restarts: its dev-mode Vault keeps the
+Transit keys in memory, ``vault-init`` creates new ones, and every earlier ciphertext becomes unreadable (``make
+up`` runs ``load-secrets`` each time). A replaced bot token disables the feed channel, like a changed one. A Vault
+outage still fails the command, because encrypting the new value fails too.
 """
 
 from __future__ import annotations
@@ -80,9 +86,19 @@ def parse_env_file(path: str | Path) -> dict[str, str]:
     return values
 
 
+async def _decrypt_stored(ciphertext: str, *, context: str) -> str | None:
+    """The stored plaintext, or ``None`` when it can no longer be decrypted (see the module docstring)."""
+    from app.core import crypto
+
+    try:
+        return await crypto.decrypt_secret(ciphertext, context=context)
+    except crypto.CryptoError:
+        return None
+
+
 async def load_secrets(env: Mapping[str, str]) -> dict[str, str]:
-    """Upsert integrations from ``env``; returns ``{integration name: set|unchanged|skipped|error:<code>}``."""
-    from app.core import audit, crypto, integrations
+    """Upsert integrations from ``env``; returns ``{name: set|replaced|unchanged|skipped|error:<code>}``."""
+    from app.core import audit, integrations
     from app.models import Integration
     from app.regional.telegram.client import encode_api_credentials
 
@@ -125,13 +141,15 @@ async def load_secrets(env: Mapping[str, str]) -> dict[str, str]:
             except ValueError:
                 results[name] = "error:invalid_config"
                 continue
+            unreadable = False
             if not created and integ.secret_ciphertext and config == (integ.config or {}):
-                current = await crypto.decrypt_secret(
+                current = await _decrypt_stored(
                     integ.secret_ciphertext, context=integrations.secret_context(integ.name)
                 )
                 if current == value:
                     results[name] = "unchanged"
                     continue
+                unreadable = current is None
             integ.config = config
             await integrations.set_secret(integ, value)
             await session.flush()
@@ -151,9 +169,10 @@ async def load_secrets(env: Mapping[str, str]) -> dict[str, str]:
                     "secret_cleared": False,
                     "config_keys": sorted(config),
                     "source": "environment",
+                    "previous_secret_unreadable": unreadable,
                 },
             )
-            results[name] = "set"
+            results[name] = "replaced" if unreadable else "set"
         results["telegram_channel"] = await _load_feed_channel(session, env)
         await session.commit()
     return results
@@ -188,6 +207,7 @@ async def _load_feed_channel(session: Any, env: Mapping[str, str]) -> str:
         return "error:invalid_value"
     channel = await session.scalar(select(NotificationChannel).where(NotificationChannel.name == FEED_CHANNEL_NAME))
     created = channel is None
+    unreadable = False
     if channel is None:
         channel = NotificationChannel(
             id=uuid.uuid4(), type="telegram", name=FEED_CHANNEL_NAME, enabled=False, min_severity="high", config={}
@@ -197,12 +217,13 @@ async def _load_feed_channel(session: Any, env: Mapping[str, str]) -> str:
         return "error:kind_mismatch"
     else:
         current = (
-            await crypto.decrypt_secret(channel.secret_ciphertext, context=channel_context(channel.id))
+            await _decrypt_stored(channel.secret_ciphertext, context=channel_context(channel.id))
             if channel.secret_ciphertext
             else None
         )
         if current == token and (channel.config or {}) == config:
             return "unchanged"
+        unreadable = bool(channel.secret_ciphertext) and current is None
     channel.config = config
     channel.enabled = False if not created else channel.enabled
     channel.secret_ciphertext = await crypto.encrypt_secret(token, context=channel_context(channel.id))
@@ -223,9 +244,10 @@ async def _load_feed_channel(session: Any, env: Mapping[str, str]) -> str:
             "config": {"chat_id": config["chat_id"], "regional_feed": True},
             "secret_changed": True,
             "source": "environment",
+            "previous_secret_unreadable": unreadable,
         },
     )
-    return "set"
+    return "replaced" if unreadable else "set"
 
 
 SMOKE_TEXT = (

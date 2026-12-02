@@ -21,7 +21,7 @@ from telethon.tl.types import Message, PeerChannel, PeerUser, User
 from telethon.tl.types.auth import Authorization, SentCode, SentCodeTypeApp
 
 from app import cli
-from app.core import integrations
+from app.core import crypto, integrations
 from app.feeds import runner
 from app.feeds.status import is_due
 from app.models import AuditLog, EventOutbox, FeedRun, FeedSource, RegionalItem
@@ -505,6 +505,54 @@ async def test_logout_deletes_the_session_even_when_telegram_is_unreachable(sess
     rc = await login.logout(out=out.append, err=out.append, client_factory=lambda s, api: fake, slot=no_lock)
     assert rc == 1 and "Settings > Devices" in " ".join(out)
     assert "SESSION-UNREACHABLE" not in " ".join(out)
+    session.expire_all()
+    assert await integrations.get_integration(session, "telegram_session") is None
+
+
+async def make_unreadable(session, name):
+    """What a restart of the dev stack's in-memory Vault does to a stored secret: it can no longer be decrypted."""
+    integ = await integrations.get_integration(session, name)
+    integ.secret_ciphertext = await crypto.encrypt_secret("old-value", context="another-key")
+    await session.commit()
+
+
+async def test_login_with_unreadable_api_credentials_says_to_load_secrets_again(session):
+    await store_login(session)
+    await make_unreadable(session, "telegram_mtproto")
+    errors_out: list[str] = []
+
+    def never(*args, **kwargs):
+        raise AssertionError("no Telegram client without readable credentials")
+
+    rc = await login.login(prompt=never, out=lambda m: None, err=errors_out.append, client_factory=never, slot=no_lock)
+    assert rc == 2 and "make load-secrets" in errors_out[0] and "decrypted" in errors_out[0]
+
+
+async def test_logout_deletes_a_session_that_can_no_longer_be_decrypted(session):
+    await store_login(session, session_string="1SESSION-BEFORE-RESTART")
+    await make_unreadable(session, "telegram_session")
+    out: list[str] = []
+
+    def never(*args, **kwargs):
+        raise AssertionError("an unreadable session cannot log out on Telegram")
+
+    rc = await login.logout(out=out.append, err=out.append, client_factory=never, slot=no_lock)
+    assert rc == 1 and "Settings > Devices" in " ".join(out) and "decrypted" in " ".join(out)
+    session.expire_all()
+    assert await integrations.get_integration(session, "telegram_session") is None
+    [entry] = await audits(session, "telegram.logout")
+    assert entry.details == {"remote_logout": False, "session_deleted": True}
+
+
+async def test_logout_with_unreadable_api_credentials_still_deletes_the_session(session):
+    await store_login(session, session_string="1SESSION-KEPT-READABLE")
+    await make_unreadable(session, "telegram_mtproto")
+    out: list[str] = []
+    rc = await login.logout(
+        out=out.append, err=out.append, client_factory=lambda s, api: FakeLoginClient(), slot=no_lock
+    )
+    assert rc == 1 and "Settings > Devices" in " ".join(out)
+    assert "SESSION-KEPT-READABLE" not in " ".join(out)
     session.expire_all()
     assert await integrations.get_integration(session, "telegram_session") is None
 

@@ -40,6 +40,7 @@ from telethon.tl.types.auth import AuthorizationSignUpRequired, SentCodeSuccess
 
 from app import db
 from app.core import audit, integrations
+from app.core.crypto import CryptoError
 from app.feeds.runner import sanitize_error
 from app.models import Integration, utcnow
 from app.regional.telegram.client import (
@@ -73,6 +74,12 @@ def _stderr(message: str) -> None:
 
 def _quiet_telethon() -> None:
     logging.getLogger("telethon").setLevel(logging.WARNING)
+
+
+UNREADABLE_API = (
+    "the stored Telegram API credentials can no longer be decrypted (the Vault keys changed, e.g. the dev stack's "
+    "vault restarted); run make load-secrets, then try again"
+)
 
 
 async def _load(name: str) -> str | None:
@@ -138,7 +145,11 @@ async def login(
     slot: Callable[[], AbstractAsyncContextManager[None]] = mtproto_slot,
 ) -> int:
     _quiet_telethon()
-    api_secret = await _load(API_INTEGRATION)
+    try:
+        api_secret = await _load(API_INTEGRATION)
+    except CryptoError:
+        err(f"telegram-login: {UNREADABLE_API}")
+        return 2
     phone = code = password = session_string = None
     try:
         api = parse_api_credentials(api_secret)
@@ -196,8 +207,18 @@ async def logout(
     slot: Callable[[], AbstractAsyncContextManager[None]] = mtproto_slot,
 ) -> int:
     _quiet_telethon()
-    session_string = await _load(SESSION_INTEGRATION)
-    api_secret = await _load(API_INTEGRATION)
+    try:
+        session_string = await _load(SESSION_INTEGRATION)
+    except CryptoError:
+        # Nothing to log out with: delete the unreadable session here; Telegram still lists it under Devices.
+        await _delete_session(remote_logout=False)
+        err("telegram-logout: the stored session can no longer be decrypted (the Vault keys changed), so it cannot")
+        err("log out on Telegram; it was deleted here. End it from an official Telegram app: Settings > Devices.")
+        return 1
+    try:
+        api_secret = await _load(API_INTEGRATION)
+    except CryptoError:
+        api_secret = None  # the logout below then fails, deletes the session and names Settings > Devices
     if not session_string:
         await _delete_session(remote_logout=False)
         out("no Telegram session was stored")
