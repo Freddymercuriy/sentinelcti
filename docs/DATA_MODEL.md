@@ -473,7 +473,7 @@ insert; raw text is never stored.
 | language | text NULL | |
 | published_at, fetched_at, last_seen_at | timestamptz | a re-sighting moves `last_seen_at` only |
 | simhash | bigint NULL | Stage 2 |
-| status | text CHECK | `new` → `relevant` / `needs_review` (or deleted + tombstoned); `published`, `rejected` (migration 0003; stage-1 placeholder values were mapped back to `new`) |
+| status | text CHECK | `new` → `relevant` / `needs_review` (or deleted + tombstoned); `relevant` → `published` when a post or update of its incident is sent (emits `regional.item_published`, ids only; a digest marks nothing); `relevant` / `needs_review` → `rejected` when an analyst reviews the incident as irrelevant (migration 0003; stage-1 placeholder values were mapped back to `new`) |
 | region_hits | jsonb | Stage 2: matcher output |
 | countries, sectors, actors, cves | text[] | Stage 2 |
 | category | text NULL CHECK | `ransomware`, `data_leak`, `phishing_fraud`, `ddos_hacktivism`, `defacement`, `apt_espionage`, `malware_campaign`, `vulnerability`, `access_sale`, `other` |

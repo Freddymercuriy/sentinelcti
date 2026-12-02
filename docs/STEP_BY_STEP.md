@@ -2088,6 +2088,7 @@ Outbox events (`app.core.events.emit`, dispatched by `sentinel.events.dispatch` 
 | `exposure.detected` | exposure: `app/exposure/service.py` | alerting engine |
 | `feed.failed` | feeds: `app/feeds/runner.py` | alerting engine |
 | `regional.item_created` | regional: `app/regional/sink.py` (ids, source key and status only) | none (processing is driven by `sentinel.regional.pull`) |
+| `regional.item_published` | regional: `app/regional/publish/sender.py` (item, incident and publication ids only) after a post or update is sent | none yet |
 | `regional.asset_match` | regional: `app/regional/pipeline/process.py` | alerting engine |
 
 Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served by `GET /api/v1/stream`):
