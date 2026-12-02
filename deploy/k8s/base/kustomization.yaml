@@ -1,0 +1,46 @@
+# SentinelCTI Kubernetes base (ARCHITECTURE §6). Environment-specific values live in overlays/{dev,prod}.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentinelcti
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: sentinelcti
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - serviceaccounts.yaml
+  - storage.yaml
+  - api.yaml
+  - web.yaml
+  - worker.yaml
+  - beat.yaml
+  - jobs.yaml
+  - services.yaml
+  - ingress.yaml
+  - networkpolicies.yaml
+  - pdb.yaml
+  - hpa.yaml
+configMapGenerator:
+  - name: sentinel-config
+    literals:
+      - SENTINEL_LOG_LEVEL=INFO
+      - SENTINEL_LOG_JSON=true
+      - SENTINEL_MFA_REQUIRED=true
+      - SENTINEL_OIDC_CLIENT_ID=sentinel-web
+      - SENTINEL_OIDC_AUDIENCE=sentinel-api
+      - SENTINEL_OIDC_SERVICE_CLIENTS=["siem-connector"]
+      - SENTINEL_CRYPTO_PROVIDER=vault
+      - SENTINEL_VAULT_TRANSIT_MOUNT=transit
+      - SENTINEL_VAULT_K8S_JWT_PATH=/var/run/secrets/vault/token
+      - SENTINEL_REPORT_STORAGE_DIR=/data/reports
+      - SENTINEL_RATE_LIMIT_ENABLED=true
+      # uvicorn --proxy-headers: trust X-Forwarded-* only from these addresses (the ingress controller pods).
+      - FORWARDED_ALLOW_IPS=127.0.0.1
+images:
+  - name: sentinelcti-backend
+    newName: registry.example.com/sentinelcti/backend
+    newTag: 0.1.0
+  - name: sentinelcti-web
+    newName: registry.example.com/sentinelcti/web
+    newTag: 0.1.0

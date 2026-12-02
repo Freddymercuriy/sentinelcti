@@ -1,0 +1,18 @@
+# Only pyproject.toml, uv.lock, alembic.ini, migrations/ and app/ are needed in the image.
+**/__pycache__
+**/*.py[cod]
+.venv
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+tests
+pyrightconfig.json
+Dockerfile
+.dockerignore
+.env
+.env.*
+*.log
+*.pem
+*.key

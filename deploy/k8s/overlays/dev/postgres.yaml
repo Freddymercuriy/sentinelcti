@@ -1,0 +1,131 @@
+# Dev-only in-cluster PostgreSQL 16 (single replica). Same role layout as the compose stack
+# (deploy/postgres/init/10-sentinel-roles.sh, kept in sync by hand): sentinel_owner owns db "sentinel",
+# sentinel_app is the runtime LOGIN role. Passwords from Secret sentinel-datastore-secrets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+data:
+  10-sentinel-roles.sh: |
+    #!/bin/sh
+    set -eu
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
+         -v owner_pw="$SENTINEL_DB_OWNER_PASSWORD" -v app_pw="$SENTINEL_DB_APP_PASSWORD" <<'SQL'
+    CREATE ROLE sentinel_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'owner_pw';
+    CREATE ROLE sentinel_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'app_pw';
+    CREATE DATABASE sentinel OWNER sentinel_owner ENCODING 'UTF8' TEMPLATE template0;
+    REVOKE ALL ON DATABASE sentinel FROM PUBLIC;
+    GRANT CONNECT, TEMPORARY ON DATABASE sentinel TO sentinel_owner;
+    GRANT CONNECT ON DATABASE sentinel TO sentinel_app;
+    SQL
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname sentinel <<'SQL'
+    ALTER SCHEMA public OWNER TO sentinel_owner;
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    GRANT USAGE ON SCHEMA public TO sentinel_app;
+    ALTER DATABASE sentinel SET sentinel.app_role = 'sentinel_app';
+    SQL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    sentinelcti.io/datastore: postgres
+spec:
+  selector:
+    sentinelcti.io/datastore: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    sentinelcti.io/datastore: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      sentinelcti.io/datastore: postgres
+  template:
+    metadata:
+      labels:
+        sentinelcti.io/datastore: postgres
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70 # postgres user of the alpine image
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: sentinel-datastore-secrets, key: POSTGRES_PASSWORD }
+            - name: SENTINEL_DB_OWNER_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: sentinel-datastore-secrets, key: SENTINEL_DB_OWNER_PASSWORD }
+            - name: SENTINEL_DB_APP_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: sentinel-datastore-secrets, key: SENTINEL_DB_APP_PASSWORD }
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: init
+          configMap:
+            name: postgres-init
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 2Gi

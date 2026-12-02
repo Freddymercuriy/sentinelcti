@@ -1,0 +1,14 @@
+# Report store (generated PDF/CSV, audit-chain anchors). Shared by api (downloads) and worker (writes),
+# hence ReadWriteMany. Production should back it with S3-compatible storage with Object Lock (ARCHITECTURE §2).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sentinel-reports
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: reports
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 10Gi

@@ -1,0 +1,87 @@
+# Dev overlay: single replicas and in-cluster, single-replica data stores (postgres, redis, opensearch,
+# vault in dev mode, mailpit). Secrets are NOT in git: create them with scripts/k8s-dev-secrets.sh
+# (random values) before applying. The IdP is external (e.g. the compose Keycloak or a dev realm).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentinelcti
+resources:
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - opensearch.yaml
+  - vault.yaml
+  - mailpit.yaml
+  - networkpolicies.yaml
+configMapGenerator:
+  - name: sentinel-config
+    behavior: merge
+    literals:
+      - SENTINEL_ENVIRONMENT=development
+      - SENTINEL_LOG_LEVEL=DEBUG
+      - SENTINEL_PUBLIC_BASE_URL=https://sentinel.localtest.me
+      - SENTINEL_ALLOWED_ORIGINS=["https://sentinel.localtest.me"]
+      - SENTINEL_SESSION_COOKIE_NAME=__Host-sentinel_session
+      - SENTINEL_SESSION_COOKIE_SECURE=true
+      - SENTINEL_OIDC_ISSUER=https://keycloak.localtest.me/realms/sentinel
+      - SENTINEL_OPENSEARCH_URL=http://opensearch:9200
+      - SENTINEL_VAULT_ADDR=http://vault:8200
+      - SENTINEL_SMTP_HOST=mailpit
+      - SENTINEL_SMTP_PORT=1025
+      - SENTINEL_SMTP_STARTTLS=false
+      - SENTINEL_SMTP_FROM=sentinel@localtest.me
+      # kind's default pod CIDR; the ingress controller pods sit in it.
+      - FORWARDED_ALLOW_IPS=10.244.0.0/16
+images:
+  - name: registry.example.com/sentinelcti/backend
+    newName: sentinelcti/backend
+    newTag: dev
+  - name: registry.example.com/sentinelcti/web
+    newName: sentinelcti/web
+    newTag: dev
+patches:
+  - target:
+      kind: Deployment
+      name: (api|web|worker)
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2
+  # One replica each: a minAvailable=1 budget would block node drains.
+  - target:
+      kind: PodDisruptionBudget
+    patch: |-
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: ignored
+  # kind's local-path provisioner only supports ReadWriteOnce (single node, so api and worker share it).
+  - target:
+      kind: PersistentVolumeClaim
+      name: sentinel-reports
+    patch: |-
+      - op: replace
+        path: /spec/accessModes
+        value: [ReadWriteOnce]
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 1Gi
+  - target:
+      kind: Ingress
+      name: sentinelcti
+    patch: |-
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: sentinel.localtest.me
+      - op: replace
+        path: /spec/rules/0/host
+        value: sentinel.localtest.me

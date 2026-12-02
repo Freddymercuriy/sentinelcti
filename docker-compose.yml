@@ -1,0 +1,404 @@
+# SentinelCTI dev stack (ARCHITECTURE §6). Usage: `make gen-env && make up`, then `make e2e`.
+#
+# Host ports (bound to 127.0.0.1 only): 8088 edge proxy (/api -> api, / -> web), 8080 Keycloak, 8025 Mailpit UI.
+# Nothing else is published. Data stores sit on an internal network without a route to the outside.
+# Secrets come from .env (git-ignored, created by `make gen-env`); compose refuses to start if one is missing.
+# restart: "no" everywhere: the dev stack never auto-starts when the Docker daemon or the host restarts;
+# `make up` starts it, `make down`/`make clean` stops it (a crashed service shows up in `make ps`).
+#
+# Networks
+#   edge  proxy, api, web                      fixed subnet; the proxy has a fixed IP trusted by uvicorn
+#   app   api, worker, beat, keycloak, mailpit  outbound internet (feeds, IdP back channel, SMTP sink)
+#   data  postgres, redis, opensearch, vault   internal: no egress; reachable by api/worker/beat/migrate
+name: sentinelcti
+
+x-backend: &backend
+  image: sentinelcti/backend:dev
+  build:
+    context: ./backend
+  restart: "no"
+  user: "10001:10001"
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [app, data]
+
+x-backend-env: &backend-env
+  SENTINEL_ENVIRONMENT: development
+  SENTINEL_LOG_LEVEL: INFO
+  SENTINEL_PUBLIC_BASE_URL: http://localhost:8088
+  SENTINEL_ALLOWED_ORIGINS: '["http://localhost:8088"]'
+  SENTINEL_SESSION_COOKIE_NAME: sentinel_session
+  SENTINEL_SESSION_COOKIE_SECURE: "false" # plain-http dev only; production requires __Host- + Secure
+  SENTINEL_DATABASE_URL: postgresql+asyncpg://sentinel_app:${SENTINEL_DB_APP_PASSWORD:?run make gen-env}@postgres:5432/sentinel
+  SENTINEL_REDIS_URL: redis://:${REDIS_PASSWORD:?run make gen-env}@redis:6379/0
+  SENTINEL_OPENSEARCH_URL: http://opensearch:9200
+  # Browser-facing issuer; the API reaches Keycloak on the internal network for discovery/token/JWKS.
+  SENTINEL_OIDC_ISSUER: http://localhost:8080/realms/sentinel
+  SENTINEL_OIDC_DISCOVERY_URL: http://keycloak:8080/realms/sentinel/.well-known/openid-configuration
+  SENTINEL_OIDC_BACKCHANNEL_BASE_URL: http://keycloak:8080/realms/sentinel
+  SENTINEL_OIDC_CLIENT_ID: sentinel-web
+  SENTINEL_OIDC_CLIENT_SECRET: ${SENTINEL_OIDC_CLIENT_SECRET:?run make gen-env}
+  SENTINEL_OIDC_AUDIENCE: sentinel-api
+  SENTINEL_OIDC_SERVICE_CLIENTS: '["siem-connector"]'
+  SENTINEL_MFA_REQUIRED: "true"
+  SENTINEL_CRYPTO_PROVIDER: vault
+  SENTINEL_VAULT_ADDR: http://vault:8200
+  SENTINEL_VAULT_TOKEN: ${SENTINEL_VAULT_APP_TOKEN:?run make gen-env}
+  SENTINEL_BLIND_INDEX_KEY: ${SENTINEL_BLIND_INDEX_KEY:?run make gen-env}
+  SENTINEL_SMTP_HOST: mailpit
+  SENTINEL_SMTP_PORT: "1025"
+  SENTINEL_SMTP_STARTTLS: "false"
+  SENTINEL_SMTP_TLS: "false"
+  SENTINEL_SMTP_FROM: sentinel@localhost
+  SENTINEL_REPORT_STORAGE_DIR: /data/reports
+
+services:
+  # ------------------------------------------------------------------------------------------ data stores
+  postgres:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run make gen-env}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      SENTINEL_DB_OWNER_PASSWORD: ${SENTINEL_DB_OWNER_PASSWORD:?run make gen-env}
+      SENTINEL_DB_APP_PASSWORD: ${SENTINEL_DB_APP_PASSWORD:?run make gen-env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # -h 127.0.0.1: the init-time server listens on the socket only, so this turns healthy after init.
+      test: ["CMD-SHELL", "pg_isready -U postgres -d sentinel -h 127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    networks: [data]
+
+  redis:
+    image: redis:7.4-alpine
+    restart: "no"
+    command: ["sh", "-c", 'exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"']
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?run make gen-env}
+    volumes:
+      - redisdata:/data
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [data]
+
+  opensearch:
+    image: opensearchproject/opensearch:2.19.8
+    restart: "no"
+    environment:
+      discovery.type: single-node
+      bootstrap.memory_lock: "false"
+      DISABLE_SECURITY_PLUGIN: "true" # dev only
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    mem_limit: 1536m
+    volumes:
+      - osdata:/usr/share/opensearch/data
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    networks: [data]
+
+  vault:
+    image: hashicorp/vault:2.2.2
+    restart: "no"
+    command: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_ROOT_TOKEN:?run make gen-env}
+      SKIP_SETCAP: "true"
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "vault", "status", "-address=http://127.0.0.1:8200"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [data]
+
+  vault-init:
+    image: hashicorp/vault:2.2.2
+    entrypoint: ["/bin/sh", "/vault-init/init.sh"]
+    restart: "no"
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_DEV_ROOT_TOKEN:?run make gen-env}
+      SENTINEL_VAULT_APP_TOKEN: ${SENTINEL_VAULT_APP_TOKEN:?run make gen-env}
+      HOME: /tmp
+    volumes:
+      - ./deploy/vault:/vault-init:ro
+    user: "100:1000"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      vault: { condition: service_healthy }
+    networks: [data]
+
+  # -------------------------------------------------------------------------------------------- identity
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: "no"
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:-kcadmin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run make gen-env}
+      # Browser-facing URL (issuer). Back-channel requests from the API to http://keycloak:8080 keep that host.
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_LOG_LEVEL: info
+      # Substituted into the realm import (${VAR} placeholders in deploy/keycloak/realm-sentinel.json).
+      SENTINEL_OIDC_CLIENT_SECRET: ${SENTINEL_OIDC_CLIENT_SECRET:?run make gen-env}
+      SIEM_CONNECTOR_CLIENT_SECRET: ${SIEM_CONNECTOR_CLIENT_SECRET:?run make gen-env}
+      KC_DEMO_ADMIN_PASSWORD: ${KC_DEMO_ADMIN_PASSWORD:?run make gen-env}
+      KC_DEMO_ADMIN_TOTP_SECRET: ${KC_DEMO_ADMIN_TOTP_SECRET:?run make gen-env}
+      KC_DEMO_ANALYST_PASSWORD: ${KC_DEMO_ANALYST_PASSWORD:?run make gen-env}
+      KC_DEMO_ANALYST_TOTP_SECRET: ${KC_DEMO_ANALYST_TOTP_SECRET:?run make gen-env}
+      KC_DEMO_VIEWER_PASSWORD: ${KC_DEMO_VIEWER_PASSWORD:?run make gen-env}
+      KC_DEMO_VIEWER_TOTP_SECRET: ${KC_DEMO_VIEWER_TOTP_SECRET:?run make gen-env}
+    volumes:
+      - ./deploy/keycloak/realm-sentinel.json:/opt/keycloak/data/import/realm-sentinel.json:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /realms/sentinel/.well-known/openid-configuration HTTP/1.1\r\nHost: localhost:8080\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"issuer":"http://localhost:8080/realms/sentinel"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks: [app]
+
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    restart: "no"
+    environment:
+      MP_MAX_MESSAGES: "500"
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+    ports:
+      - "127.0.0.1:8025:8025"
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [app]
+
+  # ----------------------------------------------------------------------------------------- application
+  migrate:
+    <<: *backend
+    restart: "no"
+    # Both steps run as the schema owner: the seed writes audit_chain_head, which the app role may not modify.
+    command: ["sh", "-c", 'alembic upgrade head && SENTINEL_DATABASE_URL="$$SENTINEL_MIGRATIONS_DATABASE_URL" python -m app.cli seed']
+    environment:
+      <<: *backend-env
+      SENTINEL_MIGRATIONS_DATABASE_URL: postgresql+asyncpg://sentinel_owner:${SENTINEL_DB_OWNER_PASSWORD:?run make gen-env}@postgres:5432/sentinel
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [data]
+
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      # uvicorn --proxy-headers trusts X-Forwarded-* only from the edge proxy.
+      FORWARDED_ALLOW_IPS: ${SENTINEL_EDGE_PROXY_IP:-172.31.88.10}
+    volumes:
+      - reports:/data/reports
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      vault-init: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks: [edge, app, data]
+
+  worker:
+    <<: *backend
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app
+      - worker
+      - -Q
+      - default,feeds,alerts,notify,reports,maintenance
+      - --hostname=worker@%h
+      - --concurrency=2
+      - --loglevel=INFO
+    environment:
+      <<: *backend-env
+    volumes:
+      - reports:/data/reports
+    # The ATT&CK sync peaks around 280 MB while parsing its bundle.
+    mem_limit: 1g
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      vault-init: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d worker@$$HOSTNAME --timeout 10 >/dev/null"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 20s
+
+  beat:
+    <<: *backend
+    # Exactly one beat process: the schedule is the merge of every app/<pkg>/tasks.py BEAT_SCHEDULE.
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app
+      - beat
+      - --schedule=/tmp/celerybeat-schedule
+      - --pidfile=/tmp/celerybeat.pid
+      - --loglevel=INFO
+    environment:
+      <<: *backend-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      # Liveness only: beat writes its pidfile once the scheduler is running (PID 1 exiting stops the container).
+      test: ["CMD", "test", "-s", "/tmp/celerybeat.pid"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # One-shot deploy step (`make bootstrap`, also run by `make up`): store third-party keys from .env (if any)
+  # as Vault-encrypted integration secrets, and queue the initial MITRE ATT&CK catalogue sync.
+  bootstrap:
+    <<: *backend
+    restart: "no"
+    profiles: [tools]
+    command:
+      - sh
+      - -c
+      - >-
+        python -m app.cli load-secrets &&
+        celery -A app.workers.celery_app call sentinel.feeds.attack_sync --queue feeds
+    environment:
+      <<: *backend-env
+      NVD_API_KEY: ${NVD_API_KEY:-}
+      ABUSECH_AUTH_KEY: ${ABUSECH_AUTH_KEY:-}
+      OTX_API_KEY: ${OTX_API_KEY:-}
+      HIBP_API_KEY: ${HIBP_API_KEY:-}
+      MISP_API_KEY: ${MISP_API_KEY:-}
+      MISP_BASE_URL: ${MISP_BASE_URL:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      vault-init: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  web:
+    image: sentinelcti/web:dev
+    build:
+      context: ./frontend
+      args:
+        # Baked into the standalone server's /api/* rewrite at build time (frontend/next.config.ts).
+        SENTINEL_API_ORIGIN: http://api:8000
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/.next/cache:size=128m,uid=10001,gid=10001
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://127.0.0.1:3000/',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks: [edge]
+
+  proxy:
+    image: nginxinc/nginx-unprivileged:1.30-alpine
+    restart: "no"
+    volumes:
+      - ./deploy/proxy/default.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:8088:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Not dependent on web: upstreams resolve per request, so the stack runs before the frontend exists.
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      edge:
+        ipv4_address: ${SENTINEL_EDGE_PROXY_IP:-172.31.88.10}
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: ${SENTINEL_EDGE_SUBNET:-172.31.88.0/24}
+  app: {}
+  data:
+    internal: true
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  osdata: {}
+  reports: {}
