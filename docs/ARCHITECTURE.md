@@ -68,6 +68,68 @@ Collectors (`app/regional/connectors`): `rss` (defusedxml), `html` (CSS selector
 
 **`ollama-proxy`** (compose profile `llm`, host network): `app/regional/llm/gateway.py`, a dependency-free ASGI forwarder bound to `${OLLAMA_PROXY_BIND:-172.17.0.1}:11434` that passes only `POST /api/chat`, `GET /api/tags` and `GET /api/version` to the host's `127.0.0.1:11434` (403 otherwise, so containers cannot pull, delete, create or push models), caps bodies at 256 KB, forwards no headers but `Content-Type`, drops query strings and streams responses. The worker reaches it as `host.docker.internal:11434` (`extra_hosts: host-gateway`). Host Ollama itself is not reconfigured.
 
+### 3.1c Publishing to Telegram (M8, stage 3)
+Incidents are posted to the organisation's Telegram channel by a bot (Bot API `sendMessage`, HTML parse mode), with
+a daily digest for lower severities. Code: `app/outputs/channels/telegram.py` (the `telegram` channel type) and
+`app/regional/publish/` (`policy`, `render`, `sender`, `digest`). Publishing is **off by default**
+(`regional_settings.publishing.enabled`); while off, the decision is still computed and the review queue works, but
+nothing is planned or sent. Nothing is written to `alerts` or `notifications`: the log is `regional_publications`.
+
+1. **Decide** (`sentinel.regional.publish_due`, every minute, queue `regional`): for incidents seen in the last 72 h,
+   `policy.decide` takes the most restrictive of: the matrix below (best source grade, claim flag, ≥ 2 independent
+   `source_family` values), each source's `publication_policy` (`review` when it has no profile), the settings entry
+   `publication_policy_by_reliability` for that source's grade, a `review` cap for Telegram sources, and `never`
+   for ransomware.live and onion sources. No registry source (a KEV-only incident) means `review`. The result is
+   stored in `regional_incidents.publish_decision`.
+
+   | Best grade | No claim, 1 family | No claim, ≥ 2 families | Claim, 1 family | Claim, ≥ 2 families |
+   |---|---|---|---|---|
+   | A-B | auto | auto | review | auto_labeled |
+   | C-D | auto_labeled | auto | review | auto_labeled |
+   | E-F | review | auto_labeled | review | review |
+
+   An incident is publishable when it is confirmed (relevant items, an analyst's `relevant`, global critical, or an
+   approved publication), not rejected, and `auto`/`auto_labeled`, or `review` with `publish_review = approved`
+   (`POST /regional/incidents/{id}/publish`). `auto_labeled` posts carry an "unverified" label; claims carry a claim
+   label.
+2. **Plan** (same task, under a transaction advisory lock): incidents at or above `immediate_min_severity` (default
+   `high`) get one `post` row per enabled `telegram` channel with `config.regional_feed = true` (insert with
+   `ON CONFLICT DO NOTHING` on the partial unique index `(incident_id, channel_id) WHERE kind = 'post'`). Only
+   incidents seen after `publishing.enabled_at`, or approved by an analyst, count: switching publishing on never
+   posts the backlog. A sent post gets an `update` row (a reply to the post) when the severity rises or a claim is
+   confirmed; an approved `review` incident goes back to the queue first.
+3. **Send** (same task): due rows (`pending`/`retrying`, `FOR UPDATE SKIP LOCKED`, 30 per run) are rendered at send
+   time from the current incident (`render.render_post`), throttled to one message per second per chat (Redis
+   `SET NX PX 1000`), and sent with `link_preview_options.is_disabled` and, for updates, `reply_parameters`
+   (`allow_sending_without_reply`). Errors back off as notifications do (`app.outputs.delivery.backoff_delay`, dead
+   after `MAX_ATTEMPTS`); a 429 waits `parameters.retry_after` and holds the chat for that long. Rows never
+   attempted within 24 h of being planned fail as stale; a row whose channel was disabled, or whose incident is no
+   longer publishable, fails without a request.
+4. **Digest** (`sentinel.regional.digest`, every minute; acts once the local time passes `digest.time` in
+   `digest.timezone`, default 09:00 Asia/Tashkent): one `digest` row per feed channel and local date (partial
+   unique index `(channel_id, digest_date) WHERE kind = 'digest'`, so reruns never send a second digest), listing up
+   to 100 publishable incidents below the immediate threshold with activity in the 24 h before the digest time (a
+   new report, or an approval). An empty digest is not sent.
+
+**Rendering.** Bot API HTML with `<b>`, `<i>` and `<a href>` only; all text is escaped (`&lt; &gt; &amp; &quot;`) and
+URLs, IPs and domains in it are defanged. A post has: severity emoji and category in Uzbek, countries, the Uzbek
+summary (`summary_uz`), "Tashkilot: <name>" only when the victim may be named (else sector + country), CVE ids,
+confidence and source counts, the claim / unverified labels, at most one link (the best-graded stored source URL,
+never onion, ransomware.live or download URLs) and hashtags (`#UZ #ransomware`, `#KEV`). The incident title is never
+posted. The 4096-character limit is checked on the visible text after entity parsing, counted in UTF-16 code units
+(conservative); the summary is shortened to fit. Uzbek wording awaits a native speaker's review.
+
+**Victim name.** Only when `victim_disclosure = named` (set by `regional:review`) **and** the incident has a
+reliability A-B source or ≥ 2 independent source families. An LLM summary that contains the claimed victim is
+replaced by the template summary when the name may not be shown.
+
+**Bot.** `TelegramChannel` checks the bot on save (`getMe`, `getChat` must be a channel, `getChatMember` must be
+administrator with `can_post_messages`, or the creator) with precise errors. The token is the Vault-encrypted
+channel secret; it appears only in the request path, which `redact_url` masks (`/bot***`), and is scrubbed from
+errors (`sanitize_error(secrets=[token])`) and from `httpx`/`httpcore` log records. The same channel type also
+delivers alerts (`send`). `make load-secrets` creates the feed channel, disabled, from `TELEGRAM_BOT_TOKEN` and
+`TELEGRAM_CHANNEL_ID`; `make regional-smoke CONFIRM=yes` sends one test post (owner consent only).
+
 ### 3.2 Breach exposure (M2)
 1. Beat enqueues `exposure.check_domains` daily.
 2. For each asset with `type='domain'`, `monitor_hibp=true` and `verified_at IS NOT NULL`, the worker writes a processing record (basis `legitimate_interests`, purpose "detect compromised employee credentials").
@@ -146,6 +208,7 @@ Permissions are code-defined, reviewed in PRs, and enforced by a dependency on e
 - NetworkPolicies are default-deny, then: ingress→web/api, web→api, api/workers→PG/Redis/OpenSearch/Vault, workers→egress proxy only, beat→Redis.
 - Egress allowlist: `services.nvd.nist.gov`, `www.cisa.gov`, `urlhaus-api.abuse.ch`, `mb-api.abuse.ch`, `threatfox-api.abuse.ch`, `otx.alienvault.com`, `haveibeenpwned.com`, `raw.githubusercontent.com` (ATT&CK bundle), `hooks.slack.com`, plus configured SMTP/SIEM/webhook hosts.
 - Module 8: `regional-worker` (queue `regional`) may reach the data stores, DNS and the egress proxy only. Its FQDNs are generated, not hand-kept: `python -m app.cli egress-allowlist` prints the sorted hosts of the **enabled** regional sources (config URL hosts plus `allowed_hosts`) and the fixed API host of an API connector (`api.gdeltproject.org`, `api-pro.ransomware.live`) only while an enabled source uses that connector (least privilege). Regenerate the Squid list after enabling or editing a source; a host missing from it makes that source's runs fail cleanly. A local LLM endpoint, if used in Kubernetes, needs its own egress rule (commented example in `overlays/prod/kustomization.yaml`).
+- Telegram Bot API (Module 8, Stage 3): `api.telegram.org` is added to the generated allowlist only while an enabled `telegram` notification channel exists. The `regional` queue (publication) and the `notify` queue (alerts through a `telegram` channel) both reach it through the egress proxy.
 - Telegram (Module 8, Stage 4). `telegram_web` reads `https://t.me/s/<username>` through the egress proxy like any web source: `t.me` is added to the generated allowlist only while an enabled `telegram_web` source exists. `telegram_mtproto` speaks MTProto (TCP, not HTTP), which the FQDN proxy cannot carry; `egress-allowlist` prints a comment saying so. In Docker Compose the worker reaches Telegram's data centres directly (the compose stack has no egress enforcement). In Kubernetes run it as a separate `telegram-reader` deployment whose NetworkPolicy allows only Telegram's published ranges (https://core.telegram.org/resources/cidr.txt, copied 2026-12-02); `base/networkpolicies.yaml` ends with a commented example. The ranges change, so re-check them before applying (BACKLOG RG-12).
 - Telegram reading guards (`app/regional/telegram`): the client (`GuardedTelegramClient`, Telethon) checks every request against a read-only allowlist before it is sent (`contacts.ResolveUsername`, `channels.GetChannels`, `channels.GetFullChannel`, `messages.GetHistory` on a channel peer, `channels.GetMessages`; the `login` mode adds `auth.SendCode`, `auth.SignIn`, `account.GetPassword`, `auth.CheckPassword`, `auth.LogOut` and `users.GetUsers([self])`). Anything else, including joins, sending, reading participants or contacts, raises `ForbiddenTelegramMethod`. Updates are off (`receive_updates=False`), one client per process plus a Postgres advisory lock (one client per deployment), at most 100 messages per run from the `min_id` cursor, minimum interval 900 s. A flood wait of up to 60 s is slept; a longer one fails the run with `telegram_flood_wait` and sets `feed_sources.next_run_at` so the scheduler skips the source until then. The api_id/api_hash (integration `telegram_mtproto`) and the session string (integration `telegram_session`) are Vault-encrypted and are scrubbed from every error. Invite links are refused (`invite_join_not_implemented`): the reader never joins anything.
 

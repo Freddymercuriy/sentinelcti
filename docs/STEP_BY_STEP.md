@@ -1725,6 +1725,99 @@ MTProto needs direct egress to Telegram's ranges (ARCHITECTURE §4.5, BACKLOG RG
 - Frontend: Telegram cases in `src/app/regional/regional.test.tsx` and `src/lib/regional.test.ts`, and the Stage 4
   case in `mock/server.test.mjs`. No test contacts Telegram.
 
+## Step 16: Module 8, Stage 3: publishing to a Telegram channel
+
+Branch `feat/regional-3-publish`, built on `main` at `d253e36` (Stages 1, 2 and 4 merged); not merged yet.
+
+**Goal.** Post Central Asia incidents to the organisation's Telegram channel through a bot: high and critical
+incidents at once, everything else in a daily digest at 09:00 Asia/Tashkent. Publishing is **off by default**; the
+policy and the review queue work while it is off, but nothing is sent. Owner defaults: Telegram-sourced incidents
+are posted only after an analyst approves them, ransomware.live is never posted, and the victim is named only with
+`victim_disclosure = named` (set by `regional:review`) **and** a reliability A–B source or two independent source
+families; otherwise the post says sector + country.
+
+**Files** (under `backend/` unless noted)
+
+| Path | Purpose |
+|---|---|
+| `migrations/versions/20261206_0005_regional_publish.py` | `telegram` channel type, `regional_settings.publishing`, the incident `publish_*` columns, `regional_publications`, retention class (730 d) |
+| `app/outputs/channels/telegram.py` | `TelegramChannel`: save-time bot checks (`getMe`, `getChat`, `getChatMember`), `send_text` (HTML, no link preview, replies), alert `send`; token hygiene |
+| `app/core/http.py` | `redact_url` masks `/bot<token>` paths and drops userinfo |
+| `app/regional/publish/policy.py` | The publication matrix and the most-restrictive combination (pure functions) |
+| `app/regional/publish/render.py` | Bot API HTML: escaping, defanging, labels, emoji, hashtags, the single link, the 4096 limit |
+| `app/regional/publish/sender.py` | Decide, plan (one post per incident and channel), send (throttle, 429, backoff, dead letter), updates as replies |
+| `app/regional/publish/digest.py` | The daily digest (idempotent per local date, injectable clock) |
+| `app/regional/tasks.py` | Beat entries `sentinel.regional.publish_due` and `sentinel.regional.digest` (every minute) |
+| `app/api/v1/regional.py`, `app/regional/schemas.py` | Review queue, approve / reject / edit-summary, publication log, publishing switch |
+| `app/cli.py`, `Makefile`, `docker-compose.yml`, `.env.example` | `load-secrets` creates the disabled feed channel from `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHANNEL_ID`; `make regional-smoke` |
+| `app/regional/egress.py` | `api.telegram.org` in the generated allowlist while an enabled `telegram` channel exists |
+| `frontend/src/app/regional/review/`, `publications/`, `settings/`, `frontend/src/app/channels/` | Review page, publication log, publishing switch, `telegram` channel form |
+
+**1. Create the bot.** In Telegram, open @BotFather and send `/newbot`. Give it a display name and a username that
+ends in `bot` (5–32 Latin letters, digits and underscores; the username cannot be changed later). BotFather replies
+with the token, a string like `<digits>:<letters, digits, - and _>`. Anyone holding it controls the bot: do not paste
+it into chats, tickets or screenshots. If it leaks, send `/token` to BotFather for a new one and repeat step 3.
+
+**2. Create the channel and add the bot.** Create a channel (a public `@username` is simplest; a private channel needs
+its numeric `-100…` id). In the channel's administrators, add the bot and give it **only** the right to post
+messages (Bot API `can_post_messages`); switch every other right off. The bot needs nothing else: it never reads the
+channel, edits or deletes messages, or invites anyone.
+
+**3. Store the token and create the feed channel.** On the host, in `.env` (never commit it):
+```bash
+TELEGRAM_BOT_TOKEN=<token from BotFather>
+TELEGRAM_CHANNEL_ID=@your_channel        # or -100<digits> for a private channel
+```
+Then run `make load-secrets`. It stores the token Vault-encrypted as the secret of a **disabled** notification
+channel "Telegram regional feed" (`type telegram`, `min_severity high`, config `{chat_id, regional_feed: true}`) and
+reports `"telegram_channel": "set"` in its JSON output (`unchanged` on a rerun, `error:incomplete` if only one
+variable is set, `error:invalid_value` for a malformed token or channel id). It does not contact Telegram. A changed token or channel
+id disables the channel again, so it is re-checked when you enable it. You can then remove both lines from `.env`.
+
+**4. Enable the channel.** Channels → "Telegram regional feed" → Edit → Enabled → Save. Saving checks the bot with
+the Bot API (`getMe`, `getChat`, `getChatMember`) and refuses with the reason: token rejected (401), chat not found,
+not a channel, the bot is not an administrator, or it may not post. In Kubernetes, regenerate the egress allowlist
+first: `python -m app.cli egress-allowlist` now lists `api.telegram.org`.
+
+**5. Smoke test (owner consent only).** `make regional-smoke CONFIRM=yes` checks the bot again and sends **one**
+test post to the channel; without `CONFIRM=yes` it refuses and sends nothing. Delete the test post afterwards if you
+want. This is the only command that posts by hand; the tests never contact Telegram.
+
+**6. Turn publishing on.** Regional → Settings → "Publishing to Telegram" → Turn publishing on (admin,
+`regional:configure`, audited). Only incidents seen from now on are posted, plus incidents an analyst approves; the
+backlog is never flooded into the channel. Turning it off stops all sending at once; queued posts wait and are
+dropped if not sent within 24 hours of being planned.
+
+**Daily work.**
+- Regional → Publication review (`regional:review`): incidents that need a decision (Telegram sources, uncorroborated
+  claims, weak sources), with a plain-text preview of the post. Approve (optionally name the victim, offered only
+  when the sources allow it), Reject, or Edit summary (the Uzbek text is masked and kept as the analyst's).
+- Regional → Publications (`regional:read`): every post, update (a reply to the original post) and digest, with
+  status, attempts, Telegram message ids and sanitized errors. `dead` means it failed `MAX_ATTEMPTS` times.
+- Updates: a sent post gets a reply when the severity rises or a claim is confirmed; an incident that was approved
+  goes back to the review queue first.
+
+**Limits and failures.** One message per second per chat; a 429 waits Telegram's `retry_after` and pauses the chat.
+Posts are at most 4096 characters after entity parsing (the summary is shortened). A disabled channel, a rejected
+or no-longer-publishable incident, or a row older than 24 hours fails without a request. Errors and logs never
+contain the token.
+
+**Tests**
+
+- Unit: `tests/unit/test_regional_publish_policy.py` (every matrix cell, most restrictive wins, Telegram never
+  `auto`, ransomware.live/onion `never`, victim naming), `tests/unit/test_regional_publish_render.py` (Hypothesis:
+  only allowed tags, every entity valid, ≤ 4096; defanging, the single link, labels), `tests/unit/test_outputs_telegram.py`
+  (bot checks and their errors, 429 `retry_after`, token never in errors, URLs or logs).
+- Integration: `tests/integration/test_regional_publish.py` (one post per incident, publishing off sends nothing,
+  review-only Telegram, ransomware.live never, backlog and approvals, 429 and dead letter, throttle, updates as
+  replies, nothing in `alerts`/`notifications`, digest time zone, once per date, approvals in the digest, purge),
+  `test_regional_publish_api.py` (queue, approve/reject/never, scheduling, summary masking, log, switch, Telegram
+  channel through `/channels` with a leak check), `test_regional_publish_cli.py` (`load-secrets`, smoke consent),
+  `test_regional_egress.py`, `test_migrations.py` (0005 up and down) and `test_route_permissions.py`. The Bot API
+  is mocked with respx; tokens are random per test.
+- Frontend: `src/app/regional/publish.test.tsx`, the navigation case in `regional.test.tsx`, and the Stage 3 case in
+  `mock/server.test.mjs`.
+
 ## Coming next
 
 Nothing is left in the MVP build: every work stream in the build plan has merged and has a step above. The
@@ -1790,6 +1883,8 @@ Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served b
 | `sentinel.regional.process` | regional | enqueued per run in chunks of 20 items | `app/regional/tasks.py` |
 | `sentinel.regional.process_pending` | regional | every 5 min (items still `new` after 10 min) | `app/regional/tasks.py` |
 | `sentinel.regional.refresh_ip_country` | regional | not scheduled; started by hand, and only runs with `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED=true` | `app/regional/tasks.py` |
+| `sentinel.regional.publish_due` | regional | every 60 s (decide, plan and send Telegram posts; nothing while publishing is off) | `app/regional/tasks.py` |
+| `sentinel.regional.digest` | regional | every 60 s (sends the daily digest once per local date after `digest.time`) | `app/regional/tasks.py` |
 
 ## Appendix C: Roles and permissions
 
