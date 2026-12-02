@@ -31,6 +31,17 @@ export function TelegramBadge() {
   );
 }
 
+const ONION_TONE = "border-violet-500/40 bg-violet-500/10 text-violet-300";
+
+/** Marks content read from an onion leak-site listing over Tor (no link is ever shown for it). */
+export function OnionBadge() {
+  return (
+    <Badge className={ONION_TONE} title="Read from an onion leak-site listing over Tor; never published and never sent to an LLM">
+      Onion
+    </Badge>
+  );
+}
+
 /** "Open in Telegram" for a t.me message URL; nothing for any other URL. */
 export function TelegramLink({ url }: { url: string | null | undefined }) {
   const link = telegramMessageLink(url);
@@ -42,10 +53,11 @@ export function TelegramLink({ url }: { url: string | null | undefined }) {
   );
 }
 
-/** Claim, global-critical, Telegram and confidence badges shared by the feed and the incident page. */
-export function IncidentFlags({ incident }: { incident: Pick<RegionalIncident, "is_claim" | "global_critical"> & { telegram?: boolean } }) {
+/** Claim, global-critical, Telegram, onion and confidence badges shared by the feed and the incident page. */
+export function IncidentFlags({ incident }: { incident: Pick<RegionalIncident, "is_claim" | "global_critical"> & { telegram?: boolean; onion?: boolean } }) {
   return (
     <>
+      {incident.onion ? <OnionBadge /> : null}
       {incident.telegram ? <TelegramBadge /> : null}
       {incident.is_claim ? (
         <Badge className="border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300" title="Unverified claim by a threat actor">

@@ -11,7 +11,18 @@ import { useAuth } from "@/lib/auth";
 import { cx, humanize, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 import { ApproveDialog, RejectDialog } from "@/components/regional/CandidateDialogs";
-import { buildConfig, isTelegram, legalRefError, sourceKeyError, targetError, targetLabel } from "@/lib/regional";
+import { OnionBadge } from "@/components/regional/IncidentBadges";
+import {
+  buildConfig,
+  isOnion,
+  isPolicyLocked,
+  isTelegram,
+  legalRefError,
+  requiredSourceType,
+  sourceKeyError,
+  targetError,
+  targetLabel,
+} from "@/lib/regional";
 import {
   CANDIDATE_STATUSES,
   PUBLICATION_POLICIES,
@@ -55,6 +66,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
     countries: form.connector === "ransomwarelive" && form.country_focus.length === 0 ? "Pick at least one country" : null,
   };
   const valid = Object.values(errors).every((e) => !e);
+  const locked = isPolicyLocked(form.connector);
   return (
     <Modal
       open={open}
@@ -78,7 +90,8 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
                 source_type: form.source_type,
                 legal_ref: form.legal_ref.trim(),
                 country_focus: form.country_focus,
-                publication_policy: form.publication_policy || null,
+                // ransomware.live and onion sources are locked to "never" (the backend refuses anything else)
+                publication_policy: locked ? "never" : form.publication_policy || null,
               };
               const done = await attempt("create", () => client.post("/regional/sources", body), "Source registered (disabled)");
               if (done) onDone();
@@ -103,8 +116,9 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
             value={form.connector}
             onChange={(e) => {
               const connector = e.target.value as RegionalConnector;
-              // Telegram sources are always "telegram_channel" (the backend refuses any other type)
-              setForm({ ...form, connector, source_type: isTelegram(connector) ? "telegram_channel" : form.source_type === "telegram_channel" ? "news" : form.source_type });
+              // Telegram sources are always "telegram_channel", onion sources "onion_site" (the backend refuses others)
+              const source_type = requiredSourceType(connector) ?? (requiredSourceType(form.connector) ? "news" : form.source_type);
+              setForm({ ...form, connector, source_type });
             }}
           >
             {REGIONAL_CONNECTORS.map((c) => <option key={c} value={c}>{humanize(c)}</option>)}
@@ -122,8 +136,16 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
             Telegram content never goes to an LLM, and new Telegram sources default to the review policy.
           </p>
         ) : null}
+        {isOnion(form.connector) ? (
+          <p className="col-span-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-200" role="note" aria-label="Onion source warning">
+            <strong>Owner approval required.</strong> Only the owner enters an onion address, typed in by hand; never one found by
+            searching. It is read over Tor by the darkweb worker only (compose profile darkweb), listing pages only: no login,
+            CAPTCHA, forms, downloads or links followed. Onion content is never published and never sent to an LLM. Set the
+            group and the selector profile through the API before enabling (docs/STEP_BY_STEP.md).
+          </p>
+        ) : null}
         <Field label="Source type">
-          <select className="input" value={form.source_type} disabled={isTelegram(form.connector)} onChange={(e) => setForm({ ...form, source_type: e.target.value as RegionalSourceType })}>
+          <select className="input" value={form.source_type} disabled={requiredSourceType(form.connector) !== null} onChange={(e) => setForm({ ...form, source_type: e.target.value as RegionalSourceType })}>
             {REGIONAL_SOURCE_TYPES.map((t) => <option key={t} value={t}>{humanize(t)}</option>)}
           </select>
         </Field>
@@ -139,11 +161,17 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
         <Field label="Legal reference" error={form.legal_ref ? errors.legal_ref : null} hint="Required">
           <input className="input" value={form.legal_ref} onChange={(e) => setForm({ ...form, legal_ref: e.target.value })} maxLength={64} />
         </Field>
-        <Field label="Publication policy">
-          <select className="input" value={form.publication_policy} onChange={(e) => setForm({ ...form, publication_policy: e.target.value as PublicationPolicy | "" })}>
-            <option value="">{isTelegram(form.connector) ? "Default for Telegram (review)" : "Default for the reliability"}</option>
-            {PUBLICATION_POLICIES.map((p) => <option key={p} value={p}>{humanize(p)}</option>)}
-          </select>
+        <Field label="Publication policy" hint={locked ? "Locked: never published" : undefined}>
+          {locked ? (
+            <select className="input" value="never" disabled>
+              <option value="never">Never (locked)</option>
+            </select>
+          ) : (
+            <select className="input" value={form.publication_policy} onChange={(e) => setForm({ ...form, publication_policy: e.target.value as PublicationPolicy | "" })}>
+              <option value="">{isTelegram(form.connector) ? "Default for Telegram (review)" : "Default for the reliability"}</option>
+              {PUBLICATION_POLICIES.map((p) => <option key={p} value={p}>{humanize(p)}</option>)}
+            </select>
+          )}
         </Field>
       </div>
     </Modal>
@@ -153,48 +181,63 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
 function SourcesTable({ sources, onChanged }: { sources: RegionalSource[]; onChanged: (s: RegionalSource) => void }) {
   const { client, can } = useAuth();
   const { attempt, busy } = useAction();
+  // soft warnings of the last enable request (an onion source whose group ransomware.live already reports)
+  const [warnings, setWarnings] = useState<{ name: string; messages: string[] } | null>(null);
   const configure = can("regional:configure");
   if (sources.length === 0) return <EmptyState title="No regional sources yet">Approve a candidate or register a source.</EmptyState>;
   return (
-    <div className={tableCls.wrap}>
-      <table className={tableCls.table}>
-        <thead>
-          <tr>{["Source", "Connector", "Reliability", "Policy", "Status", "Last run", "Failures", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
-        </thead>
-        <tbody>
-          {sources.map((s) => (
-            <tr key={s.key} className={tableCls.tr}>
-              <td className={tableCls.td}>
-                <div className="font-medium">{s.name}</div>
-                <div className="font-mono text-xs text-muted">{s.key}</div>
-              </td>
-              <td className={cx(tableCls.td, "text-xs")}>
-                {humanize(s.connector)} {s.connector_available ? null : <Badge title="This connector ships in a later stage">not available</Badge>}
-              </td>
-              <td className={cx(tableCls.td, "font-mono")}>{s.reliability}</td>
-              <td className={cx(tableCls.td, "text-xs")}>{s.profile ? humanize(s.profile.publication_policy) : "—"}</td>
-              <td className={tableCls.td}><StatusBadge status={s.status} /></td>
-              <td className={cx(tableCls.td, "whitespace-nowrap text-xs text-muted")}>{s.last_run_at ? timeAgo(s.last_run_at) : "never"}</td>
-              <td className={cx(tableCls.td, "text-center", s.consecutive_failures > 0 && "font-semibold text-red-300")}>{s.consecutive_failures}</td>
-              <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
-                {configure ? (
-                  s.enabled ? (
-                    <Button size="sm" busy={busy === s.key} onClick={async () => {
-                      const r = await attempt(s.key, () => client.post<RegionalSource>(`/regional/sources/${s.key}/disable`), `${s.name} disabled`);
-                      if (r) onChanged(r);
-                    }}>Disable</Button>
-                  ) : (
-                    <Button size="sm" disabled={!s.connector_available} title={s.connector_available ? "Enable collection" : "The connector is not available in this release"} busy={busy === s.key} onClick={async () => {
-                      const r = await attempt(s.key, () => client.post<RegionalSource>(`/regional/sources/${s.key}/enable`), `${s.name} enabled`);
-                      if (r) onChanged(r);
-                    }}>Enable</Button>
-                  )
-                ) : null}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div>
+      {warnings ? (
+        <div role="alert" className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+          <div className="font-medium">{warnings.name} is enabled, with a warning</div>
+          <ul className="mt-1 list-disc pl-5 text-xs">{warnings.messages.map((m) => <li key={m}>{m}</li>)}</ul>
+          <Button size="sm" variant="ghost" onClick={() => setWarnings(null)}>Dismiss</Button>
+        </div>
+      ) : null}
+      <div className={tableCls.wrap}>
+        <table className={tableCls.table}>
+          <thead>
+            <tr>{["Source", "Connector", "Reliability", "Policy", "Status", "Last run", "Failures", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
+          </thead>
+          <tbody>
+            {sources.map((s) => (
+              <tr key={s.key} className={tableCls.tr}>
+                <td className={tableCls.td}>
+                  <div className="font-medium">{s.name}</div>
+                  <div className="font-mono text-xs text-muted">{s.key}</div>
+                </td>
+                <td className={cx(tableCls.td, "text-xs")}>
+                  {humanize(s.connector)} {isOnion(s.connector) ? <OnionBadge /> : null}
+                  {s.connector_available ? null : <Badge title="This connector ships in a later stage">not available</Badge>}
+                </td>
+                <td className={cx(tableCls.td, "font-mono")}>{s.reliability}</td>
+                <td className={cx(tableCls.td, "text-xs")}>{s.profile ? humanize(s.profile.publication_policy) : "—"}</td>
+                <td className={tableCls.td}><StatusBadge status={s.status} /></td>
+                <td className={cx(tableCls.td, "whitespace-nowrap text-xs text-muted")}>{s.last_run_at ? timeAgo(s.last_run_at) : "never"}</td>
+                <td className={cx(tableCls.td, "text-center", s.consecutive_failures > 0 && "font-semibold text-red-300")}>{s.consecutive_failures}</td>
+                <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
+                  {configure ? (
+                    s.enabled ? (
+                      <Button size="sm" busy={busy === s.key} onClick={async () => {
+                        const r = await attempt(s.key, () => client.post<RegionalSource>(`/regional/sources/${s.key}/disable`), `${s.name} disabled`);
+                        if (r) onChanged(r);
+                      }}>Disable</Button>
+                    ) : (
+                      <Button size="sm" disabled={!s.connector_available} title={s.connector_available ? "Enable collection" : "The connector is not available in this release"} busy={busy === s.key} onClick={async () => {
+                        const r = await attempt(s.key, () => client.post<RegionalSource>(`/regional/sources/${s.key}/enable`), `${s.name} enabled`);
+                        if (r) {
+                          onChanged(r);
+                          setWarnings(r.warnings?.length ? { name: r.name, messages: r.warnings } : null);
+                        }
+                      }}>Enable</Button>
+                    )
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

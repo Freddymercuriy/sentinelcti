@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { ConfidenceBadge, IncidentFlags, TelegramBadge, TelegramLink } from "@/components/regional/IncidentBadges";
+import { ConfidenceBadge, IncidentFlags, OnionBadge, TelegramBadge, TelegramLink } from "@/components/regional/IncidentBadges";
 import { MediaList } from "@/components/regional/MediaList";
 import { Badge, Chip, SeverityBadge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -13,7 +13,7 @@ import { ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States"
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, humanize } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
-import { REVIEW_NOTE_MAX, classifierLabel, confidencePercent, isTelegram, incidentCountries, incidentSources, summarySourceLabel, vulnHref } from "@/lib/regional";
+import { REVIEW_NOTE_MAX, classifierLabel, confidencePercent, isOnion, isTelegram, incidentCountries, incidentSources, summarySourceLabel, vulnHref } from "@/lib/regional";
 import type { RegionalIncidentDetail, RegionalIncidentReview, RegionalReviewAction } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
 
@@ -190,8 +190,9 @@ function Detail({ incident, onReviewed }: { incident: RegionalIncidentDetail; on
                       <div className="font-medium">{it.title}</div>
                       {it.snippet ? <div className="line-clamp-2 text-xs text-muted">{it.snippet}</div> : null}
                       <div className="mt-0.5 flex flex-wrap gap-2 text-xs text-muted">
-                        {it.canonical_url ? <span className="max-w-md truncate font-mono" title={it.canonical_url}>{it.canonical_url}</span> : null}
+                        {it.canonical_url && !isOnion(it.connector) ? <span className="max-w-md truncate font-mono" title={it.canonical_url}>{it.canonical_url}</span> : null}
                         {isTelegram(it.connector) ? <><TelegramBadge /><TelegramLink url={it.canonical_url} /></> : null}
+                        {isOnion(it.connector) ? <OnionBadge /> : null}
                         {it.is_claim ? <Badge title="Unverified claim by a threat actor">claim</Badge> : null}
                         {it.contains_personal_data ? <Badge title="Personal data was masked before storage">masked</Badge> : null}
                       </div>

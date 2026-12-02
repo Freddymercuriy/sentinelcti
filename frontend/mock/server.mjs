@@ -569,6 +569,13 @@ const SOURCE_KEY = /^[a-z0-9][a-z0-9_]{0,47}$/;
 const COUNTRIES5 = ["UZ", "KZ", "KG", "TJ", "TM"];
 const CONNECTORS = ["rss", "html", "gdelt", "ransomwarelive", "telegram_web", "telegram_mtproto", "onion"];
 const TELEGRAM = ["telegram_web", "telegram_mtproto"];
+// publication policy locked to "never" (backend LOCKED_POLICY_REASONS)
+const LOCKED_POLICY = { ransomwarelive: "until the legal review of the provider's terms is done", onion: "leak-site listings read over Tor are never published" };
+const lockedPolicy = (connector, requested) => {
+  if (!(connector in LOCKED_POLICY)) return null;
+  if (requested != null && requested !== "never") fail(409, "publication_policy_locked", `The publication policy of ${connector} sources is locked to 'never' (${LOCKED_POLICY[connector]})`);
+  return "never";
+};
 const requireLegalRef = (b, key = "legal_ref") => {
   const v = typeof b[key] === "string" ? b[key].trim() : "";
   if (v.length < 2 || v.length > 64 || !LEGAL_REF.test(v)) v422(["body", key], "String should match the legal reference pattern", "string_pattern_mismatch");
@@ -594,16 +601,22 @@ function createRegionalSource(b, extra = {}) {
   const legal_ref = requireLegalRef(b);
   const reliability = b.reliability ?? "C";
   const telegram = TELEGRAM.includes(b.connector);
+  const onion = b.connector === "onion";
   if (telegram && b.source_type !== "telegram_channel") fail(422, "validation_error", "Telegram sources must use source_type 'telegram_channel'");
+  const config = checkConfig(b.connector, b.config ?? {});
+  if (onion && b.source_type !== "onion_site") fail(422, "validation_error", "Onion sources must use source_type 'onion_site'");
+  const locked = lockedPolicy(b.connector, b.publication_policy);
+  const family = telegram && b.config?.username ? `telegram:${b.config.username.toLowerCase()}` : onion && b.config?.group ? `leaksite:${b.config.group.toLowerCase()}` : b.key;
   const source = {
-    key: b.key, name: b.name, connector: b.connector, connector_available: telegram, enabled: false, status: "disabled", reliability,
-    interval_seconds: b.interval_seconds ?? 3600, config: checkConfig(b.connector, b.config ?? {}), lawful_basis: "legitimate_interests",
-    purpose: "Network and information security: regional threat intelligence from published sources", lia_ref: b.lia_ref ?? "LIA-SENTINEL-001",
-    last_run_at: null, last_success_at: null, consecutive_failures: 0, last_run: null,
+    key: b.key, name: b.name, connector: b.connector, connector_available: telegram || onion, enabled: false, status: "disabled", reliability,
+    interval_seconds: b.interval_seconds ?? 3600, config, lawful_basis: "legitimate_interests",
+    purpose: onion ? "Network and information security: regional threat intelligence from published leak-site listings" : "Network and information security: regional threat intelligence from published sources",
+    lia_ref: b.lia_ref ?? "LIA-SENTINEL-001",
+    last_run_at: null, last_success_at: null, consecutive_failures: 0, last_run: null, warnings: [],
     profile: {
       source_type: b.source_type, country_focus: b.country_focus ?? [], language: b.language ?? null,
-      publication_policy: b.publication_policy ?? (telegram ? "review" : DB.REGIONAL_SETTINGS.publication_policy_by_reliability[reliability]), legal_ref,
-      approved_by: ME().user.id, approved_at: new Date().toISOString(), source_family: telegram && b.config?.username ? `telegram:${b.config.username.toLowerCase()}` : b.key, attribution: null, notes: b.notes ?? null,
+      publication_policy: locked ?? b.publication_policy ?? (telegram ? "review" : DB.REGIONAL_SETTINGS.publication_policy_by_reliability[reliability]), legal_ref,
+      approved_by: ME().user.id, approved_at: new Date().toISOString(), source_family: family, attribution: null, notes: b.notes ?? null,
     },
     ...extra,
   };
@@ -621,6 +634,8 @@ route("PATCH", `${V}/regional/sources/{key}`, "regional:configure", (p, _q, b) =
   const src = regionalSource(p.key);
   ensureKeys(b, ["name", "config", "reliability", "source_type", "legal_ref", "country_focus", "language", "publication_policy", "interval_seconds", "lia_ref", "source_family", "attribution", "notes"]);
   if (b.config !== undefined) src.config = checkConfig(src.connector, b.config);
+  if (b.publication_policy !== undefined) lockedPolicy(src.connector, b.publication_policy);
+  if (src.connector === "onion" && b.source_type !== undefined && b.source_type !== "onion_site") fail(422, "validation_error", "Onion sources must use source_type 'onion_site'");
   for (const k of ["name", "reliability", "interval_seconds", "lia_ref"]) if (b[k] != null) src[k] = b[k];
   for (const k of ["source_type", "legal_ref", "country_focus", "language", "publication_policy", "source_family", "attribution", "notes"]) if (b[k] !== undefined) src.profile[k] = b[k];
   audit("regional.source.update", "feed_source", src.key, { fields: Object.keys(b) });
@@ -633,10 +648,18 @@ for (const action of ["enable", "disable"]) {
     if (action === "enable" && src.connector === "telegram_mtproto" && !(DB.TELEGRAM_STATUS.api_credentials_present && DB.TELEGRAM_STATUS.session_present)) {
       fail(409, "telegram_not_logged_in", "Store the Telegram API credentials (make load-secrets) and log in (make telegram-login) first");
     }
+    if (action === "enable" && src.connector === "onion" && !(src.config.item_selector && (src.config.victim_selector || src.config.title_selector))) {
+      fail(409, "config_incomplete", "item_selector, victim_selector or title_selector: required before this source can be enabled");
+    }
+    // stage 6: a soft warning (enabling still proceeds) while an enabled ransomware.live source may cover the site
+    const aggregators = DB.REGIONAL_SOURCES.filter((x) => x.connector === "ransomwarelive" && x.enabled).map((x) => x.key);
+    const warnings = action === "enable" && src.connector === "onion" && aggregators.length
+      ? [`An enabled ransomware.live source (${aggregators.join(", ")}) may already cover this leak site. Do not read a site over Tor that the aggregator already covers.`]
+      : [];
     src.enabled = action === "enable";
     src.status = src.enabled ? "never_run" : "disabled";
-    audit(`regional.source.${action}`, "feed_source", src.key);
-    return src;
+    audit(`regional.source.${action}`, "feed_source", src.key, warnings.length ? { warnings } : undefined);
+    return { ...src, warnings };
   });
 }
 route("GET", `${V}/regional/candidates`, "regional:read", (_p, q) => {
@@ -745,10 +768,11 @@ const SEVERITIES5 = ["info", "low", "medium", "high", "critical"];
 const REVIEW_STATUSES = ["unreviewed", "relevant", "irrelevant"];
 const INCIDENT_KEYS = ["id", "title", "category", "severity", "countries", "sectors", "actors", "cves", "is_claim", "global_critical", "confidence", "source_count", "independent_source_count", "review_status", "victim_disclosure", "summary_uz", "summary_source", "first_seen_at", "last_seen_at"];
 const INCIDENT_ITEM_KEYS = ["id", "source_key", "title", "snippet", "canonical_url", "language", "published_at", "fetched_at", "status", "countries", "category", "severity", "is_claim", "classifier", "contains_personal_data", "connector", "has_media"];
-// telegram: at least one report of the incident comes from a Telegram connector
+// telegram/onion: at least one report of the incident comes from a Telegram connector / an onion listing
 const incidentOut = (i) => ({
   ...pickKeys(i, INCIDENT_KEYS),
   telegram: DB.REGIONAL_ITEMS.some((it) => it.incident_id === i.id && TELEGRAM.includes(it.connector)),
+  onion: DB.REGIONAL_ITEMS.some((it) => it.incident_id === i.id && it.connector === "onion"),
 });
 const enumQuery = (q, key, values) => {
   if (q[key] !== undefined && !values.includes(q[key])) v422(["query", key], `Input should be one of ${values.join(", ")}`, "literal_error");
