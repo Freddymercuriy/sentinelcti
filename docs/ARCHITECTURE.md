@@ -435,7 +435,7 @@ Tags are technique ids (`T1566`, `T1566.001`) validated against `attack_techniqu
 - Tags added by rule actions.
 
 ## 6. Deployment
-- Dev: `docker compose up` runs api, worker (every queue but `media` and `darkweb`; `regional` included), beat, web, postgres, redis, opensearch, Keycloak (realm import with Admin/Analyst/Viewer roles and OTP required), Vault (dev mode; an init script enables Transit), and Mailpit as an SMTP sink.
+- Dev: `docker compose up` runs api, worker (every queue but `media` and `darkweb`; `regional` included), beat, web, postgres, redis, opensearch, Keycloak (realm import with Admin/Analyst/Viewer roles and OTP required), Vault (dev mode, in memory: a restart creates new Transit keys, so `make up` stores the `.env` keys again and anything else, such as the Telegram reader session, is redone; an init script enables Transit), and Mailpit as an SMTP sink.
   - Compose profile `llm` adds `ollama-proxy` (see 3.1b); without it `SENTINEL_REGIONAL_LLM_URL` stays empty and the regional pipeline classifies with rules only.
   - Compose profile `media` adds `media-worker` (see 3.1d): `docker compose --profile media up -d`. Without it nothing consumes the `media` queue; the media tick then queues nothing while image analysis is off.
   - Compose profile `darkweb` adds `tor` and `darkweb-worker` (see 3.1e): `docker compose --profile darkweb up -d`, then `make darkweb-check`. Without it nothing consumes the `darkweb` queue, and an onion source waits with at most one queued pull.

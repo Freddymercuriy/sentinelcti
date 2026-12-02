@@ -1451,6 +1451,15 @@ While the stack runs, open `http://localhost:8088` and log in as `analyst` with 
 `.env` and the code from `make totp`. Mail sent by the app lands in Mailpit at `http://localhost:8025`. The Keycloak
 admin console is at `http://localhost:8080`, user `KEYCLOAK_ADMIN_USER` in the master realm.
 
+**The dev Vault forgets its keys on restart.** Compose runs Vault in dev mode, which keeps everything in memory:
+after `make down`, `docker compose stop` or a host reboot, `vault-init` creates new Transit keys and every secret
+encrypted before can no longer be decrypted. `make up` runs `load-secrets`, which stores the keys from `.env` again
+(result `replaced`). What is not in `.env` must be redone: keys entered on the Integrations page (ransomware.live
+among them) are entered again; the regional feed channel is disabled again and re-enabled under Channels; and the
+Telegram reader needs `make telegram-login` again (the old session still shows under Settings → Devices in a
+Telegram app: end it there). Until then, runs that need such a secret fail with a Vault decrypt error. Production
+uses a persistent Vault (BACKLOG RG-17).
+
 ## Step 13: Module 8, Central Asia threat feed (Stage 1: foundation)
 
 Branch `feat/regional-1-foundation` (first commit `fd615a6`), built on `main` at `6b58ebb`; now merged.
@@ -1728,6 +1737,13 @@ LLM unless an admin allows it with a legal reference.
 `telegram.logout`); it prints `logged out (session deleted)`. If Telegram cannot be reached, the stored session is
 deleted anyway and you are told to end it from an official app: Settings → Devices. To rotate the API credentials,
 change `.env` and run `make load-secrets` again.
+
+**After the dev stack restarts.** The dev Vault keeps its keys in memory, so a restart makes the stored session
+unreadable (see "The dev Vault forgets its keys on restart" under Step 12). `make up` stores the API credentials
+from `.env` again; run `make telegram-login` once more, then end the old session in a Telegram app (Settings →
+Devices). `make telegram-logout` on an unreadable session deletes it here and says the same; `make telegram-login`
+with unreadable API credentials asks for `make load-secrets` first. Each login is a new authorisation for the
+account, so keep the stack running while the reader is in use rather than stopping it every day.
 
 **Limits and failures.** One MTProto client per deployment (advisory lock), interval at least 900 s, at most 100
 messages per run. A flood wait of up to 60 s is slept; a longer one fails the run with `telegram_flood_wait`, and the
@@ -2171,6 +2187,13 @@ make e2e                      # step 6 checks Module 8 (E2E_REGIONAL=0 skips it)
 make k8s-validate             # the tor pod without DNS renders and validates
 ```
 
+**After the merge.** Two fixes followed on `main`. The tor image applies Debian security updates on top of its pinned
+base, because CI's Trivy scan found a fixable HIGH CVE in `libzstd1` on the Stage 6 merge. And `load-secrets`,
+`telegram-login` and `telegram-logout` handle a secret that can no longer be decrypted, which is what a restart of
+the dev Vault leaves behind (above, Step 12): `load-secrets` used to crash on it, so `make up` could not store the
+`.env` keys again. Tests: `tests/integration/test_cli_secrets.py`, `test_regional_publish_cli.py`,
+`test_regional_telegram.py`.
+
 ## Module 8 operator checklist
 
 Everything in Module 8 that collects, analyses or discloses is **off** after installation, and stays off until
@@ -2225,6 +2248,8 @@ consent (BACKLOG RG-02c, RG-06b, RG-10, RG-14, RG-15, RG-16); the platform runs 
      the 2FA password); Regional settings → Telegram reader shows the state; then add and enable a
      `telegram_mtproto` source (Step 15). In Kubernetes MTProto cannot pass the egress proxy: use `telegram_web`
      there until RG-12.
+   - Dev stack: the session does not survive a restart of the stack (the dev Vault forgets its keys): run
+     `make telegram-login` again after `make up`, and end the old session in a Telegram app (Settings → Devices).
    - Log out: `make telegram-logout` when the reader is no longer needed or a leak is suspected; then end the
      session in a Telegram app (Settings → Devices).
 6. **Onion listings.** Default: no onion source; profile `darkweb` not started; Kubernetes `tor` and
