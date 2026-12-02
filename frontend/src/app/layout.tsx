@@ -15,7 +15,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   await headers();
   return (
     <html lang="en" className="dark">
-      <body className="min-h-screen bg-bg text-fg">
+      <body className="h-screen overflow-hidden bg-bg text-fg">
         <Providers>{children}</Providers>
       </body>
     </html>
