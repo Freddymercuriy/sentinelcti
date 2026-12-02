@@ -63,6 +63,7 @@ const settings: RegionalSettings = {
   digest: { time: "09:00", timezone: "Asia/Tashkent", enabled: true },
   global_critical_enabled: true,
   llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null, provider: "ollama", model: null, max_daily_calls: 500 },
+  publishing: { enabled: false, enabled_at: null },
   updated_by: null,
   updated_at: "2026-12-02T09:00:00+00:00",
 };
@@ -191,7 +192,8 @@ describe("regional navigation", () => {
     expect(regional).toBeDefined();
     const visible = (user: Me) => regional!.items.filter((i) => can(user, i.perm)).map((i) => i.href);
     expect(visible(me("other", ["alerts:read"]))).toEqual([]);
-    expect(visible(viewer)).toEqual(["/regional", "/regional/items", "/regional/sources", "/regional/dictionary"]);
+    expect(visible(viewer)).toEqual(["/regional", "/regional/items", "/regional/publications", "/regional/sources", "/regional/dictionary"]);
+    expect(visible(analyst)).toContain("/regional/review");
     expect(visible(admin)).toContain("/regional/settings");
   });
 

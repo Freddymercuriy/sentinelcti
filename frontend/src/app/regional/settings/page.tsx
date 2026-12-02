@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { KeyValue, PageHeader, Section } from "@/components/ui/Display";
 import { Field, Toggle } from "@/components/ui/Form";
+import { useConfirm } from "@/components/ui/Overlay";
 import { ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
 import { useAuth } from "@/lib/auth";
 import type { ApiError } from "@/lib/api";
@@ -132,6 +133,49 @@ function TelegramStatusCard({ status, error, onRefresh, loading }: { status: Reg
   );
 }
 
+function PublishingCard({ settings, onSaved }: { settings: RegionalSettings; onSaved: (s: RegionalSettings) => void }) {
+  const { client } = useAuth();
+  const { attempt, busy } = useAction();
+  const confirm = useConfirm();
+  const enabled = settings.publishing?.enabled ?? false;
+  const toggle = async () => {
+    const ok = await confirm(
+      enabled
+        ? { title: "Turn publishing off?", body: "Nothing more is sent to the Telegram channel. Posts already queued wait; any not sent within 24 hours of being planned are dropped.", confirmLabel: "Turn off" }
+        : {
+            title: "Turn publishing on?",
+            body: "Incidents seen from now on are posted to the Telegram channel according to the publication policy (Telegram-sourced and weakly sourced incidents still need review). Run the smoke test first.",
+            confirmLabel: "Turn on",
+            danger: true,
+          },
+    );
+    if (!ok) return;
+    const saved = await attempt("publishing", () => client.put<RegionalSettings>("/regional/settings/publishing", { enabled: !enabled }), enabled ? "Publishing turned off" : "Publishing turned on");
+    if (saved) onSaved(saved);
+  };
+  return (
+    <Section title="Publishing to Telegram">
+      <div className="card space-y-3 p-3" aria-label="Publishing">
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge className={enabled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-line text-muted"}>{enabled ? "on" : "off"}</Badge>
+          <span className="text-sm">
+            {enabled
+              ? `Publishing since ${settings.publishing.enabled_at ? formatDateTime(settings.publishing.enabled_at) : "—"}`
+              : "Nothing is published. The policy is still computed and the review queue works."}
+          </span>
+          <Button className="ml-auto" variant={enabled ? "secondary" : "primary"} busy={busy === "publishing"} onClick={() => void toggle()}>
+            {enabled ? "Turn publishing off" : "Turn publishing on"}
+          </Button>
+        </div>
+        <p className="text-xs text-muted">
+          Posts go to enabled <code>telegram</code> channels marked as the regional feed (Channels page). Set the bot up with{" "}
+          <code>make load-secrets</code>, enable the channel, and run <code>make regional-smoke CONFIRM=yes</code> before turning this on.
+        </p>
+      </div>
+    </Section>
+  );
+}
+
 export default function RegionalSettingsPage() {
   const { client, can } = useAuth();
   const allowed = can("regional:configure");
@@ -165,6 +209,7 @@ export default function RegionalSettingsPage() {
   return (
     <div className="space-y-4">
       <PageHeader title="Regional settings" description={`Last changed ${formatDateTime(settings.data.updated_at)}`} />
+      <PublishingCard settings={settings.data} onSaved={(saved) => settings.setData(saved)} />
       <Section title="Publication policy by source reliability">
         <div className="grid grid-cols-3 gap-3 md:grid-cols-6">
           {RELIABILITIES.map((r) => (
@@ -182,7 +227,7 @@ export default function RegionalSettingsPage() {
       </Section>
       <Section title="Thresholds and digest">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Field label="Immediate alert from severity">
+          <Field label="Immediate post from severity" hint="Lower severities go into the daily digest">
             <select className="input" value={form.thresholds.immediate_min_severity} onChange={(e) => set({ thresholds: { ...form.thresholds, immediate_min_severity: e.target.value as Severity } })}>
               {SEVERITIES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>

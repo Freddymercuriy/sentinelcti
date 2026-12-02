@@ -215,3 +215,52 @@ export function modelNameError(value: string): string | null {
 export function maxDailyCallsError(n: number): string | null {
   return Number.isInteger(n) && n >= 1 && n <= MAX_DAILY_CALLS ? null : `1-${MAX_DAILY_CALLS}`;
 }
+
+// --------------------------------------------------------------------------- publishing (stage 3)
+
+/** Bot token from @BotFather: <bot id>:<key> (the backend checks the same shape). */
+export const TELEGRAM_BOT_TOKEN_RE = /^\d{3,20}:[A-Za-z0-9_-]{20,100}$/;
+/** A channel: @username (5-32 characters) or its numeric -100... id. */
+export const TELEGRAM_CHAT_ID_RE = /^(@[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]|-100\d{5,16})$/;
+export const SUMMARY_MIN = 10;
+export const SUMMARY_MAX = 1200;
+
+export function chatIdError(value: string): string | null {
+  return TELEGRAM_CHAT_ID_RE.test(value.trim()) ? null : "A channel @username or its -100… id";
+}
+
+export function botTokenError(value: string): string | null {
+  return TELEGRAM_BOT_TOKEN_RE.test(value) ? null : "A bot token from @BotFather (<bot id>:<key>)";
+}
+
+export function summaryError(value: string): string | null {
+  const v = value.trim();
+  if (v.length < SUMMARY_MIN) return `At least ${SUMMARY_MIN} characters`;
+  if (v.length > SUMMARY_MAX) return `At most ${SUMMARY_MAX} characters`;
+  if (/[\u0000-\u0009\u000b-\u001f]/.test(v)) return "No control characters";
+  return null;
+}
+
+const DECISION_LABELS: Record<string, string> = {
+  auto: "Automatic",
+  auto_labeled: "Automatic, labelled unverified",
+  review: "Needs review",
+  never: "Never published",
+};
+
+export function decisionLabel(decision: string | null | undefined): string {
+  return decision ? DECISION_LABELS[decision] ?? decision : "Not evaluated";
+}
+
+export function scheduledMessage(scheduled: "post" | "digest" | "held" | "none"): string {
+  switch (scheduled) {
+    case "post":
+      return "Approved: it will be posted within a minute";
+    case "digest":
+      return "Approved: it goes into the next daily digest";
+    case "held":
+      return "Approved; publishing is off, so nothing is sent until an admin turns it on";
+    default:
+      return "Saved";
+  }
+}

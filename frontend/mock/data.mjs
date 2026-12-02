@@ -392,6 +392,7 @@ export const CHANNELS = [
   { id: uuid("ch-email"), type: "email", name: "SOC mailbox", enabled: true, min_severity: "medium", config: { recipients: ["soc@example.com", "secops-oncall@example.com"] }, has_secret: false, secret_fingerprint: null, created_at: iso(80 * D), updated_at: iso(30 * D) },
   { id: uuid("ch-syslog"), type: "syslog_cef", name: "SIEM syslog (CEF)", enabled: true, min_severity: "low", config: { host: "siem.example.com", port: 6514, protocol: "tls" }, has_secret: false, secret_fingerprint: null, created_at: iso(70 * D), updated_at: iso(70 * D) },
   { id: uuid("ch-splunk"), type: "splunk_hec", name: "Splunk HEC", enabled: false, min_severity: "low", config: { url: "https://splunk.example.com:8088", index: "sentinel", sourcetype: "sentinel:alert" }, has_secret: true, secret_fingerprint: fp(), created_at: iso(40 * D), updated_at: iso(2 * D) },
+  { id: uuid("ch-telegram"), type: "telegram", name: "Telegram regional feed", enabled: false, min_severity: "high", config: { chat_id: "@example_channel", regional_feed: true }, has_secret: true, secret_fingerprint: fp(), created_at: iso(3 * D), updated_at: iso(3 * D) },
   { id: uuid("ch-webhook"), type: "webhook", name: "SOAR webhook", enabled: true, min_severity: "critical", config: { url: "https://soar.example.com/hooks/sentinel" }, has_secret: true, secret_fingerprint: fp(), created_at: iso(20 * D), updated_at: iso(20 * D) },
 ];
 const rule = (key, o) => ({ id: uuid(`rule-${key}`), description: null, enabled: true, severity_floor: null, severity_override: null, attack_techniques: [], channel_ids: [], dedup_window_seconds: 86400, version: 1, created_at: iso(60 * D), updated_at: iso(6 * D), ...o });
@@ -634,6 +635,8 @@ export const REGIONAL_SETTINGS = {
   digest: { time: "09:00", timezone: "Asia/Tashkent", enabled: true },
   global_critical_enabled: true,
   llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null, provider: "ollama", model: null, max_daily_calls: 500 },
+  // stage 3: nothing is published until an admin turns this on
+  publishing: { enabled: false, enabled_at: null },
   updated_by: null,
   updated_at: iso(10 * D),
 };
@@ -831,3 +834,18 @@ const looseItems = Array.from({ length: 12 }, (_, i) => ({
   has_media: false,
 }));
 export const REGIONAL_ITEMS = [...incidentItems, ...looseItems];
+
+// GET /regional/publications: the publication log (stage 3); publishing is off in the mock, so these are history
+export const REGIONAL_PUBLICATIONS = [
+  {
+    id: uuid("pub-1"), incident_id: REGIONAL_INCIDENTS[0]?.id ?? null, channel_id: uuid("ch-telegram"), channel_name: "Telegram regional feed",
+    kind: "post", status: "sent", decision: "auto", attempts: 1, next_attempt_at: null, sent_at: iso(2 * D), telegram_message_id: 101,
+    reply_to_message_id: null, last_error: null, digest_date: null, incident_count: 1, created_at: iso(2 * D),
+  },
+  {
+    id: uuid("pub-2"), incident_id: null, channel_id: uuid("ch-telegram"), channel_name: "Telegram regional feed",
+    kind: "digest", status: "retrying", decision: null, attempts: 2, next_attempt_at: iso(-H), sent_at: null, telegram_message_id: null,
+    reply_to_message_id: null, last_error: "TelegramApiError: Telegram sendMessage failed (429): Too Many Requests: retry after 30",
+    digest_date: new Date(Date.now() - D).toISOString().slice(0, 10), incident_count: 3, created_at: iso(D),
+  },
+];

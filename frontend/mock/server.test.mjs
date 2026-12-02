@@ -84,7 +84,9 @@ describe("mock API", () => {
     expect((await enable.json()).error.code).toBe("connector_unavailable");
 
     const settings = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
-    const { updated_by: _u, updated_at: _t, ...body } = settings;
+    // publishing has its own endpoint: the full PUT refuses it
+    const { updated_by: _u, updated_at: _t, publishing: _pub, ...body } = settings;
+    expect((await fetch(`${base}/api/v1/regional/settings`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": csrf_token }, body: JSON.stringify(settings) })).status).toBe(422);
     const put = (b) => fetch(`${base}/api/v1/regional/settings`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": csrf_token }, body: JSON.stringify(b) });
     const llm = { enabled: true, telegram_content_allowed: true, daily_budget_usd: 1 };
     const refused = await put({ ...body, llm });
@@ -210,9 +212,65 @@ describe("mock API", () => {
       expect(status.cap_reached).toBe(status.today.calls >= status.max_daily_calls);
     });
 
+    it("serves the publication review queue, decisions, log and switch (Stage 3)", async () => {
+      let token = await as("viewer");
+      expect((await fetch(`${base}/api/v1/regional/review`)).status).toBe(403);
+      const log = await fetch(`${base}/api/v1/regional/publications?kind=digest`).then((r) => r.json());
+      expect(log.items.length).toBeGreaterThan(0);
+      expect(log.items.every((p) => p.kind === "digest" && p.incident_id === null)).toBe(true);
+      expect((await fetch(`${base}/api/v1/regional/publications?status=bogus`)).status).toBe(422);
+
+      token = await as("analyst");
+      const queue = await fetch(`${base}/api/v1/regional/review?limit=100`).then((r) => r.json());
+      expect(queue.items.length).toBeGreaterThan(0);
+      expect(queue.items.every((i) => i.publish_decision === "review" && typeof i.preview === "string")).toBe(true);
+      const tg = queue.items.find((i) => i.telegram);
+      expect(tg).toBeDefined();
+      const path = (id, action) => `/api/v1/regional/incidents/${id}/${action}`;
+      expect((await post(path(tg.id, "publish"), { victim_disclosure: "everyone" }, token)).status).toBe(422);
+      const approved = await post(path(tg.id, "publish"), { note: "checked" }, token).then((r) => r.json());
+      expect(approved).toMatchObject({ publish_review: "approved", publishing_enabled: false, scheduled: "held" });
+      const after = await fetch(`${base}/api/v1/regional/review?limit=100`).then((r) => r.json());
+      expect(after.items.some((i) => i.id === tg.id)).toBe(false);
+      expect((await post(path(tg.id, "edit-summary"), { summary_uz: "short" }, token)).status).toBe(422);
+      const edited = await post(path(tg.id, "edit-summary"), { summary_uz: "Tahlilchi matni: aloqa soc@example.com orqali." }, token).then((r) => r.json());
+      expect(edited.summary_source).toBe("analyst");
+      expect(edited.summary_uz).not.toContain("soc@example.com");
+
+      const incidents = (await fetch(`${base}/api/v1/regional/incidents?limit=100`).then((r) => r.json())).items;
+      // reported only by the ransomware.live monitor: never published
+      const claim = incidents.find((i) => i.title.startsWith("Ransomware group claims"));
+      const never = await post(path(claim.id, "publish"), {}, token);
+      expect(never.status).toBe(409);
+      expect((await never.json()).error.code).toBe("publication_never");
+      expect(queue.items.some((i) => i.id === claim.id)).toBe(false);
+      const rejected = await post(path(claim.id, "reject"), {}, token).then((r) => r.json());
+      expect(rejected).toMatchObject({ publish_review: "rejected", scheduled: "none" });
+
+      expect((await fetch(`${base}/api/v1/regional/settings/publishing`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": token }, body: JSON.stringify({ enabled: true }) })).status).toBe(403);
+      token = await as("admin");
+      const switchTo = (b) => fetch(`${base}/api/v1/regional/settings/publishing`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": token }, body: JSON.stringify(b) });
+      expect((await switchTo({ enabled: "yes" })).status).toBe(422);
+      const on = await switchTo({ enabled: true }).then((r) => r.json());
+      expect(on.publishing.enabled).toBe(true);
+      expect(on.publishing.enabled_at).toBeTruthy();
+      const off = await switchTo({ enabled: false }).then((r) => r.json());
+      expect(off.publishing).toEqual({ enabled: false, enabled_at: on.publishing.enabled_at });
+
+      const channel = (b) => post("/api/v1/channels", { type: "telegram", name: "Example feed", enabled: false, min_severity: "high", ...b }, token);
+      expect((await channel({ config: { chat_id: "example", regional_feed: true }, secret: "123456789:AAbbCCddEEffGGhhIIjjKKllMMnn" })).status).toBe(422);
+      expect((await channel({ config: { chat_id: "@example_feed", regional_feed: true }, secret: "not-a-token" })).status).toBe(422);
+      expect((await channel({ config: { chat_id: "@example_feed", regional_feed: true } })).status).toBe(422);
+      const created = await channel({ config: { chat_id: "@example_feed", regional_feed: true }, secret: "123456789:AAbbCCddEEffGGhhIIjjKKllMMnn" });
+      expect(created.status).toBe(201);
+      const body = await created.json();
+      expect(body).toMatchObject({ type: "telegram", has_secret: true, config: { chat_id: "@example_feed", regional_feed: true } });
+      expect(JSON.stringify(body)).not.toContain("AAbbCCdd");
+    });
+
     it("validates the borderline score and the LLM model, provider and call cap", async () => {
       const token = await as("admin");
-      const { updated_by: _u, updated_at: _t, ...current } = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
+      const { updated_by: _u, updated_at: _t, publishing: _pub, ...current } = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
       const { telegram_legal_ref: _l, ...llm } = current.llm;
       const body = { ...current, llm };
       const put = (b) => fetch(`${base}/api/v1/regional/settings`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": token }, body: JSON.stringify(b) });
