@@ -12,3 +12,18 @@ spec:
   resources:
     requests:
       storage: 10Gi
+---
+# Module 8 stage 5: quarantine of fetched images (media-worker only; never served). Files live 7 days at most
+# (app/regional/media/purge.py deletes them at their deadline and sweeps anything no row refers to).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sentinel-media
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: media
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi

@@ -44,6 +44,9 @@ images:
   - name: registry.example.com/sentinelcti/web
     newName: registry.example.com/sentinelcti/web
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: registry.example.com/sentinelcti/media-worker
+    newName: registry.example.com/sentinelcti/media-worker
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 patches:
   - target:
       kind: Deployment

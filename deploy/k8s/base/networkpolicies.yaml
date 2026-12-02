@@ -8,6 +8,7 @@
 #   worker, api             -> egress proxy:3128 only (all third-party HTTP(S); api: the external IdP)
 #   regional-worker         -> egress proxy:3128 only (open-web sources, GDELT, ransomware.live; FQDN allowlist
 #                              from `python -m app.cli egress-allowlist`); no SMTP/syslog, no direct internet
+#   media-worker            -> the data stores and the egress proxy:3128 only (image fetch; Module 8 stage 5)
 #   worker                  -> SMTP relay and SIEM syslog/HEC, per destination (TM-21; not proxyable)
 #
 # Data-store selectors below match in-cluster pods labelled sentinelcti.io/datastore=<name> in any namespace
@@ -119,7 +120,7 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/component
         operator: In
-        values: [api, worker, regional-worker, beat, migrate, bootstrap]
+        values: [api, worker, regional-worker, media-worker, beat, migrate, bootstrap]
   policyTypes: [Egress]
   egress:
     - to:
@@ -166,7 +167,7 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/component
         operator: In
-        values: [api, worker, regional-worker, bootstrap]
+        values: [api, worker, regional-worker, media-worker, bootstrap]
   policyTypes: [Egress]
   egress:
     - to:
