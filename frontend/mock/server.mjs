@@ -976,10 +976,18 @@ export function createMockServer({ role } = {}) {
 export const mockState = S;
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Loopback only (IPv4 and IPv6) so "localhost" works whichever address it resolves to; never all interfaces.
   const port = Number(process.env.MOCK_PORT ?? 4010);
   const server = createMockServer();
-  server.listen(port, "127.0.0.1", () => console.log(`SentinelCTI mock API on http://127.0.0.1:${port} (role=${S.role})`));
-  const stop = () => server.close(() => process.exit(0));
+  const v6 = http.createServer((req, res) => void handle(req, res));
+  server.listen(port, "127.0.0.1", () => console.log(`SentinelCTI mock API on http://localhost:${port} (role=${S.role})`));
+  v6.on("error", () => {}); // no IPv6 loopback available: IPv4 is enough
+  v6.listen(port, "::1");
+  const stop = () => {
+    v6.close();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 }

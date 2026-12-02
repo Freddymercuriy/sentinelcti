@@ -87,3 +87,8 @@ export function ErrorState({ error, onRetry, compact }: { error: unknown; onRetr
     </div>
   );
 }
+
+/** Inline "not permitted" state for pages/sections the current role cannot read. */
+export function NotPermitted() {
+  return <ErrorState error={new ApiError({ status: 403, code: "forbidden", message: "Not permitted" })} />;
+}
