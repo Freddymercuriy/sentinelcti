@@ -141,7 +141,7 @@ jobs:
           --exclude-rule python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
           --exclude-rule python.flask.security.audit.directly-returned-format-string.directly-returned-format-string
           --exclude backend/tests --exclude 'frontend/**/*.test.*' --exclude frontend/mock
-          backend/app backend/migrations scripts $( [ -d frontend ] && echo frontend )
+          backend/app backend/migrations scripts frontend
       - name: pip-audit (locked runtime dependencies)
         working-directory: backend
         run: |
