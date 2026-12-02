@@ -179,7 +179,7 @@ def is_number(value: Any) -> bool:
 def as_number(value: Any) -> float | int | None:
     """Lenient numeric read of a payload value (Decimal and numeric strings arrive from JSON-ified payloads)."""
     if is_number(value):
-        return value  # type: ignore[no-any-return]
+        return value
     if isinstance(value, (Decimal, str)) and not isinstance(value, bool):
         try:
             number = float(value)

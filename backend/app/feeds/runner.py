@@ -127,7 +127,7 @@ async def _run(
         return RunOutcome(key, "missing_key")
     try:
         basis = ProcessingBasis(
-            lawful_basis=source.lawful_basis,  # type: ignore[arg-type]
+            lawful_basis=source.lawful_basis,
             purpose=source.purpose,
             lia_ref=source.lia_ref or get_settings().default_lia_ref,
         )

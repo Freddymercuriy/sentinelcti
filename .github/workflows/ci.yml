@@ -71,9 +71,6 @@ jobs:
       - name: ruff format --check
         run: uv run ruff format --check app tests
       - name: mypy
-        # Not yet clean on main: 2 "unused type: ignore" errors (app/alerting/conditions.py,
-        # app/feeds/runner.py). Reported, not blocking until fixed.
-        continue-on-error: true
         run: uv run mypy app
       - name: pytest
         run: uv run pytest tests -q -p no:cacheprovider
