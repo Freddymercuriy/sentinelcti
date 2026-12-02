@@ -134,11 +134,11 @@ export default function FeedsPage() {
                         <div className="font-mono text-xs text-muted">{f.key}{f.requires_key ? (f.has_key ? " · key set" : " · key missing") : ""}</div>
                       </td>
                       <td className={tableCls.td}><StatusBadge status={f.status} /></td>
-                      <td className={cx(tableCls.td, "text-xs")}>every {interval(f.interval_seconds)}</td>
+                      <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>every {interval(f.interval_seconds)}</td>
                       <td className={cx(tableCls.td, "font-mono")}>{f.reliability}</td>
                       <td className={cx(tableCls.td, "font-mono text-xs")}>{f.default_confidence}</td>
                       <td className={cx(tableCls.td, "text-xs")}>{f.default_tlp}</td>
-                      <td className={cx(tableCls.td, "text-xs")}>
+                      <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>
                         {f.last_run ? (
                           <>
                             <StatusBadge status={f.last_run.status} /> <span className="text-muted">{timeAgo(f.last_run.started_at)}</span>

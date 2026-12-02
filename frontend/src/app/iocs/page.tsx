@@ -254,7 +254,7 @@ function Explorer() {
               ) : (
                 list.items.map((i) => (
                   <tr key={i.id} className={cx(tableCls.trClickable, openId === i.id && "bg-panel-2")} onClick={() => setOpenId(i.id)}>
-                    <td className={cx(tableCls.td, "relative max-w-[24rem]")} onClick={(e) => e.stopPropagation()}>
+                    <td className={cx(tableCls.td, "relative max-w-[18rem] 2xl:max-w-[26rem]")} onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-1">
                         <button type="button" className="sr-only focus:not-sr-only" onClick={() => setOpenId(i.id)}>Open</button>
                         <IocValue value={i.value} type={i.type} />
@@ -266,7 +266,10 @@ function Explorer() {
                     <td className={tableCls.td}><TlpBadge tlp={i.tlp} /></td>
                     <td className={cx(tableCls.td, "text-xs text-muted")}>{i.sources.join(", ")}</td>
                     <td className={cx(tableCls.td, "text-xs")}>
-                      {[...i.malware_families, ...i.tags].slice(0, 3).map((t) => <Chip key={t}>{t}</Chip>)}
+                      <div className="flex max-w-[14rem] flex-wrap gap-1">
+                        {[...i.malware_families, ...i.tags].slice(0, 2).map((t) => <Chip key={t}>{t}</Chip>)}
+                        {i.malware_families.length + i.tags.length > 2 ? <span className="text-muted">+{i.malware_families.length + i.tags.length - 2}</span> : null}
+                      </div>
                     </td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-xs text-muted")} title={formatDateTime(i.last_seen)}>{timeAgo(i.last_seen)}</td>
                   </tr>

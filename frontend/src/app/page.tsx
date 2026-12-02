@@ -97,13 +97,13 @@ export default function DashboardPage() {
               <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Open alerts</div>
               <div className="text-xs text-muted">{s ? `${formatNumber(openTotal)} total` : ""}</div>
             </div>
-            <div className="mt-2 grid grid-cols-5 gap-1.5">
+            <div className="mt-2 grid grid-cols-5 gap-1">
               {SEVERITIES.map((sev) => (
-                <Link key={sev} href={`/alerts?severity=${sev}`} className="rounded-md border border-line bg-panel-2 px-2 py-1.5 hover:border-line-strong">
+                <Link key={sev} href={`/alerts?severity=${sev}`} title={`Open ${sev} alerts`} className="min-w-0 rounded-md border border-line bg-panel-2 px-0.5 py-1.5 text-center hover:border-line-strong">
                   <div className={cx("text-xl font-semibold tabular-nums", severityStyle(sev).badge.split(" ")[0])}>
                     {s ? formatNumber(s.alerts.open_by_severity[sev] ?? 0) : <Skeleton className="h-6 w-8" />}
                   </div>
-                  <div className="text-[10px] uppercase tracking-wide text-muted">{sev}</div>
+                  <div className="truncate text-[10px] tracking-tight text-muted">{sev}</div>
                 </Link>
               ))}
             </div>
