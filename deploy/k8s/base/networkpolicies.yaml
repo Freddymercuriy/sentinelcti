@@ -1,6 +1,6 @@
 # Default deny (ingress and egress) for every pod in the namespace, then explicit allows (ARCHITECTURE §4.5).
 #
-#   DNS                     all pods -> kube-dns
+#   DNS                     all pods -> kube-dns, except pods labelled sentinelcti.io/no-dns (darkweb-worker)
 #   ingress controller      -> web:3000, api:8000
 #   web                     -> api:8000
 #   api/worker/beat/jobs    -> postgres:5432, redis:6379, opensearch:9200, vault:8200
@@ -10,6 +10,8 @@
 #                              from `python -m app.cli egress-allowlist`); no SMTP/syslog, no direct internet
 #   media-worker            -> the data stores and the egress proxy:3128 only (image fetch; Module 8 stage 5)
 #   worker                  -> SMTP relay and SIEM syslog/HEC, per destination (TM-21; not proxyable)
+#   darkweb-worker          -> tor:9050, PostgreSQL and Redis only; no DNS, no egress proxy (Module 8 stage 6)
+#   tor                     <- darkweb-worker on 9050 only; -> TCP to public addresses (Tor relays) only
 #
 # Data-store selectors below match in-cluster pods labelled sentinelcti.io/datastore=<name> in any namespace
 # (the dev overlay runs them in this namespace). The prod overlay replaces them with ipBlocks for managed
@@ -22,12 +24,17 @@ spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
 ---
+# Every pod except those labelled sentinelcti.io/no-dns: the darkweb worker must not resolve names at all (an
+# onion name sent to a resolver would leak; it uses socks5h through tor).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-dns
 spec:
-  podSelector: {}
+  podSelector:
+    matchExpressions:
+      - key: sentinelcti.io/no-dns
+        operator: DoesNotExist
   policyTypes: [Egress]
   egress:
     - to:
@@ -180,6 +187,88 @@ spec:
       ports:
         - protocol: TCP
           port: 3128
+---
+# Module 8 stage 6 (onion listings). The darkweb worker reaches the tor SOCKS port and its two data stores, nothing
+# else (it is in no other egress policy and not in allow-dns). PostgreSQL and Redis only: it needs neither
+# OpenSearch nor Vault. The prod overlay replaces the data-store selectors with the managed services' addresses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: darkweb-worker-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: darkweb-worker
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: tor
+      ports:
+        - protocol: TCP
+          port: 9050
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              sentinelcti.io/datastore: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              sentinelcti.io/datastore: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tor-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: tor
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: darkweb-worker
+      ports:
+        - protocol: TCP
+          port: 9050
+---
+# Tor relays listen on arbitrary ports, so tor may open TCP connections to any public address; private, shared
+# (CGNAT), link-local and loopback ranges stay closed (no path into the cluster or the provider network).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tor-egress-internet
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: tor
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 127.0.0.0/8]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["fc00::/7", "fe80::/10", "::1/128"]
+      ports:
+        - protocol: TCP
 ---
 # TM-21: SMTP and syslog cannot traverse an HTTP proxy. Allow them per destination only (replace the
 # placeholder CIDRs with the SMTP relay and the SIEM collector in each overlay; keep them /32 where possible).

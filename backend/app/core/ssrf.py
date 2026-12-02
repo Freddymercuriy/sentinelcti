@@ -4,6 +4,10 @@ Rules: https only (http only when explicitly allowed), no credentials in the URL
 and every resolved address must be publicly routable unless the host is on the admin allowlist
 (``SENTINEL_OUTBOUND_ALLOW_PRIVATE_HOSTS``). Validate at save time *and* right before sending; the egress
 proxy is the second layer against DNS rebinding.
+
+``.onion`` names are refused before any lookup (RFC 7686 section 2: software that does not implement Tor should
+return an error and not query DNS, which would leak the name to the resolver). Only the darkweb worker reaches onion
+services, through Tor (``app.regional.darkweb``).
 """
 
 from __future__ import annotations
@@ -72,6 +76,8 @@ async def system_resolve(host: str) -> list[str]:
 
 async def _check_host(host: str, allowed_private_hosts: Iterable[str] | None, resolve: Resolver | None) -> list[str]:
     host_l = host.lower().rstrip(".")
+    if host_l == "onion" or host_l.endswith(".onion"):  # never looked up, never named in the error either
+        raise UnsafeDestination("onion addresses are never resolved; only the darkweb worker reaches them, over Tor")
     allowed = {h.lower().rstrip(".") for h in (allowed_private_hosts or [])}
     try:
         addresses = await (resolve or system_resolve)(host_l)

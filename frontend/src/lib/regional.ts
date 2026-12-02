@@ -19,6 +19,8 @@ export const SOURCE_KEY_RE = /^[a-z0-9][a-z0-9_]{0,47}$/;
 export const TELEGRAM_USERNAME_RE = /^[A-Za-z0-9_]{5,32}$/;
 export const TELEGRAM_CONNECTORS: readonly RegionalConnector[] = ["telegram_web", "telegram_mtproto"];
 export const ONION_V3_RE = /^http:\/\/[a-z2-7]{56}\.onion\/?$/;
+/** Publication policy locked to "never" (backend app/regional/registry.py LOCKED_POLICY_CONNECTORS; else 409). */
+export const LOCKED_POLICY_CONNECTORS: readonly RegionalConnector[] = ["ransomwarelive", "onion"];
 export const GDELT_FIPS = ["UZ", "KZ", "KG", "TI", "TX"] as const;
 export const SOURCED_KINDS: readonly TermKind[] = ["actor", "campaign"];
 
@@ -90,6 +92,20 @@ export function targetLabel(connector: RegionalConnector): string {
 
 export function isTelegram(connector: string | null | undefined): boolean {
   return TELEGRAM_CONNECTORS.includes(connector as RegionalConnector);
+}
+
+/** Onion leak-site listings (stage 6): read over Tor by the darkweb worker, never published, never sent to an LLM. */
+export function isOnion(connector: string | null | undefined): boolean {
+  return connector === "onion";
+}
+
+export function isPolicyLocked(connector: string | null | undefined): boolean {
+  return LOCKED_POLICY_CONNECTORS.includes(connector as RegionalConnector);
+}
+
+/** The source type a connector requires (Telegram channel, onion site), or null when any type is allowed. */
+export function requiredSourceType(connector: RegionalConnector): "telegram_channel" | "onion_site" | null {
+  return isTelegram(connector) ? "telegram_channel" : isOnion(connector) ? "onion_site" : null;
 }
 
 /** "@name", "name" or "https://t.me/name" -> "name" (private invite links are not accepted here). */

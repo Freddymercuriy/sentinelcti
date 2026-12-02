@@ -13,11 +13,11 @@
    deleted at once, ``contains_personal_data`` is set, every kept item carrying the image goes to ``needs_review``
    (and its incident is published only through the review queue), and nothing goes to any LLM.
 5. **Vision** (optional): only when ``media.enabled`` *and* ``media.vision_enabled`` *and* ``llm.enabled`` are on,
-   no item carrying the image comes from Telegram (the text gate: ``telegram_content_allowed`` with a legal
-   reference opens it), a model host is configured and healthy, the daily call cap is not reached and the single
-   in-flight LLM lock is free. The model sees a copy downscaled to 1024 px (made in the sandbox), never the original.
-   The answer is post-validated against the OCR text (``vision.post_validate``). A failure is a reason code in
-   ``note``.
+   no item carrying the image comes from an onion source (never) or from Telegram (the text gate:
+   ``telegram_content_allowed`` with a legal reference opens it; ``app.regional.llm.gate``), a model host is
+   configured and healthy, the daily call cap is not reached and the single in-flight LLM lock is free. The model
+   sees a copy downscaled to 1024 px (made in the sandbox), never the original. The answer is post-validated against
+   the OCR text (``vision.post_validate``). A failure is a reason code in ``note``.
 
 The PNG of a clean image stays in quarantine until ``stored_until`` (7 days at most; ``purge``). Counters only.
 """
@@ -47,7 +47,7 @@ from app.models.regional import MAX_OCR_TEXT
 from app.regional import dictionary
 from app.regional.llm import budget, lock
 from app.regional.llm.base import ProviderError
-from app.regional.llm.gate import TELEGRAM_GATE_NOTE, telegram_allowed
+from app.regional.llm.gate import llm_gate
 from app.regional.llm.service import DEFAULT_MAX_DAILY_CALLS, model_name
 from app.regional.media import detect, policy, storage
 from app.regional.media.intake import flag_personal
@@ -287,8 +287,9 @@ async def _vision(
         async with maker() as session:
             connectors, countries = await _linked(session, sha256, first_item)
             matcher = await dictionary.get_matcher(session)
-        if any(not telegram_allowed(c, llm_settings) for c in connectors):
-            return None, None, _count(stats, TELEGRAM_GATE_NOTE)  # checked before anything is prepared or called
+        gates = sorted({gate for c in connectors if (gate := llm_gate(c, llm_settings)) is not None})
+        if gates:  # onion (always) or Telegram without the legal gate: checked before anything is prepared or called
+            return None, None, _count(stats, gates[0])
         if provider is None:
             return None, None, _count(stats, "llm_not_configured")
         health = await provider.health()

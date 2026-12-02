@@ -13,7 +13,7 @@ SentinelCTI is an internal SOC platform. It watches external threats against the
 | No profiling of private individuals | No endpoint accepts an arbitrary email, phone number or handle to look up. Module 2 queries *domains*, only verified ones. Module 6 scores only the identifier a user submits to the org's own service, in-line, returning a score + reason codes; identifiers are kept only as keyed HMACs with short retention, never joined across identifiers, and there is no search-by-identifier API. Feed connectors drop email-type indicators. No cross-platform account-discovery integrations. |
 | Lawful basis on every check | A `processing_records` row with NOT NULL `lawful_basis` and `purpose` is written in the same transaction as every check (feed run, HIBP search, ASM scan, identity check, paste watch). Feed runs and exposures reference it through NOT NULL foreign keys, so a check without a basis cannot be stored. |
 | Data minimization and retention | Only fields needed for detection and response are stored (classification per column in DATA_MODEL.md). Raw feed payloads are not persisted; reporter handles are dropped. `retention_policies` + a nightly purge task; audit retention through partition rotation with hash-chain anchors. |
-| Published threat information only (amendment, owner-approved 2026-12-02) | Module 8 (Central Asia threat feed) reads only sources in the admin-approved registry: a `regional_source_profiles` row with a NOT NULL `legal_ref` and approver exists for every regional `feed_sources` row, sources are created disabled, onion candidates are impossible (DB CHECK) and no code path scans, probes, logs into third-party assets or contacts threat actors. Text is masked by `app.core.redact` before it is stored (raw text is never persisted); every collection run writes a `regional_watch` processing record. Telegram content is not sent to any LLM (local or external): `regional_settings.llm.telegram_content_allowed` defaults to false, can only be switched on with a legal reference (audited), and the pipeline's gate needs both the flag and the reference. Classification uses a local model on the host (no cross-border transfer); it sees only stored, masked, truncated text. |
+| Published threat information only (amendment, owner-approved 2026-12-02) | Module 8 (Central Asia threat feed) reads only sources in the admin-approved registry: a `regional_source_profiles` row with a NOT NULL `legal_ref` and approver exists for every regional `feed_sources` row, sources are created disabled, onion candidates are impossible (DB CHECK) and no code path scans, probes, logs into third-party assets or contacts threat actors. Text is masked by `app.core.redact` before it is stored (raw text is never persisted); every collection run writes a `regional_watch` processing record. Telegram content is not sent to any LLM (local or external): `regional_settings.llm.telegram_content_allowed` defaults to false, can only be switched on with a legal reference (audited), and the pipeline's gate needs both the flag and the reference. Classification uses a local model on the host (no cross-border transfer); it sees only stored, masked, truncated text. Onion leak-site listings (Stage 6) are read passively (listing pages only: no login, forms, CAPTCHA, JavaScript or downloads) by the opt-in `darkweb-worker` through Tor only, from addresses the owner types in; their content never reaches any LLM (a gate with no override) and is never published (policy locked to `never`). |
 
 Single tenant: one organization. Multi-tenancy (MSSP) is out of scope; it could be added later with an `org_id` column and Postgres row-level security.
 
@@ -24,7 +24,7 @@ Single tenant: one organization. Multi-tenancy (MSSP) is out of scope; it could 
 | Ingress | NGINX Ingress or Traefik | TLS 1.2+, HSTS, body-size limits, coarse rate limiting, routes `/` → web and `/api` → api | 2 replicas |
 | Web | Next.js (App Router), TypeScript, Tailwind, Recharts | Dark SOC dashboard. Holds no tokens; calls same-origin `/api` with the session cookie; SSE for live updates | Stateless, 2+ replicas |
 | API | FastAPI on uvicorn | OIDC BFF (code + PKCE), server-side sessions, RBAC, CSRF, validation, rate limits, audit, REST `/api/v1`, SSE, STIX export | Stateless, HPA |
-| Workers | Celery 5 | Queues `feeds`, `enrich`, `alerts`, `notify`, `reports`, `maintenance`, `regional` (M8 pulls and pipeline; its own `regional-worker` in Kubernetes), `media` (M8 image analysis; only the opt-in `media-worker`, the one image with Tesseract); idempotent tasks, `acks_late`, retries with jittered backoff | Scale per queue |
+| Workers | Celery 5 | Queues `feeds`, `enrich`, `alerts`, `notify`, `reports`, `maintenance`, `regional` (M8 pulls and pipeline; its own `regional-worker` in Kubernetes), `media` (M8 image analysis; only the opt-in `media-worker`, the one image with Tesseract), `darkweb` (M8 onion listings; only the opt-in `darkweb-worker`, whose one way out is Tor); idempotent tasks, `acks_late`, retries with jittered backoff | Scale per queue |
 | Local LLM (optional, M8) | Ollama on the host (`qwen3.5:9b`) behind `ollama-proxy` (`app/regional/llm/gateway.py`) | Classifies masked regional items; allowlist `POST /api/chat`, `GET /api/tags`, `GET /api/version` only | One host; calls serialized by a Redis lock |
 | Scheduler | Celery Beat | Feed pulls (intel and regional sources alike), HIBP checks, decay/expiry, retention purge, reports, ATT&CK sync | Exactly 1 replica |
 | Redis | Redis 7 | Celery broker, sessions, rate-limit counters, pub/sub for SSE | Sentinel or managed; AOF |
@@ -34,6 +34,7 @@ Single tenant: one organization. Multi-tenancy (MSSP) is out of scope; it could 
 | IdP | Keycloak (dev); corporate IdP in prod (Entra ID, Okta, Google) | OIDC, MFA (TOTP/WebAuthn), role claims | Managed |
 | Vault | HashiCorp Vault (or OpenBao) | KV v2 for infra secrets; Transit for envelope encryption of integration keys and PII fields | HA raft |
 | Egress proxy | Squid or Envoy | FQDN allowlist for all outbound HTTP(S) from workers; access logs to the SIEM | 2 replicas |
+| Tor (optional, M8) | Tor 0.4.9 from Debian trixie (`deploy/tor`) | SOCKS5 proxy for the `darkweb-worker` only: `OnionTrafficOnly` (no clearnet exits), `SafeSocks 1`, client only, no DNS or control port (§3.1e) | 1 replica; compose profile `darkweb`, Kubernetes replicas 0 |
 
 ## 3. Key flows
 
@@ -186,6 +187,65 @@ The API returns only derived fields (`MediaOut`: kind, size, status, masked OCR 
 personal-data flag, whether a quarantined copy exists): no image bytes, URL or path, and no endpoint serves the
 quarantine. The OCR text of a personal-data image is returned to `regional:review` only.
 
+### 3.1e Onion listings (M8, stage 6)
+Some ransomware groups list their claimed victims only on an onion leak site. Stage 6 reads those **listing pages**
+and nothing else, through Tor, under the owner's rules: the owner enters each onion address personally (no address
+is ever searched for, guessed, seeded or proposed: onion candidates stay impossible by DB CHECK), reading is
+passive (no login, CAPTCHA, form, JavaScript, download or link following, and no contact with actors), and
+everything is off by default. Code: `app/regional/darkweb/` (client and isolation check) and
+`app/regional/connectors/onion.py`.
+
+1. **Registry.** An `onion` source needs `regional:configure`, a `legal_ref`, `source_type = onion_site` (else 422)
+   and runs under publication policy `never` (any other value: 409 `publication_policy_locked`, like
+   ransomware.live). Its processing records use `check_type = darkweb_watch`. Before it can be enabled it needs a
+   CSS-selector profile (`item_selector` plus `victim_selector` or `title_selector`; 409 `config_incomplete`), and
+   the owner names the `group` the site belongs to. Enabling is a regional-registry action only: `PATCH /feeds/{key}`
+   refuses it (409 `regional_configure_required`).
+2. **Overlap with ransomware.live** (soft): while an enabled `ransomwarelive` source exists, enabling an onion source
+   returns `warnings` when that source already reports claims of the same group (an item of it names the group as
+   its actor, case-insensitive) or when the onion source names no group (the overlap cannot be checked). The
+   Sources page shows them and the audit row stores them. Enabling still proceeds; the rule is "do not read a site
+   over Tor that the aggregator covers".
+3. **Scheduling.** The scheduler sends onion sources only to `sentinel.darkweb.pull` (queue `darkweb`), which only
+   the `darkweb-worker` consumes; `POST /feeds/{key}/run` does the same. A Redis marker `darkweb:queued:<key>` (set
+   with NX, TTL = the interval, at least 900 s) and the same Celery `expires` keep at most one pull per source in
+   the queue while the worker is stopped; the worker deletes the marker when the task starts. The `regional` pull
+   task refuses onion sources and the darkweb task refuses everything else (the task returns `refused` and runs
+   nothing).
+4. **Client** (`OnionClient`), checks before any socket is opened: the host must be a v3 onion name (56 base32
+   characters; v2, other names, IP literals, ports and user-info are refused first); the proxy must be
+   `SENTINEL_DARKWEB_PROXY_URL = socks5h://host:port` (set on the darkweb worker only; anywhere else the run fails
+   with `TorUnavailable`); only the configured `list_paths` (1–10) are requested (not even robots.txt: the owner's
+   list is the whole scope). httpx is built with that one SOCKS transport and `trust_env=False`, so there is no other
+   route and no clearnet fallback: if Tor is down, the run fails. `socks5h` puts the onion name into the SOCKS5
+   CONNECT request (address type 3) and Tor resolves it; this process never calls `getaddrinfo` (read in the httpx
+   0.28.1, httpcore 1.0.9 and socksio 1.0.0 sources, and tested against a local fake SOCKS server with the resolver
+   patched). One request per onion host per 10 s (Redis slot, as for web sources); 200 only (redirects are refused,
+   never followed); `text/html` only, checked from the headers before the body is read; at most 2 MB, also counted
+   after decompression; no cookies kept or sent; 401/403/407/429/451 fail the run (`AccessBlocked`). Errors name a
+   listed path by its position, never the host or the path, because they reach `feed_runs.error` and the
+   `feed.failed` event.
+5. **Parsing** (selectolax/lexbor, text only): script, style, template, iframe, svg, object, embed and noscript are
+   dropped and no link attribute (href, src, srcset, action) is ever read. A page whose item selector finds nothing
+   but which asks for a password or a CAPTCHA fails the run (`AccessBlocked`); nothing is submitted or solved.
+6. **Reports.** Each listing becomes a claim shaped like a ransomware.live report: the title names the group, never
+   the victim; the claimed victim goes to `claimed_victim` (masked by the sink, shown under the incident's
+   victim-disclosure rule); the listing text is masked with the victim's name replaced by `[claimed victim]`;
+   `is_claim` is true; no URL is stored. The pipeline region-scores the claimed victim with the rest of the text
+   (a victim domain under `.uz` counts).
+7. **Downstream gates.** The LLM gate (`app/regional/llm/gate.py`) keeps onion content from every model with no
+   setting that opens it (`classify_note = onion_gate`; rules only); an image linked to an onion item is never
+   described by the vision model, and no image URL is taken from an onion page. Incidents with an onion source are
+   never published (`publication_never`). The UI marks onion items and incidents with an "Onion" badge and shows
+   no link for them.
+8. **No onion name reaches a DNS resolver.** RFC 7686 §2: software that does not speak Tor should not look `.onion`
+   names up. `app.core.ssrf` refuses them before resolving, so no other component (webhooks, syslog targets, the web
+   fetcher, image intake) can leak an onion name to DNS by accident, and `egress-allowlist` never lists onion hosts.
+9. **Isolation check.** `make darkweb-check` runs `python -m app.regional.darkweb.check` inside the darkweb worker
+   and passes only if a direct TCP connection to 1.1.1.1:443 fails, `example.com` does not resolve, and Tor refuses
+   a clearnet CONNECT (`OnionTrafficOnly`). Run it after every start and every network change (STEP_BY_STEP
+   Step 18).
+
 ### 3.2 Breach exposure (M2)
 1. Beat enqueues `exposure.check_domains` daily.
 2. For each asset with `type='domain'`, `monitor_hibp=true` and `verified_at IS NOT NULL`, the worker writes a processing record (basis `legitimate_interests`, purpose "detect compromised employee credentials").
@@ -265,6 +325,7 @@ Permissions are code-defined, reviewed in PRs, and enforced by a dependency on e
 - Egress allowlist: `services.nvd.nist.gov`, `www.cisa.gov`, `urlhaus-api.abuse.ch`, `mb-api.abuse.ch`, `threatfox-api.abuse.ch`, `otx.alienvault.com`, `haveibeenpwned.com`, `raw.githubusercontent.com` (ATT&CK bundle), `hooks.slack.com`, plus configured SMTP/SIEM/webhook hosts.
 - Module 8: `regional-worker` (queue `regional`) may reach the data stores, DNS and the egress proxy only. Its FQDNs are generated, not hand-kept: `python -m app.cli egress-allowlist` prints the sorted hosts of the **enabled** regional sources (config URL hosts plus `allowed_hosts`) and the fixed API host of an API connector (`api.gdeltproject.org`, `api-pro.ransomware.live`) only while an enabled source uses that connector (least privilege). Regenerate the Squid list after enabling or editing a source; a host missing from it makes that source's runs fail cleanly. A local LLM endpoint, if used in Kubernetes, needs its own egress rule (commented example in `overlays/prod/kustomization.yaml`).
 - Image analysis (Module 8, Stage 5): `media-worker` (queue `media`) may reach the data stores, DNS and the egress proxy only, like `regional-worker`. Its image hosts are the enabled sources' hosts (already in the generated allowlist) plus Telegram's CDN `cdn1.telesco.pe` … `cdn5.telesco.pe`, which `egress-allowlist` adds only while image analysis is on and an enabled `telegram_web` source exists. In Docker Compose it sits on `data` and on its own `media-egress` network (outbound internet, nothing else on it); the decoder and Tesseract children get no environment secrets.
+- Tor (Module 8, Stage 6). The onion path never uses the egress proxy (the FQDN proxy cannot carry Tor, and onion hosts are never listed: `egress-allowlist` prints a comment instead). Docker Compose (profile `darkweb`): `darkweb-worker` sits on the new `internal: true` network `darkweb` with `tor`, plus `data`; it has no `app` network, so it has no internet, api, Keycloak or Mailpit. `tor` sits on `darkweb` and on its own `tor-egress` network (the only one with outbound internet). Docker does not forward DNS on internal-only networks (Docker 26.0 and later, CVE-2024-29018), so the worker cannot resolve public names either. Kubernetes: `darkweb-worker-egress` allows tor:9050, PostgreSQL:5432 and Redis:6379 only; the pod label `sentinelcti.io/no-dns: "true"` takes it out of `allow-dns`, and `dnsPolicy: None` with nameserver 127.0.0.1 makes every lookup fail at once; it finds tor through the service variables `TOR_SERVICE_HOST`/`TOR_SERVICE_PORT` (the Service must exist before the pod starts). `tor-ingress` accepts the darkweb worker only; `tor-egress-internet` allows any TCP port to public IPv4 and IPv6 addresses (RFC 1918, link-local, CGNAT, loopback and ULA excluded). Tor keeps `allow-dns` (a client does not need it; dropping it is a follow-up once tested). The dev overlay builds the worker's data-store URLs from service variables; the prod overlay maps the managed hosts with `hostAliases` (placeholders).
 - Telegram Bot API (Module 8, Stage 3): `api.telegram.org` is added to the generated allowlist only while an enabled `telegram` notification channel exists. The `regional` queue (publication) and the `notify` queue (alerts through a `telegram` channel) both reach it through the egress proxy.
 - Telegram (Module 8, Stage 4). `telegram_web` reads `https://t.me/s/<username>` through the egress proxy like any web source: `t.me` is added to the generated allowlist only while an enabled `telegram_web` source exists. `telegram_mtproto` speaks MTProto (TCP, not HTTP), which the FQDN proxy cannot carry; `egress-allowlist` prints a comment saying so. In Docker Compose the worker reaches Telegram's data centres directly (the compose stack has no egress enforcement). In Kubernetes run it as a separate `telegram-reader` deployment whose NetworkPolicy allows only Telegram's published ranges (https://core.telegram.org/resources/cidr.txt, copied 2026-12-02); `base/networkpolicies.yaml` ends with a commented example. The ranges change, so re-check them before applying (BACKLOG RG-12).
 - Telegram reading guards (`app/regional/telegram`): the client (`GuardedTelegramClient`, Telethon) checks every request against a read-only allowlist before it is sent (`contacts.ResolveUsername`, `channels.GetChannels`, `channels.GetFullChannel`, `messages.GetHistory` on a channel peer, `channels.GetMessages`; the `login` mode adds `auth.SendCode`, `auth.SignIn`, `account.GetPassword`, `auth.CheckPassword`, `auth.LogOut` and `users.GetUsers([self])`). Anything else, including joins, sending, reading participants or contacts, raises `ForbiddenTelegramMethod`. Updates are off (`receive_updates=False`), one client per process plus a Postgres advisory lock (one client per deployment), at most 100 messages per run from the `min_id` cursor, minimum interval 900 s. A flood wait of up to 60 s is slept; a longer one fails the run with `telegram_flood_wait` and sets `feed_sources.next_run_at` so the scheduler skips the source until then. The api_id/api_hash (integration `telegram_mtproto`) and the session string (integration `telegram_session`) are Vault-encrypted and are scrubbed from every error. Invite links are refused (`invite_join_not_implemented`): the reader never joins anything.
@@ -328,9 +389,10 @@ Tags are technique ids (`T1566`, `T1566.001`) validated against `attack_techniqu
 ## 6. Deployment
 - Dev: `docker compose up` runs api, worker, beat, web, postgres, redis, opensearch, Keycloak (realm import with Admin/Analyst/Viewer roles and OTP required), Vault (dev mode; an init script enables Transit), and Mailpit as an SMTP sink.
 - Kubernetes: Kustomize `base` + `overlays/{dev,prod}`.
-  - Deployments: web, api, worker (per queue), regional-worker (queue `regional`, 1 replica), media-worker (queue `media`, image `sentinelcti/media-worker` from the Dockerfile target `media-worker`, a `sentinel-media` RWO volume, replicas 0 until image analysis is enabled, `Recreate`), and beat (1 replica, `Recreate` strategy).
+  - Deployments: web, api, worker (per queue), regional-worker (queue `regional`, 1 replica), media-worker (queue `media`, image `sentinelcti/media-worker` from the Dockerfile target `media-worker`, a `sentinel-media` RWO volume, replicas 0 until image analysis is enabled, `Recreate`), tor (image `sentinelcti/tor` from `deploy/tor`, replicas 0) and darkweb-worker (queue `darkweb`, no DNS, replicas 0; scale tor first), and beat (1 replica, `Recreate` strategy).
 - Compose profile `llm` adds `ollama-proxy` (see 3.1b); without it `SENTINEL_REGIONAL_LLM_URL` stays empty and the regional pipeline classifies with rules only.
 - Compose profile `media` adds `media-worker` (see 3.1d): `docker compose --profile media up -d`. Without it nothing consumes the `media` queue; the media tick then queues nothing while image analysis is off.
+- Compose profile `darkweb` adds `tor` and `darkweb-worker` (see 3.1e): `docker compose --profile darkweb up -d`, then `make darkweb-check`. Without it nothing consumes the `darkweb` queue, and an onion source waits with at most one queued pull.
   - Also: Services, Ingress, NetworkPolicies, PDBs, HPAs, ServiceAccounts for Vault k8s auth, ExternalSecrets.
   - Pod security: `runAsNonRoot`, `readOnlyRootFilesystem`, drop ALL capabilities, `seccompProfile: RuntimeDefault`.
   - Stateful dependencies are expected as managed or operator-run services; the dev overlay runs them in-cluster.
@@ -338,7 +400,7 @@ Tags are technique ids (`T1566`, `T1566.001`) validated against `attack_techniqu
   1. ruff, mypy, pytest (PG + Redis service containers); `backend-ocr`: the real-Tesseract OCR tests with the seven language packs
   2. web lint, type-check, tests, build
   3. Bandit, Semgrep, pip-audit, npm audit
-  4. image build (backend, media-worker, web), Trivy, CycloneDX SBOM
+  4. image build (backend, media-worker, tor, web; the tor image is built and scanned, never started), Trivy, CycloneDX SBOM
   5. kubeconform on rendered manifests
 
 ## 7. Key decisions
@@ -352,6 +414,7 @@ Tags are technique ids (`T1566`, `T1566.001`) validated against `attack_techniqu
 8. **Single tenant.** The brief is one organization; RLS-based tenancy can be added later.
 9. **Local LLM for regional classification, rules as the floor.** The owner chose a local model (Ollama on the host) over a hosted API: no cross-border transfer of collected text, no per-token cost, and the pipeline stays correct without it (rules + template summary). The model only refines; its output is post-validated against the input. A paid fallback (OpenRouter) is undecided (BACKLOG).
 10. **Images are analysed in a separate, sandboxed worker and kept only as derived text.** Untrusted image parsers are a classic exploit surface, so decoding and OCR run only in the opt-in `media-worker`, in rlimited child processes without secrets, on a metadata-free re-encoded copy; the quarantine is never served and is deleted within 7 days. Rejected alternative: decoding in the regional worker (shares its secrets and network) or showing thumbnails in the UI (would serve third-party images and the personal data they may show).
+11. **Onion listings through a dedicated Tor-only worker.** The `darkweb-worker` has no route but Tor (no internet network, no DNS, policies to tor and the data stores only) and Tor itself refuses clearnet destinations (`OnionTrafficOnly`), so a bug in the reader cannot reach the internet directly or leak a name to DNS. Rejected alternatives: Tor as a proxy for the regional worker (it would share that worker's secrets and egress), or a headless browser (runs the site's JavaScript).
 
 ## 8. Non-functional targets (MVP)
 - 1M active IOCs, 50k new per day. NVD changes within 2 h of publication, KEV within 6 h.

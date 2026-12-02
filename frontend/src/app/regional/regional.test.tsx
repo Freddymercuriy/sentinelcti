@@ -589,3 +589,141 @@ describe("Telegram reading (stage 4)", () => {
     expect(within(card).getByText("none")).toBeInTheDocument();
   });
 });
+
+describe("onion listings (stage 6)", () => {
+  const ONION = `http://${"a".repeat(56)}.onion`;
+  const onionSource = {
+    key: "example_onion",
+    name: "Example leak site",
+    connector: "onion",
+    connector_available: true,
+    enabled: false,
+    status: "disabled",
+    reliability: "D",
+    interval_seconds: 3600,
+    config: { base_url: ONION, list_paths: ["/"], group: "ExampleLocker", item_selector: "article", victim_selector: "h2" },
+    lawful_basis: "legitimate_interests",
+    purpose: "Network and information security: regional threat intelligence from published leak-site listings",
+    lia_ref: "LIA-SENTINEL-001",
+    last_run_at: null,
+    last_success_at: null,
+    consecutive_failures: 0,
+    profile: null,
+    last_run: null,
+  } as RegionalSource;
+  const onionItem: RegionalItem = {
+    id: "item-onion",
+    source_key: "example_onion",
+    title: "ExampleLocker leak site claims an attack on an organisation",
+    snippet: "ExampleLocker leak site claims an attack on an organisation. This is an unverified claim.",
+    canonical_url: null,
+    language: null,
+    published_at: "2026-11-30T08:00:00+00:00",
+    fetched_at: "2026-12-01T08:05:00+00:00",
+    last_seen_at: "2026-12-01T08:05:00+00:00",
+    status: "relevant",
+    countries: ["UZ"],
+    category: "ransomware",
+    severity: "high",
+    contains_personal_data: false,
+    redaction_counts: {},
+    incident_id: "inc-onion",
+    is_claim: true,
+    classifier: "rules",
+    classify_note: "onion_gate",
+    connector: "onion",
+    has_media: false,
+    media_count: 0,
+  };
+
+  it("registers an onion source only with the owner warning, the onion_site type and the locked policy", async () => {
+    const { wrap, fetchImpl } = setup(admin, { "GET /regional/sources": [], "POST /regional/sources": onionSource });
+    wrap(<RegionalSourcesPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "New source" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Key"), "example_onion");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Example leak site");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Publication policy"), "auto");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Connector"), "onion");
+    expect(within(dialog).getByRole("note", { name: "Onion source warning" })).toHaveTextContent("Owner approval required");
+    expect(within(dialog).getByLabelText("Source type")).toHaveValue("onion_site");
+    expect(within(dialog).getByLabelText("Source type")).toBeDisabled();
+    expect(within(dialog).getByLabelText("Publication policy")).toHaveValue("never");
+    expect(within(dialog).getByLabelText("Publication policy")).toBeDisabled();
+    await userEvent.type(within(dialog).getByLabelText("Onion address"), "http://short.onion");
+    expect(within(dialog).getByRole("button", { name: "Register" })).toBeDisabled();
+    await userEvent.clear(within(dialog).getByLabelText("Onion address"));
+    await userEvent.type(within(dialog).getByLabelText("Onion address"), ONION);
+    await userEvent.type(within(dialog).getByLabelText("Legal reference"), "LEGAL-ONION-01");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Register" }));
+    await waitFor(() => expect(bodyOf(fetchImpl, "POST", "/regional/sources")).toBeDefined());
+    expect(bodyOf(fetchImpl, "POST", "/regional/sources")).toMatchObject({
+      connector: "onion",
+      config: { base_url: ONION, list_paths: ["/"] },
+      source_type: "onion_site",
+      publication_policy: "never",
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "New source" }));
+    const second = screen.getByRole("dialog");
+    await userEvent.selectOptions(within(second).getByLabelText("Connector"), "onion");
+    await userEvent.selectOptions(within(second).getByLabelText("Connector"), "rss");
+    expect(within(second).getByLabelText("Source type")).toHaveValue("news");
+    expect(within(second).getByLabelText("Source type")).toBeEnabled();
+    expect(within(second).queryByRole("note", { name: "Onion source warning" })).not.toBeInTheDocument();
+  });
+
+  it("is not offered to analysts", async () => {
+    const { wrap } = setup(analyst, { "GET /regional/sources": [onionSource] });
+    wrap(<RegionalSourcesPage />);
+    expect(await screen.findByText("Example leak site")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New source" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Enable" })).not.toBeInTheDocument();
+  });
+
+  it("shows the ransomware.live overlap warning after enabling", async () => {
+    const warning = "The enabled ransomware.live source (rl_central_asia) already reports claims of ExampleLocker.";
+    const { wrap } = setup(admin, {
+      "GET /regional/sources": [onionSource],
+      "POST /regional/sources/example_onion/enable": { ...onionSource, enabled: true, status: "never_run", warnings: [warning] },
+    });
+    wrap(<RegionalSourcesPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Enable" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Example leak site is enabled, with a warning");
+    expect(alert).toHaveTextContent(warning);
+    await userEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("badges onion items and incidents and never links them", async () => {
+    const items = setup(viewer, { "GET /regional/items": { items: [onionItem], next_cursor: null } });
+    const { unmount } = items.wrap(<RegionalItemsPage />);
+    const [row] = (await screen.findAllByRole("row")).slice(1);
+    expect(within(row!).getByText("Onion")).toBeInTheDocument();
+    expect(within(row!).getByText("onion gate")).toBeInTheDocument();
+    // only the app's own incident link: nothing points off the platform
+    expect(within(row!).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/regional/incidents/inc-onion"]);
+    unmount();
+
+    const onionIncident: RegionalIncident = { ...incident, id: "inc-onion", onion: true };
+    const feed = setup(viewer, { "GET /regional/incidents": { items: [onionIncident, globalIncident], next_cursor: null } });
+    const second = feed.wrap(<RegionalIncidentsPage />);
+    await screen.findByRole("link", { name: onionIncident.title });
+    const [onionRow, other] = screen.getAllByRole("row").slice(1);
+    expect(within(onionRow!).getByText("Onion")).toBeInTheDocument();
+    expect(within(other!).queryByText("Onion")).not.toBeInTheDocument();
+    second.unmount();
+
+    const onionDetail: RegionalIncidentDetail = {
+      ...detail,
+      onion: true,
+      items: [{ ...detail.items[0]!, id: "item-onion", canonical_url: null, connector: "onion" }],
+    };
+    const page = setup(viewer, { "GET /regional/incidents/inc-1": onionDetail });
+    page.wrap(<RegionalIncidentPage />);
+    const reports = await screen.findByRole("table", { name: "Reports" });
+    expect(within(reports).getByText("Onion")).toBeInTheDocument();
+    expect(within(reports).queryAllByRole("link").filter((a) => !a.getAttribute("href")?.startsWith("/"))).toEqual([]);
+  });
+});

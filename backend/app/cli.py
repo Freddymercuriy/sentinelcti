@@ -9,7 +9,8 @@
                                output or in the audit log (only name + status).
   egress-allowlist             print the FQDNs the enabled regional sources may reach (one per line, sorted),
                                for the production egress proxy's allowlist (ARCHITECTURE §4.5); "#" lines are
-                               notes (e.g. MTProto needs IP ranges, not FQDNs)
+                               notes (e.g. MTProto needs IP ranges, not FQDNs); onion hosts are never listed
+                               (Tor egress is separate: the tor service and its own NetworkPolicy)
   telegram-login               interactive (owner only, `make telegram-login`): log the Telegram reader account
                                in; phone, code and 2FA password are read with getpass and never shown or stored;
                                only the session is stored (Vault-encrypted integration telegram_session)

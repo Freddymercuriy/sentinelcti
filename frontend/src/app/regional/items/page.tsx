@@ -10,9 +10,9 @@ import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/component
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, humanize } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
-import { TelegramBadge, TelegramLink } from "@/components/regional/IncidentBadges";
+import { OnionBadge, TelegramBadge, TelegramLink } from "@/components/regional/IncidentBadges";
 import { ItemMedia } from "@/components/regional/MediaList";
-import { classifierLabel, isTelegram, redactionSummary } from "@/lib/regional";
+import { classifierLabel, isOnion, isTelegram, redactionSummary } from "@/lib/regional";
 import { REGIONAL_COUNTRIES, REGIONAL_ITEM_STATUSES, type Page, type RegionalCountry, type RegionalItem, type RegionalItemStatus } from "@/lib/types";
 
 export default function RegionalItemsPage() {
@@ -80,8 +80,9 @@ export default function RegionalItemsPage() {
                     <div className="font-medium">{it.title}</div>
                     {it.snippet ? <div className="line-clamp-2 text-xs text-muted">{it.snippet}</div> : null}
                     <div className="mt-0.5 flex flex-wrap gap-2 text-xs text-muted">
-                      {it.canonical_url ? <span className="max-w-md truncate font-mono">{it.canonical_url}</span> : null}
+                      {it.canonical_url && !isOnion(it.connector) ? <span className="max-w-md truncate font-mono">{it.canonical_url}</span> : null}
                       {isTelegram(it.connector) ? <><TelegramBadge /><TelegramLink url={it.canonical_url} /></> : null}
+                      {isOnion(it.connector) ? <OnionBadge /> : null}
                       {isTelegram(it.connector) && it.has_media ? <Badge title="The post had attachments. Files are never downloaded; photos are analysed only while image analysis is on">media</Badge> : null}
                       {it.is_claim ? <Badge title="Unverified claim by a threat actor">claim</Badge> : null}
                       {it.contains_personal_data ? <Badge title="Personal data was masked before storage">{redactionSummary(it.redaction_counts) || "masked"}</Badge> : null}

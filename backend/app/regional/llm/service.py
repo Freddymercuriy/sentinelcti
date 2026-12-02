@@ -2,7 +2,8 @@
 
 ``refine`` returns a ``Refinement``: a post-validated result, or ``None`` with a reason code. The model is called
 only when **all** hold: LLM enabled in settings; a provider configured (``SENTINEL_REGIONAL_LLM_URL``) and healthy
-(reachable, model present; checked once per service instance); the item passes the Telegram gate; the daily call
+(reachable, model present; checked once per service instance); the item passes the gates of
+``app.regional.llm.gate`` (onion content never, Telegram content only with the owner's legal flag); the daily call
 cap is not reached; the single in-flight lock is free within the call timeout. Any failure (timeout, invalid
 answer, provider down) is a reason code; the caller keeps the rules result. Reason codes and counters never carry
 text from the item.
@@ -23,7 +24,7 @@ from app.config import get_settings
 from app.regional.dictionary import Matcher
 from app.regional.llm import budget, cache, lock
 from app.regional.llm.base import ClassifyInput, ClassifyOutput, LLMProvider, ProviderError
-from app.regional.llm.gate import TELEGRAM_GATE_NOTE, telegram_allowed
+from app.regional.llm.gate import llm_gate
 from app.regional.llm.ollama import OllamaProvider
 from app.regional.llm.validate import Validated, post_validate
 
@@ -105,8 +106,8 @@ class LlmService:
     async def refine(
         self, session: AsyncSession, inp: ClassifyInput, *, connector: str, now: dt.datetime
     ) -> Refinement:
-        if not telegram_allowed(connector, self.settings):
-            return self._note(TELEGRAM_GATE_NOTE)  # checked first: no health check, cache lookup or call at all
+        if (gate := llm_gate(connector, self.settings)) is not None:
+            return self._note(gate)  # checked first (onion: always): no health check, cache lookup or call at all
         if (reason := await self.unavailable()) is not None:
             return self._note(reason)
         assert self.provider is not None

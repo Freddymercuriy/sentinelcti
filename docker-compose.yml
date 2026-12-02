@@ -17,6 +17,11 @@
 #   media-egress  media-worker (profile "media" only): outbound internet for the image fetch and nothing else
 #         (no api, keycloak or mailpit on it); with `data` for postgres/redis. Image analysis also has to be
 #         switched on in the app (Regional settings, media card); see docs/STEP_BY_STEP.md.
+#   darkweb  tor, darkweb-worker (profile "darkweb" only)  internal: the darkweb worker reaches tor:9050 and nothing
+#         else outside `data`; it has no `app` network, so no route to the internet and no DNS for outside names
+#         (Docker Engine >= 26.0 does not forward them for containers on internal networks only; `make darkweb-check`
+#         proves it). Onion listings, Module 8 stage 6; see docs/STEP_BY_STEP.md.
+#   tor-egress  tor (profile "darkweb" only): outbound internet to Tor relays, nothing else on it.
 name: sentinelcti
 
 x-backend: &backend
@@ -366,6 +371,62 @@ services:
       retries: 5
       start_period: 20s
 
+  # Module 8 stage 6: onion listings (opt-in profile "darkweb": `docker compose --profile darkweb up -d`).
+  # tor: Debian trixie's tor package (deploy/tor), non-root, read-only root filesystem, DataDirectory on a tmpfs.
+  # SOCKS 9050 with OnionTrafficOnly (clearnet hosts refused) and SafeSocks 1; no DNSPort, no ControlPort. Its
+  # SOCKS port is reachable on the internal `darkweb` network only; `tor-egress` is its own way out to Tor relays.
+  tor:
+    image: sentinelcti/tor:dev
+    build:
+      context: ./deploy/tor
+    profiles: [darkweb]
+    restart: "no"
+    user: "10050:10050"
+    read_only: true
+    tmpfs:
+      - /var/lib/tor:size=64m,uid=10050,gid=10050,mode=0700
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [darkweb, tor-egress]
+    mem_limit: 256m
+    pids_limit: 64
+
+  # darkweb-worker: consumes the `darkweb` queue only (sentinel.darkweb.pull: onion sources and nothing else) and
+  # reaches onion services only through tor (SENTINEL_DARKWEB_PROXY_URL, socks5h: Tor resolves the names). Networks:
+  # `darkweb` and `data`, both internal; no `app` network. `make darkweb-check` asserts that a direct connection and
+  # DNS both fail inside it and that Tor refuses clearnet hosts.
+  darkweb-worker:
+    <<: *backend
+    profiles: [darkweb]
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app
+      - worker
+      - -Q
+      - darkweb
+      - --hostname=darkweb@%h
+      - --concurrency=1
+      - --loglevel=INFO
+    environment:
+      <<: *backend-env
+      SENTINEL_DARKWEB_PROXY_URL: socks5h://tor:9050
+      # It parses pages from hostile sites and never calls Vault: no token (vault is on `data`, like postgres)
+      SENTINEL_VAULT_TOKEN: ""
+    networks: [darkweb, data]
+    mem_limit: 512m
+    pids_limit: 128
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      tor: { condition: service_started }
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d darkweb@$$HOSTNAME --timeout 10 >/dev/null"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 20s
+
   # Module 8: allowlisting HTTP forwarder to the host's Ollama (app/regional/llm/gateway.py). Opt-in profile
   # "llm"; host networking because Ollama listens on the host's loopback only. Containers cannot pull, delete,
   # create or push models through it (403), bodies are capped at 6 MB (vision input of image analysis), nothing is
@@ -491,6 +552,10 @@ networks:
   media-egress: {}
   data:
     internal: true
+  # Module 8 stage 6 (profile "darkweb"): tor + darkweb-worker only; internal, no route out.
+  darkweb:
+    internal: true
+  tor-egress: {}
 
 volumes:
   pgdata: {}

@@ -110,6 +110,14 @@ async def configure_feed(
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     if changes.get("enabled") and source.module != "intel" and not connector_available(source.connector):
         raise ApiError(409, "connector_unavailable", "This source's connector is not available in this release")
+    if changes.get("enabled") and source.connector in feed_tasks.DARKWEB_CONNECTORS:
+        # onion sources are enabled only through POST /regional/sources/{key}/enable (regional:configure), which also
+        # runs the ransomware.live overlap check
+        raise ApiError(
+            409,
+            "regional_configure_required",
+            "Onion sources are enabled on the Regional sources page (regional:configure), not here",
+        )
     if changes.get("enabled") and source.module == "regional":
         ensure_runnable(source.connector, dict(source.config or {}))
         await ensure_logged_in(session, source.connector)
@@ -150,8 +158,13 @@ async def run_feed_now(
         details={"trigger": "manual"},
     )
     try:
-        enqueue = feed_tasks.enqueue_regional_pull if source.module == "regional" else feed_tasks.enqueue_pull
-        await asyncio.to_thread(enqueue, key, "manual", principal.user_id)
+        if source.connector in feed_tasks.DARKWEB_CONNECTORS:  # the darkweb worker only (Tor), never another queue
+            await feed_tasks.enqueue_darkweb_pull(
+                key, "manual", principal.user_id, hold_seconds=source.interval_seconds
+            )
+        else:
+            enqueue = feed_tasks.enqueue_regional_pull if source.module == "regional" else feed_tasks.enqueue_pull
+            await asyncio.to_thread(enqueue, key, "manual", principal.user_id)
     except Exception:
         await session.rollback()
         logger.warning("could not enqueue a manual feed run", extra={"source_key": key}, exc_info=True)

@@ -16,7 +16,10 @@ import {
   sourceKeyError,
   sourceRefError,
   summarySourceLabel,
+  isOnion,
+  isPolicyLocked,
   isTelegram,
+  requiredSourceType,
   targetError,
   telegramMessageLink,
   vulnHref,
@@ -155,5 +158,19 @@ describe("telegram helpers", () => {
     expect(isTelegram("telegram_mtproto")).toBe(true);
     expect(isTelegram("rss")).toBe(false);
     expect(isTelegram(null)).toBe(false);
+  });
+});
+
+describe("onion helpers (stage 6)", () => {
+  it("recognizes onion sources, the locked policies and the required source types", () => {
+    expect(isOnion("onion")).toBe(true);
+    expect(isOnion("rss")).toBe(false);
+    expect(isOnion(undefined)).toBe(false);
+    expect(isPolicyLocked("onion")).toBe(true);
+    expect(isPolicyLocked("ransomwarelive")).toBe(true);
+    expect(isPolicyLocked("telegram_web")).toBe(false);
+    expect(requiredSourceType("onion")).toBe("onion_site");
+    expect(requiredSourceType("telegram_mtproto")).toBe("telegram_channel");
+    expect(requiredSourceType("html")).toBeNull();
   });
 });

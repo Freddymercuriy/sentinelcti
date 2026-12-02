@@ -16,6 +16,8 @@ resources:
   - worker.yaml
   - regional-worker.yaml
   - media-worker.yaml
+  - tor.yaml
+  - darkweb-worker.yaml
   - beat.yaml
   - jobs.yaml
   - services.yaml
@@ -48,4 +50,7 @@ images:
     newTag: 0.1.0
   - name: sentinelcti-media-worker
     newName: registry.example.com/sentinelcti/media-worker
+    newTag: 0.1.0
+  - name: sentinelcti-tor
+    newName: registry.example.com/sentinelcti/tor
     newTag: 0.1.0

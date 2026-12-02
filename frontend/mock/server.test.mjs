@@ -83,6 +83,24 @@ describe("mock API", () => {
     expect(enable.status).toBe(409);
     expect((await enable.json()).error.code).toBe("connector_unavailable");
 
+    // stage 6: onion sources need the onion_site type, keep the policy locked to never and warn about ransomware.live
+    const onion = {
+      key: "example_onion", name: "Example leak site", connector: "onion", reliability: "D", source_type: "onion_site",
+      legal_ref: "LEGAL-ONION-01", country_focus: ["UZ"], config: { base_url: `http://${"a".repeat(56)}.onion`, list_paths: ["/"] },
+    };
+    expect((await post("/api/v1/regional/sources", { ...onion, publication_policy: "auto" }, csrf_token)).status).toBe(409);
+    expect((await post("/api/v1/regional/sources", { ...onion, source_type: "news" }, csrf_token)).status).toBe(422);
+    const created = await post("/api/v1/regional/sources", onion, csrf_token).then((r) => r.json());
+    expect(created.profile.publication_policy).toBe("never");
+    expect(created.connector_available).toBe(true);
+    const incomplete = await post("/api/v1/regional/sources/example_onion/enable", undefined, csrf_token);
+    expect((await incomplete.json()).error.code).toBe("config_incomplete");
+    const profile = { ...onion.config, group: "ExampleLocker", item_selector: "article", victim_selector: "h2" };
+    await fetch(`${base}/api/v1/regional/sources/example_onion`, { method: "PATCH", headers: { "content-type": "application/json", "x-csrf-token": csrf_token }, body: JSON.stringify({ config: profile }) });
+    const enabled = await post("/api/v1/regional/sources/example_onion/enable", undefined, csrf_token).then((r) => r.json());
+    expect(enabled.enabled).toBe(true);
+    expect(enabled.warnings[0]).toContain("example_leaksite_monitor");
+
     const settings = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
     // publishing and image analysis have their own endpoints: the full PUT refuses them
     const { updated_by: _u, updated_at: _t, publishing: _pub, media: _media, ...body } = settings;

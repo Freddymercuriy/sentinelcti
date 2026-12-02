@@ -252,7 +252,7 @@ Indexes: (ts), (target_type, target_id), (actor_id, ts).
 | consecutive_failures | int | |
 | next_run_at | timestamptz NULL | "not before" (migration 0004): set when a run fails with a known retry time (a Telegram flood wait); the scheduler skips the source until then; a successful run clears it |
 
-Each source has its own cursor, schedule, runs, processing records and advisory lock (the lock key is the first 8 bytes of `sha256("sentinel:feed-source:" + key)` as a signed int8). Runs of `module = 'regional'` sources record `check_type = 'regional_watch'`.
+Each source has its own cursor, schedule, runs, processing records and advisory lock (the lock key is the first 8 bytes of `sha256("sentinel:feed-source:" + key)` as a signed int8). Runs of `module = 'regional'` sources record `check_type = 'regional_watch'`, except `onion` sources (Module 8 Stage 6), which record `darkweb_watch`.
 
 ### feed_runs — I
 `id`, `source_id` FK, `processing_record_id` FK **NOT NULL**, `trigger` (`schedule` | `manual`), `triggered_by` NULL, `started_at`, `finished_at`, `status` (`running` | `success` | `partial` | `failed`), counters (`fetched`, `created`, `updated`, `rejected`, `allowlisted`), `error` (sanitized, ≤ 2 KB).

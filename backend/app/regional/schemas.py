@@ -111,6 +111,9 @@ class RegionalSourceOut(BaseModel):
     consecutive_failures: int
     profile: SourceProfileOut | None
     last_run: FeedRunOut | None
+    # soft warnings of an enable request (an onion source whose group an enabled ransomware.live source already
+    # reports); empty everywhere else
+    warnings: list[str] = Field(default_factory=list)
 
 
 class SourceCreate(_Body):
@@ -379,6 +382,7 @@ class IncidentOut(BaseModel):
     first_seen_at: dt.datetime
     last_seen_at: dt.datetime
     telegram: bool = False  # at least one report comes from a Telegram connector
+    onion: bool = False  # at least one report comes from an onion leak-site listing (never published, never to an LLM)
 
 
 class IncidentItemOut(BaseModel):

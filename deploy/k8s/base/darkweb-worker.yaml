@@ -1,0 +1,112 @@
+# Module 8 stage 6 (onion listings): Celery worker for the `darkweb` queue only (sentinel.darkweb.pull: onion
+# sources and nothing else). It reads leak-site listing pages through the tor Service and has no other way out:
+#
+# * NetworkPolicies (networkpolicies.yaml): egress to tor:9050, PostgreSQL and Redis only. The label
+#   sentinelcti.io/no-dns keeps it out of allow-dns, so it cannot reach kube-dns either.
+# * dnsPolicy None with nameserver 127.0.0.1 (nothing listens there): every name lookup fails at once. The tor
+#   Service is found through the service environment variables (enableServiceLinks; TOR_SERVICE_HOST/PORT are
+#   set only for Services that exist before the pod starts) and SENTINEL_DARKWEB_PROXY_URL uses socks5h, so Tor
+#   resolves the onion names. If the variables are missing, the URL keeps the literal "$(...)" and every onion
+#   run fails (the client refuses it); it never falls back to a direct connection.
+# * The data-store URLs in sentinel-app-secrets must therefore not need DNS either: the dev overlay builds them
+#   from the postgres/redis service variables, the prod overlay maps the managed hosts with hostAliases.
+#
+# Off by default like the compose profile `darkweb`: replicas 0. Turn on tor first, then this worker (overlay
+# patch or `kubectl scale`), and enable onion sources only with the owner's approval (docs/STEP_BY_STEP.md). Check
+# the isolation with `kubectl -n sentinelcti exec deploy/darkweb-worker -- python -m app.regional.darkweb.check`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: darkweb-worker
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: darkweb-worker
+spec:
+  replicas: 0
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: darkweb-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinelcti
+        app.kubernetes.io/component: darkweb-worker
+        sentinelcti.io/no-dns: "true"
+    spec:
+      serviceAccountName: sentinel-darkweb
+      automountServiceAccountToken: false
+      enableServiceLinks: true
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [127.0.0.1]
+      # acks_late + reject_on_worker_lost: an unfinished pull is redelivered; one run reads at most 10 pages.
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: sentinelcti-backend
+          imagePullPolicy: IfNotPresent
+          args:
+            - celery
+            - --app=app.workers.celery_app
+            - worker
+            - --queues=darkweb
+            - --hostname=darkweb-worker@%h
+            - --concurrency=1
+            - --loglevel=INFO
+          envFrom:
+            - configMapRef:
+                name: sentinel-config
+            - secretRef:
+                name: sentinel-app-secrets
+          env:
+            # Service environment variables of the tor Service (no DNS in this pod).
+            - name: SENTINEL_DARKWEB_PROXY_URL
+              value: socks5h://$(TOR_SERVICE_HOST):$(TOR_SERVICE_PORT)
+            # It parses pages from hostile sites and never calls Vault (no projected token, SA not bound either).
+            - name: SENTINEL_VAULT_TOKEN
+              value: ""
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          # Listing pages are capped at 2 MB; one page at a time.
+          resources:
+            requests:
+              cpu: 50m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - celery --app=app.workers.celery_app inspect ping --destination="darkweb-worker@$(hostname)" --timeout=10
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            timeoutSeconds: 30
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi

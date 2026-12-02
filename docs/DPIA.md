@@ -82,6 +82,7 @@ flowchart LR
 | HIBP | Independent source (not a processor) | Receives only verified domain names and the API key | Australia (service operator) | Personal data flows *to* the controller; the request carries no personal data, so no Chapter V transfer by the controller |
 | abuse.ch, OTX, NVD, CISA, MISP communities, MITRE | Independent sources | Receive API keys and time cursors only | Switzerland, US, community | No personal data exported |
 | Module 8 sources: registry RSS/HTML sites, GDELT DOC API, ransomware.live PRO API | Independent sources | Receive a query or a time window (ransomware.live: the API key); nothing about data subjects | Per source; GDELT US, ransomware.live EU (to be confirmed) | Personal data flows *to* the controller and is masked before storage; no Chapter V transfer by the controller |
+| Module 8 onion leak sites (Stage 6), read through Tor | Not a party: criminal operators whose listings are read passively | One GET per configured listing path through a Tor circuit; no login, form, cookie, message or payment, nothing about data subjects or the organisation | Unknown (onion services) | Nothing is sent to them; masked organisation-level claims flow *to* the controller |
 | Telegram Bot API (`api.telegram.org`), Module 8 publishing (Stage 3) | Platform that carries the posts; recipients are the channel's audience | The rendered post (masked text about incidents at organisations; sector + country unless the victim may be named) and the bot token; nothing is read back except message ids | Telegram's infrastructure (outside the EEA; DPO to confirm) | Disclosure to the public by design: only masked, organisation-level content (contact data and identifiers masked). Off by default (`publishing.enabled`) |
 | Local LLM (Ollama `qwen3.5:9b` on the platform host, through `ollama-proxy`) | Internal component, not a processor | Stored, masked, truncated item text (≤ 4000 characters); never Telegram content without the recorded legal basis | The platform host | No transfer: classification never leaves the host. A hosted fallback (OpenRouter) is undecided and would need this table, a DPA and a transfer assessment first |
 
@@ -401,6 +402,43 @@ design keeps text, not images, and keeps people's documents away from any model:
   whether the vision switch may be turned on (DA-12).
 - Retention: files 7 d (strict), derived rows 180 d and sooner once no item refers to the image (table in §5).
   Still open: DA-12, L7 for Telegram images.
+
+Module 8, Stage 6 (2026-12-03): onion leak-site listings. Some ransomware groups list the organisations they claim
+to have attacked only on an onion site. The reader turns those listing pages into unverified claims about
+organisations, like the ransomware.live claims of Stage 2. Leak sites exist to publish stolen data, so the design
+keeps the stolen data itself out of the platform:
+- **Owner decision (BRIEF guardrail-1 amendment).** The owner enters every onion address personally; no address is
+  searched for, guessed, seeded or proposed (onion candidates are impossible by DB CHECK). A source needs
+  `regional:configure` and a `legal_ref` (audited), is created disabled, and runs only while the operator starts
+  compose profile `darkweb` (Kubernetes: replicas 0). Reading is passive: listing pages only; no login, CAPTCHA,
+  form, JavaScript, download or link following, and actors are never contacted.
+- **Lawful basis.** Art. 6(1)(f), the same purpose as the other regional reports; each run writes a processing
+  record `darkweb_watch` ("Network and information security: regional threat intelligence from published
+  leak-site listings", the platform LIA, `LIA-SENTINEL-001` by default). The LIA should name leak-site listings
+  explicitly (DA-12).
+- **Minimisation.** Per listing only the claimed victim (an organisation; masked by `redact_text` and shown only to
+  `regional:review` unless the incident's `victim_disclosure` is `named`), the date, the group (the actor the owner
+  configured) and a masked snippet in which the victim's name is replaced by `[claimed victim]` are stored. The page
+  itself is never stored; no file, archive, image or "proof" sample is ever downloaded (only `text/html` up to
+  2 MB is read, tested), no link on the page is read, and the item keeps no URL. E-mail addresses, phone numbers,
+  card and identity numbers in a listing are masked before storage (tested with a listing that quotes a contact
+  address and a phone number).
+- **No LLM, no publication.** Onion content never reaches any model, local or external, and no setting can change
+  that (`classify_note = onion_gate`, tested end to end); an image linked to an onion item is never described by the
+  vision model. Onion sources are locked to publication policy `never`, and an incident with an onion report is
+  never posted. The claims are internal corroboration for analysts only, labelled as unverified claims.
+- **Security of processing (Art. 32).** The darkweb worker parses hostile pages without JavaScript, has no route but
+  Tor (no internet network, no DNS, no Vault token), and never names the site in errors; onion names never reach a
+  DNS resolver anywhere in the platform (THREAT_MODEL AC-18).
+- **Residual risks.** (1) A listing may name a person (a sole trader, a doctor, an employee quoted as a contact)
+  or describe the stolen data; names are not detected, only contact data and identifiers are masked, so such text
+  can stay for 180 days in the masked snippet visible to `regional:read`. Mitigations: listing text is short (the
+  snippet is cut to 1000 characters), the victim's name is replaced, and nothing is published or sent to a model.
+  (2) The claim may be false (actors exaggerate or list wrong victims): it is stored and shown as an unverified
+  claim and is never published. (3) Reading criminal sites may raise local-law questions in the five countries and
+  where the platform runs: the lawyer's view is needed before the first source is enabled (the `legal_ref`).
+- Retention as other regional items (180 d) and incidents (365 d). Still open: DA-12, the local-law question
+  above, the LIA update.
 
 ---
 

@@ -479,6 +479,15 @@ async def test_the_same_image_on_a_web_and_a_telegram_item_stays_behind_the_gate
     assert vision.calls == [] and (await reload(session, RegionalMedia, sha)).note == "telegram_gate"
 
 
+async def test_an_image_shared_with_an_onion_item_never_reaches_the_llm(session):
+    await set_media(session, vision=True, llm=True, telegram_allowed=True)  # no setting opens the onion gate
+    _, sha = await fetched_image(session)
+    await web_item(session, urls=[], key="onion_example", connector="onion", media_sha256=[sha])
+    vision = FakeVision()
+    await process.process_media(sha, ocr=ocr_returning(CLEAN_OCR), vision=vision, now=NOW, lock_wait=0)
+    assert vision.calls == [] and (await reload(session, RegionalMedia, sha)).note == "onion_gate"
+
+
 async def test_a_vision_failure_is_a_reason_code_and_counted(session):
     await set_media(session, vision=True, llm=True)
     _, sha = await fetched_image(session)

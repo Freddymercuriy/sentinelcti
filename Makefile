@@ -24,7 +24,7 @@ KUBECONFORM_FLAGS := -strict -summary -kubernetes-version $(K8S_VERSION) -ignore
 	-schema-location default \
 	-schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
-.PHONY: help gen-env up down clean logs ps build migrate seed bootstrap attack-sync load-secrets telegram-login telegram-logout regional-smoke e2e totp psql \
+.PHONY: help gen-env up down clean logs ps build migrate seed bootstrap attack-sync load-secrets telegram-login telegram-logout regional-smoke darkweb-check e2e totp psql \
 	test lint fmt typecheck k8s-render k8s-validate actionlint tools
 
 help: ## List targets
@@ -86,6 +86,12 @@ telegram-logout: .env ## Log the Telegram reader session out and delete the stor
 regional-smoke: .env ## Send ONE test post to the Telegram feed channel (needs CONFIRM=yes)
 	@if [ "$(CONFIRM)" != "yes" ]; then echo "refused: this posts to the real Telegram channel; run make regional-smoke CONFIRM=yes"; exit 2; fi
 	$(COMPOSE) run --rm --no-deps worker python -m app.cli regional-smoke --confirm yes
+
+# Module 8 stage 6 (onion listings), owner only: needs `docker compose --profile darkweb up -d` first. Inside the
+# running darkweb-worker it asserts that a direct TCP connection to 1.1.1.1:443 fails, that DNS for example.com fails
+# and that Tor refuses a clearnet host (OnionTrafficOnly). Contacts no onion service. Never run by CI or tests.
+darkweb-check: .env ## Prove the darkweb worker has no clearnet path (needs the darkweb profile running)
+	$(COMPOSE) --profile darkweb exec -T darkweb-worker python -m app.regional.darkweb.check
 
 e2e: .env ## Scripted OIDC + TOTP login, RBAC and Vault checks against the running stack
 	cd backend && $(UV) run --frozen python ../scripts/e2e_login.py

@@ -100,6 +100,21 @@ async def test_unresolvable_host_is_rejected():
         await validate_url("https://nope.invalid/", resolve=failing_resolver)
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["http://" + "a" * 56 + ".onion/", "https://" + "a" * 56 + ".ONION./feed", "https://onion/", "https://x.onion/"],
+)
+async def test_onion_names_are_refused_without_a_lookup(url):
+    async def never(host: str) -> list[str]:
+        raise AssertionError("an onion name must never reach a resolver")
+
+    with pytest.raises(UnsafeDestination, match="never resolved") as info:
+        await validate_url(url, allow_http=True, resolve=never)
+    assert "a" * 56 not in str(info.value)
+    with pytest.raises(UnsafeDestination, match="never resolved"):
+        await validate_host_port("a" * 56 + ".onion", 443, resolve=never)
+
+
 async def test_host_port_validation_for_tcp_targets():
     target = await validate_host_port("siem.example.com", 6514, resolve=resolver("34.1.2.3"))
     assert (target.host, target.port) == ("siem.example.com", 6514)

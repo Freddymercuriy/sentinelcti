@@ -217,7 +217,14 @@ async def process_one(session: AsyncSession, item_id: uuid.UUID, ctx: Context) -
     # 3 region
     region = score_region(
         ctx.matcher,
-        texts=[item.title, item.snippet, *(i["value"] for i in found.iocs), *found.mentions],
+        # the claimed victim counts too: claim sources (ransomware.live, onion listings) keep it out of title/snippet
+        texts=[
+            item.title,
+            item.snippet,
+            *([item.claimed_victim] if item.claimed_victim else []),
+            *(i["value"] for i in found.iocs),
+            *found.mentions,
+        ],
         url=item.canonical_url,
         source_type=source_type,
         country_focus=list(profile.country_focus or []) if profile else [],

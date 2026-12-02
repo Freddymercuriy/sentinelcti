@@ -733,6 +733,8 @@ export interface RegionalSource {
   consecutive_failures: number;
   profile: RegionalSourceProfile | null;
   last_run: FeedRun | null;
+  /** Soft warnings of an enable request: an onion source whose group an enabled ransomware.live source reports. */
+  warnings?: string[];
 }
 export interface RegionalSourceCreate {
   key: string;
@@ -909,6 +911,8 @@ export interface RegionalIncident {
   last_seen_at: IsoDateTime;
   /** At least one report comes from a Telegram connector. */
   telegram: boolean;
+  /** At least one report comes from an onion leak-site listing (stage 6): never published, never sent to an LLM. */
+  onion?: boolean;
 }
 /** One report of an incident (masked fields only). */
 export interface RegionalIncidentItem {

@@ -38,9 +38,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-OutcomeStatus = Literal["success", "partial", "failed", "disabled", "missing_key", "locked", "not_found"]
-# processing_records.check_type per feed_sources.module (Module 8 runs are "regional_watch")
+# "refused": a worker that must not run this source's connector (e.g. an onion source outside the darkweb worker)
+OutcomeStatus = Literal["success", "partial", "failed", "disabled", "missing_key", "locked", "not_found", "refused"]
+# processing_records.check_type per feed_sources.module (Module 8 runs are "regional_watch"; onion: "darkweb_watch")
 CHECK_TYPE_BY_MODULE = {"intel": "feed_ingest", "regional": "regional_watch"}
+CHECK_TYPE_BY_CONNECTOR = {"onion": "darkweb_watch"}
 TRIGGERS = ("schedule", "manual")
 MAX_ERROR_LENGTH = 500
 MAX_BACKOFF_SECONDS = 7 * 86400  # a source-requested back-off (e.g. Telegram FLOOD_WAIT) is capped at a week
@@ -142,7 +144,8 @@ async def _run(
     await _close_abandoned_runs(session, source.id, now)
     record = await open_record(
         session,
-        check_type=CHECK_TYPE_BY_MODULE.get(source.module, "feed_ingest"),
+        check_type=CHECK_TYPE_BY_CONNECTOR.get(source.connector)
+        or CHECK_TYPE_BY_MODULE.get(source.module, "feed_ingest"),
         subject_type="feed_source",
         subject_ref=key,
         basis=basis,

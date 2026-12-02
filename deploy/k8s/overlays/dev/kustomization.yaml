@@ -41,6 +41,9 @@ images:
   - name: registry.example.com/sentinelcti/media-worker
     newName: sentinelcti/media-worker
     newTag: dev
+  - name: registry.example.com/sentinelcti/tor
+    newName: sentinelcti/tor
+    newTag: dev
 patches:
   - target:
       kind: Deployment
@@ -69,6 +72,37 @@ patches:
         name: ignored
   # Image analysis stays off (replicas 0, as in the base) until enabled; to run it in dev:
   #   kubectl -n sentinelcti scale deployment/media-worker --replicas=1
+  # Onion listings (Module 8 stage 6) stay off as well (tor and darkweb-worker: replicas 0); with the owner's
+  # approval: kubectl -n sentinelcti scale deployment/tor --replicas=1, then deployment/darkweb-worker. The darkweb
+  # worker has no DNS, so its data-store URLs are built from the service variables of the postgres and redis
+  # Services (they exist before the worker is scaled up) and the passwords in sentinel-datastore-secrets; they
+  # replace the host-name URLs of sentinel-app-secrets for this pod only.
+  - target:
+      kind: Deployment
+      name: darkweb-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SENTINEL_DB_APP_PASSWORD
+          valueFrom:
+            secretKeyRef: { name: sentinel-datastore-secrets, key: SENTINEL_DB_APP_PASSWORD }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef: { name: sentinel-datastore-secrets, key: REDIS_PASSWORD }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SENTINEL_DATABASE_URL
+          value: postgresql+asyncpg://sentinel_app:$(SENTINEL_DB_APP_PASSWORD)@$(POSTGRES_SERVICE_HOST):$(POSTGRES_SERVICE_PORT)/sentinel
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SENTINEL_REDIS_URL
+          value: redis://:$(REDIS_PASSWORD)@$(REDIS_SERVICE_HOST):$(REDIS_SERVICE_PORT)/0
   - target:
       kind: PersistentVolumeClaim
       name: sentinel-media

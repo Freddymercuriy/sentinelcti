@@ -10,10 +10,17 @@ Telegram sources (``telegram_web``, ``telegram_mtproto``) use source type ``tele
 stored (409 ``telegram_not_logged_in``); its ``invite_approval_ref`` (an owner approval for a private invite link) can
 only be set through these ``regional:configure`` routes and is audited with the config.
 
-Locked publication policy: sources whose connector is listed in ``LOCKED_POLICY_CONNECTORS`` (``ransomwarelive``)
-run under ``never`` until the legal review of the provider's terms is done: their items are internal corroboration
-only. Any other policy answers 409 ``publication_policy_locked``. Keyed connectors get ``requires_key`` and their
-integration name (the key itself lives in ``integrations``, Vault-encrypted, set through ``PUT /integrations``).
+Locked publication policy: sources whose connector is listed in ``LOCKED_POLICY_CONNECTORS`` (``ransomwarelive``
+until the legal review of the provider's terms is done; ``onion`` always) run under ``never``: their items are
+internal corroboration only. Any other policy answers 409 ``publication_policy_locked``. Keyed connectors get
+``requires_key`` and their integration name (the key itself lives in ``integrations``, Vault-encrypted, set through
+``PUT /integrations``).
+
+Onion sources (stage 6): created only here (``regional:configure``, with a ``legal_ref``) from an address the owner
+entered; never seeded as candidates. Source type ``onion_site``, publication ``never``, lawful-basis purpose and
+processing-record type ``darkweb_watch``, default family ``leaksite:<group>``. Enabling one is a soft check against
+ransomware.live: ``onion_overlap_warnings`` warns (and the API audits the warning) when an enabled ransomwarelive
+source already reports the same group, because a site the aggregator covers should not also be read over Tor.
 """
 
 from __future__ import annotations
@@ -22,14 +29,21 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.config import get_settings
 from app.core.privacy import SYSTEM_PURPOSES
 from app.feeds.status import configured_integrations
-from app.models import FeedSource, RegionalSettings, RegionalSourceCandidate, RegionalSourceProfile, utcnow
+from app.models import (
+    FeedSource,
+    RegionalItem,
+    RegionalSettings,
+    RegionalSourceCandidate,
+    RegionalSourceProfile,
+    utcnow,
+)
 from app.models.regional import COUNTRIES, DEFAULT_PUBLICATION_POLICY_BY_RELIABILITY
 from app.regional.connector_configs import GDELT_FIPS, ConfigError, check_enable, validate_source_config
 
@@ -46,8 +60,15 @@ PROFILE_FIELDS = (
     "notes",
 )
 SOURCE_FIELDS = ("name", "reliability", "interval_seconds", "lia_ref")
-LOCKED_POLICY_CONNECTORS = frozenset({"ransomwarelive"})
+# connector -> why its sources may never be published (409 publication_policy_locked otherwise)
+LOCKED_POLICY_REASONS = {
+    "ransomwarelive": "until the legal review of the provider's terms is done",
+    "onion": "leak-site listings read over Tor are never published",
+}
+LOCKED_POLICY_CONNECTORS = frozenset(LOCKED_POLICY_REASONS)
 LOCKED_POLICY = "never"
+ONION_CONNECTORS = frozenset({"onion"})
+ONION_SOURCE_TYPE = "onion_site"
 KEYED_CONNECTORS = {"ransomwarelive": "ransomwarelive"}  # connector -> integration name
 TELEGRAM_CONNECTORS = frozenset({"telegram_web", "telegram_mtproto"})
 TELEGRAM_SOURCE_TYPE = "telegram_channel"
@@ -59,6 +80,8 @@ LOGIN_INTEGRATIONS = {"telegram_mtproto": ("telegram_mtproto", "telegram_session
 def check_source_type(connector: str, source_type: str | None) -> None:
     if connector in TELEGRAM_CONNECTORS and source_type is not None and source_type != TELEGRAM_SOURCE_TYPE:
         raise ApiError(422, "validation_error", f"Telegram sources must use source_type '{TELEGRAM_SOURCE_TYPE}'")
+    if connector in ONION_CONNECTORS and source_type is not None and source_type != ONION_SOURCE_TYPE:
+        raise ApiError(422, "validation_error", f"Onion sources must use source_type '{ONION_SOURCE_TYPE}'")
 
 
 def locked_policy(connector: str, requested: str | None) -> str | None:
@@ -70,7 +93,7 @@ def locked_policy(connector: str, requested: str | None) -> str | None:
             409,
             "publication_policy_locked",
             "Sources of this connector are internal corroboration only: publication policy must stay 'never' "
-            "until the legal review of the provider's terms is done",
+            f"({LOCKED_POLICY_REASONS[connector]})",
         )
     return LOCKED_POLICY
 
@@ -91,6 +114,46 @@ async def ensure_logged_in(session: AsyncSession, connector: str) -> None:
             "telegram_not_logged_in",
             "Store the Telegram API credentials (make load-secrets) and log in (make telegram-login) first",
         )
+
+
+async def onion_overlap_warnings(session: AsyncSession, source: FeedSource) -> list[str]:
+    """Soft check before an onion source is enabled: does an enabled ransomwarelive source already cover it?
+
+    ransomware.live aggregates leak-site claims, and a site the aggregator covers should not also be read over Tor.
+    The group is "covered" when an item of an enabled ransomwarelive source names it as its actor (case-insensitive).
+    Without a configured ``group`` the overlap cannot be checked; that is a warning too. Enabling still proceeds.
+    """
+    if source.connector not in ONION_CONNECTORS:
+        return []
+    aggregators = list(
+        (
+            await session.execute(
+                select(FeedSource.id, FeedSource.key)
+                .where(FeedSource.connector == "ransomwarelive", FeedSource.enabled.is_(True))
+                .order_by(FeedSource.key)
+            )
+        ).all()
+    )
+    if not aggregators:
+        return []
+    keys = ", ".join(key for _, key in aggregators)
+    group = " ".join(str((source.config or {}).get("group") or "").split())
+    if not group:
+        return [
+            f"An enabled ransomware.live source ({keys}) may already cover this leak site. Set config.group so the "
+            "overlap can be checked, and do not read a site over Tor that the aggregator already covers."
+        ]
+    actors = await session.scalars(
+        select(func.unnest(RegionalItem.actors))
+        .where(RegionalItem.source_id.in_([source_id for source_id, _ in aggregators]))
+        .distinct()
+    )
+    if group.casefold() in {str(actor).casefold() for actor in actors}:
+        return [
+            f"The enabled ransomware.live source ({keys}) already reports claims of {group}. Its leak site should "
+            "not also be read over Tor: disable this source unless the aggregator misses its listings."
+        ]
+    return []
 
 
 async def get_settings_row(session: AsyncSession) -> RegionalSettings:
@@ -115,6 +178,8 @@ def default_family(key: str, connector: str, config: dict[str, Any]) -> str:
             return host[:64]
     if connector in TELEGRAM_CONNECTORS and config.get("username"):
         return f"telegram:{config['username']}".lower()[:64]
+    if connector in ONION_CONNECTORS and config.get("group"):
+        return f"leaksite:{config['group']}".lower()[:64]
     return key
 
 
@@ -154,8 +219,8 @@ async def create_source(
 ) -> tuple[FeedSource, RegionalSourceProfile]:
     if await session.scalar(select(FeedSource.id).where(FeedSource.key == key)) is not None:
         raise ApiError(409, "conflict", "A feed source with this key already exists")
-    check_source_type(connector, source_type)
     cleaned = await checked_config(connector, config)
+    check_source_type(connector, source_type)
     publication_policy = locked_policy(connector, publication_policy) or publication_policy
     if publication_policy is None and connector in TELEGRAM_CONNECTORS:
         publication_policy = TELEGRAM_DEFAULT_POLICY
@@ -171,7 +236,7 @@ async def create_source(
         reliability=reliability,
         interval_seconds=interval_seconds,
         lawful_basis="legitimate_interests",
-        purpose=SYSTEM_PURPOSES["regional_watch"],
+        purpose=SYSTEM_PURPOSES["darkweb_watch" if connector in ONION_CONNECTORS else "regional_watch"],
         lia_ref=lia_ref or get_settings().default_lia_ref,
         requires_key=integration_name is not None,
         integration_name=integration_name,

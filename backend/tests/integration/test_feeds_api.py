@@ -227,9 +227,12 @@ async def test_built_in_feeds_come_first_then_other_sources_by_name_and_module_f
     assert (await viewer.get("/api/v1/feeds", params={"module": "other"})).status_code == 422
 
 
-async def test_regional_sources_need_a_registered_connector_to_be_enabled_here_too(make_client, session):
+async def test_regional_sources_need_a_registered_connector_to_be_enabled_here_too(make_client, session, monkeypatch):
+    from app.feeds import base
     from tests.helpers.regional_factories import make_regional_source
 
+    base.load_plugins()
+    monkeypatch.delitem(base.CONNECTORS, "onion")  # every connector is registered since stage 6: pretend one is not
     await make_regional_source(session, "onion_site", connector="onion", enabled=False)
     await make_regional_source(session, "cert_page", connector="html", enabled=False)
     await session.commit()
