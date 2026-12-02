@@ -2,6 +2,7 @@
 
 Worker:  celery -A app.workers.celery_app worker -Q default,feeds,alerts,notify,reports,maintenance,regional
 Media:   celery -A app.workers.celery_app worker -Q media   (the media worker image only: Tesseract, quarantine volume)
+Darkweb: celery -A app.workers.celery_app worker -Q darkweb (the darkweb worker only: Tor proxy, no other egress)
 Beat:    celery -A app.workers.celery_app beat   (exactly one replica)
 
 Tasks live in ``app/<pkg>/tasks.py`` (auto-imported). Each module may export ``BEAT_SCHEDULE`` (a dict
@@ -19,8 +20,9 @@ from celery import Celery
 from app.config import get_settings
 from app.core.discovery import import_app_modules
 
-# "media" is consumed only by the media worker (compose profile "media"): image analysis, Module 8 stage 5
-QUEUES = ("default", "feeds", "alerts", "notify", "reports", "maintenance", "regional", "media")
+# "media" is consumed only by the media worker (compose profile "media"): image analysis, Module 8 stage 5.
+# "darkweb" is consumed only by the darkweb worker (compose profile "darkweb"): onion listings over Tor, stage 6.
+QUEUES = ("default", "feeds", "alerts", "notify", "reports", "maintenance", "regional", "media", "darkweb")
 TASK_ROUTES = {
     "sentinel.feeds.*": {"queue": "feeds"},
     "sentinel.exposure.*": {"queue": "feeds"},
@@ -31,6 +33,7 @@ TASK_ROUTES = {
     "sentinel.maintenance.*": {"queue": "maintenance"},
     "sentinel.regional.*": {"queue": "regional"},
     "sentinel.media.*": {"queue": "media"},
+    "sentinel.darkweb.*": {"queue": "darkweb"},
 }
 
 _settings = get_settings()

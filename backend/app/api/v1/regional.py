@@ -52,7 +52,7 @@ from app.models.regional import RegionalPublication
 from app.regional import dictionary, registry
 from app.regional.llm import budget
 from app.regional.llm import service as llm_service
-from app.regional.llm.gate import TELEGRAM_CONNECTORS
+from app.regional.llm.gate import ONION_CONNECTORS, TELEGRAM_CONNECTORS
 from app.regional.media import policy as media_policy
 from app.regional.publish import policy as publish_policy
 from app.regional.publish import render as publish_render
@@ -258,9 +258,11 @@ async def _set_enabled(session: AsyncSession, principal: Principal, key: str, en
     source, _ = await registry.get_regional_source(session, key)
     if enabled and not connector_available(source.connector):
         raise ApiError(409, "connector_unavailable", "This source's connector is not available in this release")
+    warnings: list[str] = []
     if enabled:
         registry.ensure_runnable(source.connector, dict(source.config or {}))
         await registry.ensure_logged_in(session, source.connector)
+        warnings = await registry.onion_overlap_warnings(session, source)  # soft: enabling still proceeds
     if source.enabled != enabled:
         source.enabled = enabled
         await audit.record(
@@ -269,10 +271,12 @@ async def _set_enabled(session: AsyncSession, principal: Principal, key: str, en
             actor=principal,
             target_type="feed_source",
             target_id=key,
-            details={"connector": source.connector},
+            details={"connector": source.connector, **({"warnings": warnings} if warnings else {})},
         )
     await session.commit()
-    return await _describe_one(session, source)
+    out = await _describe_one(session, source)
+    out.warnings = warnings
+    return out
 
 
 @router.post("/sources/{key}/enable", response_model=RegionalSourceOut)
@@ -805,24 +809,31 @@ async def list_incidents(
     if len(rows) > limit:
         rows = rows[:limit]
         next_cursor = created_cursor(rows[-1].last_seen_at, rows[-1].id)
-    telegram = await _telegram_incidents(session, [r.id for r in rows])
+    flags = await _incident_flags(session, [r.id for r in rows])
     return Page[IncidentOut](
-        items=[IncidentOut.model_validate(r).model_copy(update={"telegram": r.id in telegram}) for r in rows],
+        items=[IncidentOut.model_validate(r).model_copy(update=flags.get(r.id, {})) for r in rows],
         next_cursor=next_cursor,
     )
 
 
-async def _telegram_incidents(session: AsyncSession, incident_ids: list[uuid.UUID]) -> set[uuid.UUID]:
-    """Ids among ``incident_ids`` with at least one report from a Telegram connector."""
+async def _incident_flags(session: AsyncSession, incident_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, bool]]:
+    """``{"telegram", "onion"}`` flags of ``incident_ids`` that have at least one report from such a connector."""
     if not incident_ids:
-        return set()
+        return {}
     rows = await session.execute(
-        select(RegionalItem.incident_id)
+        select(RegionalItem.incident_id, FeedSource.connector)
         .join(FeedSource, FeedSource.id == RegionalItem.source_id)
-        .where(RegionalItem.incident_id.in_(incident_ids), FeedSource.connector.in_(TELEGRAM_CONNECTORS))
+        .where(
+            RegionalItem.incident_id.in_(incident_ids),
+            FeedSource.connector.in_([*TELEGRAM_CONNECTORS, *ONION_CONNECTORS]),
+        )
         .distinct()
     )
-    return {incident_id for incident_id in rows.scalars() if incident_id is not None}
+    flags: dict[uuid.UUID, dict[str, bool]] = {}
+    for incident_id, connector in rows.all():
+        if incident_id is not None:
+            flags.setdefault(incident_id, {})["onion" if connector in ONION_CONNECTORS else "telegram"] = True
+    return flags
 
 
 async def _incident_or_404(session: AsyncSession, incident_id: uuid.UUID, *, lock: bool = False) -> RegionalIncident:
@@ -872,7 +883,8 @@ async def _incident_detail(
         known = {cve_id: bool(kev) for cve_id, kev in found.all()}
     show_victim = incident.victim_disclosure == "named" or "regional:review" in principal.permissions
     base = IncidentOut.model_validate(incident).model_dump() | {
-        "telegram": any(item.connector in TELEGRAM_CONNECTORS for item in items)
+        "telegram": any(item.connector in TELEGRAM_CONNECTORS for item in items),
+        "onion": any(item.connector in ONION_CONNECTORS for item in items),
     }
     return IncidentDetailOut(
         **base,
@@ -992,7 +1004,7 @@ async def review_queue(
         next_cursor = created_cursor(rows[-1].last_seen_at, rows[-1].id)
     ids = [r.id for r in rows]
     facts = await publisher.incident_facts(session, ids)
-    telegram = await _telegram_incidents(session, ids)
+    flags = await _incident_flags(session, ids)
     auto_llm_summary = publisher.auto_llm_summary(await registry.get_settings_row(session))
     posted = set(
         (
@@ -1009,7 +1021,7 @@ async def review_queue(
     for incident in rows:
         f = facts[incident.id]
         grades = [s.reliability for s in f.sources.values()] + (["A"] if incident.global_critical else [])
-        base = IncidentOut.model_validate(incident).model_dump() | {"telegram": incident.id in telegram}
+        base = IncidentOut.model_validate(incident).model_dump() | flags.get(incident.id, {})
         items.append(
             ReviewItemOut(
                 **base,

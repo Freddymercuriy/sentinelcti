@@ -152,11 +152,42 @@ def _safe(url: str) -> str:
     return redact_url(url)
 
 
+def has_challenge_marker(content: bytes) -> bool:
+    """A recognizable challenge/CAPTCHA interstitial in the first 16 KiB of a body."""
+    head = content[:16384].lower()
+    return any(marker in head for marker in _CHALLENGE_MARKERS)
+
+
 def looks_like_challenge(response: FetchResult | Response) -> bool:
     if response.headers.get("cf-mitigated", "").lower() == "challenge":
         return True
-    head = response.content[:16384].lower()
-    return any(marker in head for marker in _CHALLENGE_MARKERS)
+    return has_challenge_marker(response.content)
+
+
+async def wait_for_slot(redis: Any, key: str, interval: float, *, clock: Clock, sleep: Sleep) -> None:
+    """Reserve the next request slot under ``key`` (``max(now, last slot + interval)``) and sleep until it.
+
+    An optimistic ``WATCH``/``MULTI`` transaction, so two workers never use one host closer together than
+    ``interval`` seconds. Shared by ``SourceFetcher`` and the onion client (``app.regional.darkweb.client``).
+    """
+    slot = 0.0
+    while True:
+        async with redis.pipeline(transaction=True) as pipe:
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                last = float(raw) if raw is not None else 0.0
+                now = clock()
+                slot = max(now, last + interval)
+                pipe.multi()
+                pipe.set(key, repr(slot), ex=int(interval + max(0.0, slot - now)) + 60)
+                await pipe.execute()
+                break
+            except WatchError:
+                continue
+    wait = slot - clock()
+    if wait > 0:
+        await sleep(wait)
 
 
 @dataclass
@@ -274,25 +305,9 @@ class SourceFetcher:
     # ------------------------------------------------------------------ host spacing
 
     async def _wait_for_slot(self, host: str) -> None:
-        key = f"regional:fetch:host:{host}"
-        slot = 0.0
-        while True:
-            async with self.redis.pipeline(transaction=True) as pipe:
-                try:
-                    await pipe.watch(key)
-                    raw = await pipe.get(key)
-                    last = float(raw) if raw is not None else 0.0
-                    now = self.clock()
-                    slot = max(now, last + self.interval)
-                    pipe.multi()
-                    pipe.set(key, repr(slot), ex=int(self.interval + max(0.0, slot - now)) + 60)
-                    await pipe.execute()
-                    break
-                except WatchError:
-                    continue
-        wait = slot - self.clock()
-        if wait > 0:
-            await self.sleep(wait)
+        await wait_for_slot(
+            self.redis, f"regional:fetch:host:{host}", self.interval, clock=self.clock, sleep=self.sleep
+        )
 
     # ------------------------------------------------------------------ robots.txt
 

@@ -19,8 +19,13 @@ One strict pydantic model per connector (unknown keys are refused). Rules:
   ``https://t.me/joinchat/<hash>``) that is accepted only together with ``invite_approval_ref``, the reference of the
   owner's recorded approval for that channel. Joining is not implemented: such a source fails its runs with
   ``invite_join_not_implemented`` (BACKLOG);
-* ``onion``: a v3 ``http://<56 base32>.onion`` address and up to 10 list paths. Never resolved here (DNS for
-  .onion would leak the lookup); onion sources are never seeded as candidates.
+* ``onion`` (stage 6): a v3 ``http://<56 base32>.onion`` address the owner entered, 1-10 distinct list paths (one
+  leading slash, RFC 3986 path/query characters only), the optional ``group`` the site belongs to and a selector
+  profile like ``html`` (``list_selector``, ``item_selector``, ``victim_selector``, ``title_selector``,
+  ``date_selector``, ``summary_selector``, ``date_formats``) plus ``max_bytes``, ``max_items`` and
+  ``min_interval_seconds`` (>= 5 s between two requests). ``check_enable`` requires ``item_selector`` and a victim
+  or title selector. Never resolved here (DNS for .onion would leak the lookup); onion sources are never seeded as
+  candidates (DB CHECK) and their addresses are never searched for or derived.
 
 The config is never a place for credentials: keys that look like secrets are refused (connector credentials live in
 ``integrations`` as write-only secrets). Error messages name the field and the rule, never the submitted value.
@@ -64,6 +69,18 @@ _MORE_SECRET_KEYS = re.compile(r"(authorization|cookie|session|header)", re.I)
 Selector = Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=r"^[^\r\n\x00]+$")]
 Hostname = Annotated[str, StringConstraints(strip_whitespace=True, max_length=253, pattern=HOSTNAME_PATTERN)]
 DateFormat = Annotated[str, StringConstraints(min_length=2, max_length=40, pattern=r"^[^\r\n\x00]*%[^\r\n\x00]*$")]
+# An onion list path: one leading slash (``//`` would leave the host), then RFC 3986 path and query characters (no
+# whitespace, backslash or fragment). The onion client checks the same rule again before every request.
+ListPath = Annotated[
+    str,
+    StringConstraints(
+        max_length=200, pattern=r"^/(?:[A-Za-z0-9._~!$&'()*+,;=:@%?-][A-Za-z0-9._~!$&'()*+,;=:@%/?-]*)?$"
+    ),
+]
+# The actor an onion site belongs to, as the owner names it (letters of any script, digits, space and . _ -).
+GroupName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=2, max_length=64, pattern=r"^[\w][\w .-]*$")
+]
 _EMPTY_DOC = LexborHTMLParser("<html><body></body></html>")
 
 
@@ -221,9 +238,32 @@ class TelegramMtprotoConfig(_Strict):
 
 class OnionConfig(_Strict):
     base_url: str = Field(pattern=ONION_V3_PATTERN)
-    list_paths: list[Annotated[str, StringConstraints(max_length=200, pattern=r"^/[^\s]*$")]] = Field(
-        min_length=1, max_length=10
+    list_paths: list[ListPath] = Field(min_length=1, max_length=10)
+    group: GroupName | None = None
+    list_selector: Selector | None = None
+    item_selector: Selector | None = None
+    victim_selector: Selector | None = None
+    title_selector: Selector | None = None
+    date_selector: Selector | None = None
+    summary_selector: Selector | None = None
+    date_formats: list[DateFormat] | None = Field(default=None, max_length=5)
+    max_bytes: int | None = Field(default=None, ge=1024, le=MAX_FETCH_BYTES)
+    max_items: int | None = Field(default=None, ge=1, le=200)
+    min_interval_seconds: float | None = Field(default=None, ge=5, le=3600)
+
+    @field_validator("list_paths")
+    @classmethod
+    def _paths(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("list paths must be distinct")
+        return value
+
+    @field_validator(
+        "list_selector", "item_selector", "victim_selector", "title_selector", "date_selector", "summary_selector"
     )
+    @classmethod
+    def _selector(cls, value: str | None) -> str | None:
+        return _compile_selector(value)
 
 
 CONFIG_MODELS: dict[str, type[_Strict]] = {
@@ -305,7 +345,10 @@ async def validate_source_config(
     return cleaned
 
 
-ENABLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {"html": ("item_selector", "link_selector", "title_selector")}
+ENABLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
+    "html": ("item_selector", "link_selector", "title_selector"),
+    "onion": ("item_selector",),
+}
 
 
 def check_enable(connector: str, config: dict[str, Any]) -> None:
@@ -313,5 +356,7 @@ def check_enable(connector: str, config: dict[str, Any]) -> None:
     missing = [name for name in ENABLE_REQUIREMENTS.get(connector, ()) if not config.get(name)]
     if connector == "html" and config.get("fetch_article") and not config.get("article_selector"):
         missing.append("article_selector")
+    if connector == "onion" and not (config.get("victim_selector") or config.get("title_selector")):
+        missing.append("victim_selector or title_selector")
     if missing:
         raise ConfigError(f"{', '.join(missing)}: required before this source can be enabled")

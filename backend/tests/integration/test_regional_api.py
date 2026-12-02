@@ -146,6 +146,10 @@ async def test_patch_updates_profile_and_config_and_resets_the_cursor(make_clien
 
 
 async def test_enabling_needs_a_registered_connector(make_client, session, monkeypatch):
+    from app.feeds import base
+
+    base.load_plugins()
+    monkeypatch.delitem(base.CONNECTORS, "onion")  # every connector is registered since stage 6: pretend one is not
     admin = await make_client("admin")
     onion = RSS | {
         "key": "example_onion",
@@ -499,6 +503,7 @@ async def test_settings_read_and_replace(make_client, session):
         SETTINGS | {"llm": SETTINGS["llm"] | {"max_daily_calls": 20_001}},
         SETTINGS | {"llm": SETTINGS["llm"] | {"provider": "openai"}},
         SETTINGS | {"llm": SETTINGS["llm"] | {"model": "qwen 3; rm -rf"}},
+        SETTINGS | {"llm": SETTINGS["llm"] | {"onion_content_allowed": True}},  # the onion gate has no switch
         SETTINGS | {"extra": 1},
     ):
         assert (await admin.put("/api/v1/regional/settings", json=broken)).status_code == 422

@@ -12,8 +12,12 @@ An enabled ``telegram`` notification channel (alerts or the stage 3 publications
 ``api.telegram.org``. While image analysis is on (stage 5, ``regional_settings.media.enabled``) an enabled
 ``telegram_web`` source adds Telegram's CDN hosts ``cdn1``-``cdn5.telesco.pe`` (the media worker fetches post photos
 there); images of ``rss``/``html`` sources come from their config and ``allowed_hosts`` hosts, which are listed
-anyway. Disabled sources contribute nothing; ``.onion`` hosts never go through the
-egress proxy (Tor is a separate, not yet built path) and are left out.
+anyway. Disabled sources contribute nothing.
+
+``.onion`` hosts are never listed: onion sources (stage 6) are read only by the darkweb worker through the ``tor``
+service, whose egress is separate (Tor relays on the internet; its own NetworkPolicy, not this proxy). The darkweb
+worker itself may reach nothing but ``tor:9050`` and the data stores. While an onion source is enabled,
+``egress_comments`` says so in a comment line, so an operator does not look for its host in the list.
 """
 
 from __future__ import annotations
@@ -65,15 +69,26 @@ MTPROTO_COMMENT = (
 )
 
 
+ONION_COMMENT = (
+    "# onion: onion sources are read only by the darkweb worker through the tor service (Tor egress has its own "
+    "NetworkPolicy); their hosts never go through this proxy and are not listed (ARCHITECTURE 4.5)"
+)
+
+
 async def egress_comments(session: AsyncSession) -> list[str]:
-    """Comment lines for egress that an FQDN list cannot express (enabled MTProto sources)."""
-    mtproto = await session.scalar(
-        select(FeedSource.id)
+    """Comment lines for egress that an FQDN list cannot express (enabled MTProto or onion sources)."""
+    rows = await session.scalars(
+        select(FeedSource.connector)
         .where(
             FeedSource.module == "regional",
             FeedSource.enabled.is_(True),
-            FeedSource.connector == "telegram_mtproto",
+            FeedSource.connector.in_(("telegram_mtproto", "onion")),
         )
-        .limit(1)
+        .distinct()
     )
-    return [MTPROTO_COMMENT] if mtproto is not None else []
+    connectors = set(rows)
+    return [
+        comment
+        for connector, comment in (("telegram_mtproto", MTPROTO_COMMENT), ("onion", ONION_COMMENT))
+        if connector in connectors
+    ]

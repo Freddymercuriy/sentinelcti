@@ -14,7 +14,7 @@ dependencies = [
   "alembic>=1.13",
   "redis>=5.0",
   "celery[redis]>=5.4",
-  "httpx>=0.27",
+  "httpx[socks]>=0.28.1",  # socks: socksio, for the Tor SOCKS5 proxy of the onion connector (socks5h since 0.28.0)
   "pyjwt[crypto]>=2.9",
   "cryptography>=43",
   "stix2>=3.0.1",
@@ -40,6 +40,7 @@ dev = [
   "pytest-cov>=5",
   "asgi-lifespan>=2.1",
   "pyotp>=2.9",
+  "pyyaml>=6.0",  # deploy tests parse docker-compose.yml and the Kubernetes manifests (already locked via uvicorn)
   "ruff>=0.6",
   "mypy>=1.11",
 ]

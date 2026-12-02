@@ -2,7 +2,8 @@
 
 Inputs, per country (``*`` = region-wide, e.g. actor terms; it adds to every country):
 
-* the stage-1 dictionary matcher over the stored title, snippet and the extracted IOC values and mentions
+* the stage-1 dictionary matcher over the stored title, snippet, masked claimed victim (stage 6: claim sources keep
+  the victim out of title and snippet) and the extracted IOC values and mentions
   (country names, cities, ``.uz``/``.kz``/``.kg``/``.tj``/``.tm`` hosts and TLDs, organizations, actors,
   campaigns; ``keyword`` terms never count);
 * the item URL's TLD: ``URL_TLD_WEIGHT`` (15) for that country. National media publish everything under their TLD,

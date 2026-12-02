@@ -27,6 +27,7 @@ _EMPTY_IS_NONE = (
     "smtp_username",
     "outbound_proxy_url",
     "regional_llm_url",
+    "darkweb_proxy_url",
 )
 
 
@@ -160,6 +161,15 @@ class Settings(BaseSettings):
     regional_media_decode_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     regional_media_ocr_timeout_seconds: float = Field(default=120.0, gt=0, le=600)
     regional_tesseract_cmd: str = "tesseract"
+    # Onion listings (Module 8 stage 6, app.regional.darkweb; the darkweb worker only). The Tor SOCKS5 proxy as
+    # socks5h://host:port (names are resolved inside Tor). Set on the darkweb worker only: anywhere else an onion run
+    # fails (there is no other transport and no clearnet fallback). The User-Agent is a generic browser string so the
+    # reader does not name the organisation to a leak site; onion circuits are slow, hence the long timeout; the
+    # spacing applies between two requests to one onion host.
+    darkweb_proxy_url: str | None = None
+    darkweb_user_agent: str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
+    darkweb_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
+    darkweb_min_host_interval_seconds: float = Field(default=10.0, ge=1, le=3600)
 
     @field_validator(*_EMPTY_IS_NONE, mode="before")
     @classmethod
