@@ -177,7 +177,7 @@ Configuration per channel type:
 | webhook | `{url}` | HMAC signing key; requests carry `X-Sentinel-Timestamp` and `X-Sentinel-Signature: sha256=hex(HMAC(key, ts + "." + body))` |
 | syslog_cef | `{host, port, protocol: tcp|tls|udp}` | — |
 | splunk_hec | `{url, index?, sourcetype?}` | HEC token |
-| telegram | `{chat_id, regional_feed?}`: `chat_id` is a channel `@username` or its `-100…` id; `regional_feed: true` makes it receive Module 8 posts and digests (default false: alerts only) | bot token from @BotFather (`<bot id>:<key>`). Saving checks it with the Bot API: `getMe`, `getChat` (must be a channel) and `getChatMember` (the bot must be an administrator with `can_post_messages`, or the creator); 422 with the reason (`Telegram rejected the bot token (401 Unauthorized)`, `chat not found: …`, `the bot is not an administrator of the channel…`, `…cannot post: enable its 'Post messages' right`). The token is never returned, logged or audited |
+| telegram | `{chat_id, regional_feed?}`: `chat_id` is a channel `@username` or its `-100…` id; `regional_feed: true` makes it receive Module 8 posts and digests (default false: alerts only) | bot token from @BotFather (`<bot id>:<key>`). Saving, and `POST /channels/{id}/test` before its test message, check it with the Bot API: `getMe`, `getChat` (must be a channel) and `getChatMember` (the bot must be an administrator with `can_post_messages`, or the creator); 422 with the reason (`Telegram rejected the bot token (401 Unauthorized)`, `chat not found: …`, `the bot is not an administrator of the channel…`, `…cannot post: enable its 'Post messages' right`). The token is never returned, logged or audited |
 
 ### Reports
 | Endpoint | Permission | Notes |

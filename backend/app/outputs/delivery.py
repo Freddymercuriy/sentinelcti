@@ -63,12 +63,14 @@ async def channel_secret(channel: NotificationChannel) -> str | None:
     return await crypto.decrypt_secret(channel.secret_ciphertext, context=channel_context(channel.id))
 
 
-async def send_via_channel(channel: NotificationChannel, message: Message) -> SendOutcome:
-    """Decrypt the secret, build the channel and send. Never raises: errors come back sanitized."""
+async def send_via_channel(channel: NotificationChannel, message: Message, *, test: bool = False) -> SendOutcome:
+    """Decrypt the secret, build the channel and send (``test``: the channel test, which may check the destination
+    first). Never raises: errors come back sanitized."""
     secret: str | None = None
     try:
         secret = await channel_secret(channel)
-        await build_channel(channel.type, channel.config, secret).send(message)
+        built = build_channel(channel.type, channel.config, secret)
+        await (built.send_test(message) if test else built.send(message))
     except Exception as exc:
         return SendOutcome(False, sanitize_error(exc, secrets=[secret, str(channel.config.get("url") or "")]))
     return SendOutcome(True)

@@ -146,6 +146,20 @@ async def test_alert_send_uses_html_and_raises_on_errors():
 
 
 @respx.mock
+async def test_channel_test_checks_the_bot_before_sending():
+    token = random_token()
+    routes = mock_api(respx.mock, token, getChatMember=ok({"status": "member", "user": ME}))
+    send = respx.post(f"{API_BASE}/bot{token}/sendMessage").mock(return_value=ok({"message_id": 5}))
+    channel = TelegramChannel({"chat_id": CHAT}, token)
+    with pytest.raises(ChannelConfigError, match="not an administrator"):
+        await channel.send_test(sample_message())
+    assert send.call_count == 0
+    routes["getChatMember"].mock(return_value=ok(ADMIN))
+    await channel.send_test(sample_message())
+    assert send.call_count == 1
+
+
+@respx.mock
 async def test_the_token_never_leaks_from_exceptions_logs_or_redaction(caplog):
     token = random_token()
     key = token.split(":")[1]

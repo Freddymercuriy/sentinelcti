@@ -249,6 +249,14 @@ class TelegramChannel(Channel):
             raise ChannelConfigError("telegram channels require a bot token")
         await check_bot_can_post(secret, config.chat_id)
 
+    async def send_test(self, message: Message) -> None:
+        """The channel test repeats the save-time checks first, so it reports "not an administrator" or "cannot
+        post" precisely instead of a bare 403 from sendMessage."""
+        if not self.secret:
+            raise ChannelConfigError("telegram channel has no bot token")
+        await check_bot_can_post(self.secret, str(self.config.get("chat_id") or ""))
+        await self.send(message)
+
     async def send_text(self, text: str, *, reply_to: int | None = None) -> int:
         """Send ``text`` (Bot API HTML) to the configured chat; returns the new ``message_id``."""
         if not self.secret:

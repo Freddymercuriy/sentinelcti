@@ -125,7 +125,7 @@ posted. The 4096-character limit is checked on the visible text after entity par
 reliability A-B source or ≥ 2 independent source families. An LLM summary that contains the claimed victim is
 replaced by the template summary when the name may not be shown.
 
-**Bot.** `TelegramChannel` checks the bot on save (`getMe`, `getChat` must be a channel, `getChatMember` must be
+**Bot.** `TelegramChannel` checks the bot on save and on the channel test (`getMe`, `getChat` must be a channel, `getChatMember` must be
 administrator with `can_post_messages`, or the creator) with precise errors. The token is the Vault-encrypted
 channel secret; it appears only in the request path, which `redact_url` masks (`/bot***`), and is scrubbed from
 errors (`sanitize_error(secrets=[token])`) and from `httpx`/`httpcore` log records. The same channel type also
