@@ -24,7 +24,7 @@ Single tenant: one organization. Multi-tenancy (MSSP) is out of scope; it could 
 | Ingress | NGINX Ingress or Traefik | TLS 1.2+, HSTS, body-size limits, coarse rate limiting, routes `/` → web and `/api` → api | 2 replicas |
 | Web | Next.js (App Router), TypeScript, Tailwind, Recharts | Dark SOC dashboard. Holds no tokens; calls same-origin `/api` with the session cookie; SSE for live updates | Stateless, 2+ replicas |
 | API | FastAPI on uvicorn | OIDC BFF (code + PKCE), server-side sessions, RBAC, CSRF, validation, rate limits, audit, REST `/api/v1`, SSE, STIX export | Stateless, HPA |
-| Workers | Celery 5 | Queues `feeds`, `enrich`, `alerts`, `notify`, `reports`, `maintenance`, `regional` (M8 pulls and pipeline; its own `regional-worker` in Kubernetes); idempotent tasks, `acks_late`, retries with jittered backoff | Scale per queue |
+| Workers | Celery 5 | Queues `feeds`, `enrich`, `alerts`, `notify`, `reports`, `maintenance`, `regional` (M8 pulls and pipeline; its own `regional-worker` in Kubernetes), `media` (M8 image analysis; only the opt-in `media-worker`, the one image with Tesseract); idempotent tasks, `acks_late`, retries with jittered backoff | Scale per queue |
 | Local LLM (optional, M8) | Ollama on the host (`qwen3.5:9b`) behind `ollama-proxy` (`app/regional/llm/gateway.py`) | Classifies masked regional items; allowlist `POST /api/chat`, `GET /api/tags`, `GET /api/version` only | One host; calls serialized by a Redis lock |
 | Scheduler | Celery Beat | Feed pulls (intel and regional sources alike), HIBP checks, decay/expiry, retention purge, reports, ATT&CK sync | Exactly 1 replica |
 | Redis | Redis 7 | Celery broker, sessions, rate-limit counters, pub/sub for SSE | Sentinel or managed; AOF |
@@ -66,7 +66,7 @@ Collectors (`app/regional/connectors`): `rss` (defusedxml), `html` (CSS selector
 
 **Local LLM** (`app/regional/llm`). The owner chose a local model: Ollama on the host, `qwen3.5:9b`, called through `/api/chat` with a JSON-schema `format`, `think:false`, temperature 0 and a 180 s timeout. Called only when all hold: LLM enabled in settings, `SENTINEL_REGIONAL_LLM_URL` set and the model healthy, the Telegram gate passes, the daily call cap (`max_daily_calls`, UTC day) is not reached, and the single in-flight Redis lock is free. Results are cached for 30 days by `sha256(prompt version | provider | model | masked input)`. The prompt holds rules only; the item sits in a `<data>` block whose tags are neutralized. Post-validation drops countries without evidence in the input and drops `summary_uz` when it is mostly Cyrillic, names another country, carries a CVE/IP/domain not in the input or breaks the 20-600 character limit (reasons are counted, never logged with text). Any failure keeps the rules result with a reason code in `classify_note`.
 
-**`ollama-proxy`** (compose profile `llm`, host network): `app/regional/llm/gateway.py`, a dependency-free ASGI forwarder bound to `${OLLAMA_PROXY_BIND:-172.17.0.1}:11434` that passes only `POST /api/chat`, `GET /api/tags` and `GET /api/version` to the host's `127.0.0.1:11434` (403 otherwise, so containers cannot pull, delete, create or push models), caps bodies at 256 KB, forwards no headers but `Content-Type`, drops query strings and streams responses. The worker reaches it as `host.docker.internal:11434` (`extra_hosts: host-gateway`). Host Ollama itself is not reconfigured.
+**`ollama-proxy`** (compose profile `llm`, host network): `app/regional/llm/gateway.py`, a dependency-free ASGI forwarder bound to `${OLLAMA_PROXY_BIND:-172.17.0.1}:11434` that passes only `POST /api/chat`, `GET /api/tags` and `GET /api/version` to the host's `127.0.0.1:11434` (403 otherwise, so containers cannot pull, delete, create or push models), caps bodies at 6 MB (the base64 image of the stage 5 vision step; it was 256 KB before), forwards no headers but `Content-Type`, drops query strings and streams responses. The worker reaches it as `host.docker.internal:11434` (`extra_hosts: host-gateway`). Host Ollama itself is not reconfigured.
 
 ### 3.1c Publishing to Telegram (M8, stage 3)
 Incidents are posted to the organisation's Telegram channel by a bot (Bot API `sendMessage`, HTML parse mode), with
@@ -133,6 +133,58 @@ channel secret; it appears only in the request path, which `redact_url` masks (`
 errors (`sanitize_error(secrets=[token])`) and from `httpx`/`httpcore` log records. The same channel type also
 delivers alerts (`send`). `make load-secrets` creates the feed channel, disabled, from `TELEGRAM_BOT_TOKEN` and
 `TELEGRAM_CHANNEL_ID`; `make regional-smoke CONFIRM=yes` sends one test post (owner consent only).
+
+### 3.1d Image analysis (M8, stage 5)
+Images attached to regional reports are read for what they say (a defacement banner, a leak-claim screenshot, a
+phishing page), never kept as images. Code: `app/regional/media/`. **Off by default** twice over: the switch
+`regional_settings.media.enabled` (admin, audited, `PUT /regional/settings/media`) and the `media-worker` itself,
+which runs only under compose profile `media` (Kubernetes: `media-worker`, replicas 0). While off, no image URL is
+kept and nothing is fetched.
+
+1. **URLs** (`policy.pick_urls`, in the sink): up to 4 per item, kept in `regional_items.media_urls` only while
+   analysis is on, and only from `telegram_web` (photos on Telegram's CDN `cdn1`-`cdn5.telesco.pe`), `rss`
+   (enclosures, `media:content`, Atom enclosure links with an image type) and `html` (the article's `og:image`) on
+   the source's own or `allowed_hosts` hosts. https, default port, no user-info, ≤ 2048 characters, and the URL
+   must survive `redact_text` unchanged. No MTProto media (backlog), no onion images, nothing from ransomware.live
+   or GDELT.
+2. **Intake** (`sentinel.media.intake`, queue `media`, queued by the pipeline for kept items: `relevant`,
+   `needs_review`, `published`): the URLs are claimed (emptied) in one transaction, fetched one at a time through
+   the host-pinned `SourceFetcher` (SSRF check, same-host redirects, robots.txt, per-host spacing) with a 5 MB cap;
+   `policy.check_file` demands JPEG, PNG or WebP by Content-Type **and** magic bytes, the container must end where
+   the format ends and no ZIP directory may sit in the tail (polyglots are refused). The sha256 of the bytes is the
+   key: a known image is only linked (`regional_items.media_sha256`); a new one goes to the quarantine volume
+   (`incoming/<sha256>.<ext>`, 0600) with a `queued` `regional_media` row and a deadline of 7 days at most.
+3. **Decode** (`sentinel.media.process`): `decode.py` runs as `python -I decode.py` in a child process started by a
+   launcher that sets rlimits on itself and then `exec`s (no `preexec_fn` in the threaded worker): 1.5 GiB address
+   space, CPU seconds and a wall clock (30 s), 128 MB written, 64 open files, no core dumps, a minimal environment
+   (no secrets) and closed stdin. Pillow 13 opens the file with exactly one format, `MAX_IMAGE_PIXELS` = 40 MP and
+   `DecompressionBombWarning` raised as an error; EXIF orientation is applied, then only the pixels are copied into
+   a new PNG (`png/<sha256>.png`): EXIF/GPS, ICC, XMP, text chunks and trailing data stay behind. The original is
+   deleted right after, whatever the outcome. A refused image ends `rejected` with no file.
+4. **OCR**: Tesseract 5.5 (Debian trixie) with `rus+eng+uzb+uzb_cyrl+kaz+kir+tgk` (no Turkmen data exists) in the
+   same sandbox (2 GiB, 120 s, one thread). The text is masked with `redact_text` and at most 4,000 characters are
+   stored. An OCR failure ends `failed` and deletes the PNG (without OCR text the personal-data check cannot run).
+5. **Personal data** (`detect.assess`): a passport/ID machine-readable zone, two identity-document field labels in
+   any of the seven languages, or a list of people (≥ 3 masked e-mails, phones, cards, ids or addresses). Then the
+   PNG is deleted at once, `contains_personal_data` is set, every kept item carrying the image goes to
+   `needs_review`, its incident is capped at `review` for publication, and no LLM ever sees the image.
+6. **Vision** (optional, `media.vision_enabled`, off by default): only when both media switches and `llm.enabled`
+   are on, no item carrying the image comes from Telegram unless the text gate is open (`telegram_content_allowed`
+   with a legal reference), the model is configured and healthy, the daily call cap is not reached and the single
+   in-flight lock is free. The model (the regional LLM model, `qwen3.5:9b`) gets a 1024 px copy made in the
+   sandbox, base64 in the Ollama `/api/chat` `images` field, with a JSON schema: `image_kind`, `visible_domains`,
+   `visible_orgs`, `visible_actors`, `description_uz` (≤ 300). The answer is post-validated against the OCR text
+   (domains and organisations must appear in it, actors must be dictionary terms or appear in it, the summary is
+   dropped when mostly Cyrillic, naming an unrelated country or carrying a CVE/IP/domain not in the OCR text).
+7. **Purge** (`sentinel.media.purge` on the media worker, queued every 15 minutes by `sentinel.regional.media_tick`
+   on the `regional` queue only while analysis is on or a file is left): a file whose deadline falls before the
+   next run is deleted now (so none outlives `stored_until`, 7 days at most; a legal hold does not extend it), stale
+   `processing` rows fail, lost tasks are queued again, and files no row refers to are swept after an hour. The core
+   retention purge drops derived rows after 180 days or once no item refers to them.
+
+The API returns only derived fields (`MediaOut`: kind, size, status, masked OCR text, vision fields, the
+personal-data flag, whether a quarantined copy exists): no image bytes, URL or path, and no endpoint serves the
+quarantine. The OCR text of a personal-data image is returned to `regional:review` only.
 
 ### 3.2 Breach exposure (M2)
 1. Beat enqueues `exposure.check_domains` daily.
@@ -212,6 +264,7 @@ Permissions are code-defined, reviewed in PRs, and enforced by a dependency on e
 - NetworkPolicies are default-deny, then: ingress→web/api, web→api, api/workers→PG/Redis/OpenSearch/Vault, workers→egress proxy only, beat→Redis.
 - Egress allowlist: `services.nvd.nist.gov`, `www.cisa.gov`, `urlhaus-api.abuse.ch`, `mb-api.abuse.ch`, `threatfox-api.abuse.ch`, `otx.alienvault.com`, `haveibeenpwned.com`, `raw.githubusercontent.com` (ATT&CK bundle), `hooks.slack.com`, plus configured SMTP/SIEM/webhook hosts.
 - Module 8: `regional-worker` (queue `regional`) may reach the data stores, DNS and the egress proxy only. Its FQDNs are generated, not hand-kept: `python -m app.cli egress-allowlist` prints the sorted hosts of the **enabled** regional sources (config URL hosts plus `allowed_hosts`) and the fixed API host of an API connector (`api.gdeltproject.org`, `api-pro.ransomware.live`) only while an enabled source uses that connector (least privilege). Regenerate the Squid list after enabling or editing a source; a host missing from it makes that source's runs fail cleanly. A local LLM endpoint, if used in Kubernetes, needs its own egress rule (commented example in `overlays/prod/kustomization.yaml`).
+- Image analysis (Module 8, Stage 5): `media-worker` (queue `media`) may reach the data stores, DNS and the egress proxy only, like `regional-worker`. Its image hosts are the enabled sources' hosts (already in the generated allowlist) plus Telegram's CDN `cdn1.telesco.pe` … `cdn5.telesco.pe`, which `egress-allowlist` adds only while image analysis is on and an enabled `telegram_web` source exists. In Docker Compose it sits on `data` and on its own `media-egress` network (outbound internet, nothing else on it); the decoder and Tesseract children get no environment secrets.
 - Telegram Bot API (Module 8, Stage 3): `api.telegram.org` is added to the generated allowlist only while an enabled `telegram` notification channel exists. The `regional` queue (publication) and the `notify` queue (alerts through a `telegram` channel) both reach it through the egress proxy.
 - Telegram (Module 8, Stage 4). `telegram_web` reads `https://t.me/s/<username>` through the egress proxy like any web source: `t.me` is added to the generated allowlist only while an enabled `telegram_web` source exists. `telegram_mtproto` speaks MTProto (TCP, not HTTP), which the FQDN proxy cannot carry; `egress-allowlist` prints a comment saying so. In Docker Compose the worker reaches Telegram's data centres directly (the compose stack has no egress enforcement). In Kubernetes run it as a separate `telegram-reader` deployment whose NetworkPolicy allows only Telegram's published ranges (https://core.telegram.org/resources/cidr.txt, copied 2026-12-02); `base/networkpolicies.yaml` ends with a commented example. The ranges change, so re-check them before applying (BACKLOG RG-12).
 - Telegram reading guards (`app/regional/telegram`): the client (`GuardedTelegramClient`, Telethon) checks every request against a read-only allowlist before it is sent (`contacts.ResolveUsername`, `channels.GetChannels`, `channels.GetFullChannel`, `messages.GetHistory` on a channel peer, `channels.GetMessages`; the `login` mode adds `auth.SendCode`, `auth.SignIn`, `account.GetPassword`, `auth.CheckPassword`, `auth.LogOut` and `users.GetUsers([self])`). Anything else, including joins, sending, reading participants or contacts, raises `ForbiddenTelegramMethod`. Updates are off (`receive_updates=False`), one client per process plus a Postgres advisory lock (one client per deployment), at most 100 messages per run from the `min_id` cursor, minimum interval 900 s. A flood wait of up to 60 s is slept; a longer one fails the run with `telegram_flood_wait` and sets `feed_sources.next_run_at` so the scheduler skips the source until then. The api_id/api_hash (integration `telegram_mtproto`) and the session string (integration `telegram_session`) are Vault-encrypted and are scrubbed from every error. Invite links are refused (`invite_join_not_implemented`): the reader never joins anything.
@@ -275,16 +328,17 @@ Tags are technique ids (`T1566`, `T1566.001`) validated against `attack_techniqu
 ## 6. Deployment
 - Dev: `docker compose up` runs api, worker, beat, web, postgres, redis, opensearch, Keycloak (realm import with Admin/Analyst/Viewer roles and OTP required), Vault (dev mode; an init script enables Transit), and Mailpit as an SMTP sink.
 - Kubernetes: Kustomize `base` + `overlays/{dev,prod}`.
-  - Deployments: web, api, worker (per queue), regional-worker (queue `regional`, 1 replica), and beat (1 replica, `Recreate` strategy).
+  - Deployments: web, api, worker (per queue), regional-worker (queue `regional`, 1 replica), media-worker (queue `media`, image `sentinelcti/media-worker` from the Dockerfile target `media-worker`, a `sentinel-media` RWO volume, replicas 0 until image analysis is enabled, `Recreate`), and beat (1 replica, `Recreate` strategy).
 - Compose profile `llm` adds `ollama-proxy` (see 3.1b); without it `SENTINEL_REGIONAL_LLM_URL` stays empty and the regional pipeline classifies with rules only.
+- Compose profile `media` adds `media-worker` (see 3.1d): `docker compose --profile media up -d`. Without it nothing consumes the `media` queue; the media tick then queues nothing while image analysis is off.
   - Also: Services, Ingress, NetworkPolicies, PDBs, HPAs, ServiceAccounts for Vault k8s auth, ExternalSecrets.
   - Pod security: `runAsNonRoot`, `readOnlyRootFilesystem`, drop ALL capabilities, `seccompProfile: RuntimeDefault`.
   - Stateful dependencies are expected as managed or operator-run services; the dev overlay runs them in-cluster.
 - CI (GitHub Actions), in order:
-  1. ruff, mypy, pytest (PG + Redis service containers)
+  1. ruff, mypy, pytest (PG + Redis service containers); `backend-ocr`: the real-Tesseract OCR tests with the seven language packs
   2. web lint, type-check, tests, build
   3. Bandit, Semgrep, pip-audit, npm audit
-  4. image build, Trivy, CycloneDX SBOM
+  4. image build (backend, media-worker, web), Trivy, CycloneDX SBOM
   5. kubeconform on rendered manifests
 
 ## 7. Key decisions
@@ -297,6 +351,7 @@ Tags are technique ids (`T1566`, `T1566.001`) validated against `attack_techniqu
 7. **Transactional outbox for domain events.** An event exists if and only if its data change committed; consumers are idempotent (at-least-once delivery).
 8. **Single tenant.** The brief is one organization; RLS-based tenancy can be added later.
 9. **Local LLM for regional classification, rules as the floor.** The owner chose a local model (Ollama on the host) over a hosted API: no cross-border transfer of collected text, no per-token cost, and the pipeline stays correct without it (rules + template summary). The model only refines; its output is post-validated against the input. A paid fallback (OpenRouter) is undecided (BACKLOG).
+10. **Images are analysed in a separate, sandboxed worker and kept only as derived text.** Untrusted image parsers are a classic exploit surface, so decoding and OCR run only in the opt-in `media-worker`, in rlimited child processes without secrets, on a metadata-free re-encoded copy; the quarantine is never served and is deleted within 7 days. Rejected alternative: decoding in the regional worker (shares its secrets and network) or showing thumbnails in the UI (would serve third-party images and the personal data they may show).
 
 ## 8. Non-functional targets (MVP)
 - 1M active IOCs, 50k new per day. NVD changes within 2 h of publication, KEV within 6 h.

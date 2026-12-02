@@ -196,6 +196,8 @@ Constraints:
 | regional_incidents | 365 d (Module 8, Stage 2) |
 | llm_cache | 30 d (Module 8, Stage 2) |
 | regional_publications | 730 d (Module 8, Stage 3: the log of what was posted to the Telegram channel) |
+| regional_media_files | 7 d (Module 8, Stage 5: quarantined image files; strict: a legal hold does not extend it, a policy can only shorten it) |
+| regional_media_derived | 180 d (Module 8, Stage 5: what was derived from an image; deleted sooner once no item refers to the image) |
 
 The `processing_records` purge skips records that `regional_items` still reference (the FK is NOT NULL).
 
@@ -406,7 +408,7 @@ Indexes:
 ### reports — I
 `id`, `definition_id` FK NULL (NULL = ad hoc), `report_type`, `format`, `status` (`pending`, `done`, `failed`), `storage_key`, `sha256`, `size_bytes`, `period_start`, `period_end`, `generated_by` NULL, `created_at`, `expires_at`.
 
-## Module 8 — Central Asia threat feed (Stage 1, migration 0002; Stage 2, 0003; Stage 4, 0004; Stage 3, 0005)
+## Module 8 — Central Asia threat feed (Stage 1, migration 0002; Stage 2, 0003; Stage 4, 0004; Stage 3, 0005; Stage 5, 0006)
 
 Published threat information about UZ, KZ, KG, TJ and TM, from admin-approved sources only. Country columns are
 `text[]` with CHECK `<@ ARRAY['UZ','KZ','KG','TJ','TM']`. `legal_ref` columns: 2–64 chars,
@@ -484,8 +486,9 @@ insert; raw text is never stored.
 | iocs | jsonb array | defanged indicators found in the text, `{type, value}` (refanged, canonical) |
 | mentions | jsonb array | plain hosts/IPs named in the text (e.g. a victim's site); never sent to the indicator store |
 | classify_note | text NULL | reason code when the LLM was not used or disagreed (`llm_disabled`, `llm_timeout`, `llm_not_relevant`, `telegram_gate`, ...) |
-| has_media | bool NOT NULL default false | migration 0004: the post had attachments (Telegram); media are never downloaded |
-| media_sha256 | text[] NOT NULL default `{}`, CHECK cardinality ≤ 10 | migration 0004: sha256 of each attachment's file metadata (kind, Telegram file id, DC, size, MIME type; not the rotating `file_reference`) from `telegram_mtproto`; no media bytes |
+| has_media | bool NOT NULL default false | migration 0004: the post had attachments (Telegram). Files are never downloaded; Stage 5 fetches `telegram_web` photos only while image analysis is on |
+| media_sha256 | text[] NOT NULL default `{}`, CHECK cardinality ≤ 10 | migration 0004: sha256 of each attachment's file metadata (kind, Telegram file id, DC, size, MIME type; not the rotating `file_reference`) from `telegram_mtproto`; no media bytes. Stage 5 also adds the content sha256 of an analysed image that was already known (a link to `regional_media`) |
+| media_urls | text[] NOT NULL default `{}`, CHECK cardinality ≤ 4 | migration 0006: image URLs waiting for the media worker (`telegram_web` CDN photos, `rss` enclosures, `html` `og:image` on the source's hosts); set only while image analysis is on, emptied when the intake claims them or analysis is off |
 | processing_record_id | uuid FK processing_records NOT NULL | |
 | retention_until | timestamptz NULL | from the `regional_items` policy |
 
@@ -557,6 +560,40 @@ counters (CHECK ≥ 0), incremented by upsert. The daily cap counts `calls` of t
 - The downgrade drops the table and columns, deletes the retention row and every `telegram` channel, then restores
   the previous CHECK constraints.
 
+### Stage 5 changes (migration 0006, image analysis)
+- `regional_settings.media` jsonb, default `{"enabled": false, "vision_enabled": false}`; switched only through
+  `PUT /regional/settings/media` (audited). The existing row gets the default, never `true`.
+- `regional_items.media_urls` (see above) and the new table `regional_media`.
+- Retention classes `regional_media_files` (7 d, strict) and `regional_media_derived` (180 d). `purge_expired`
+  drops due files (their rows keep the derived fields) and expired or orphaned rows; the media worker's own purge
+  (every 15 minutes) deletes each file before its deadline and sweeps files no row refers to.
+- Incidents with a personal-data image are capped at `review` for publication (no column; computed by the sender).
+- The downgrade drops the table, the column, the check and the two retention rows, then restores the previous
+  CHECK; files left on the quarantine volume are removed by deleting the volume.
+
+### regional_media — P (masked) (Stage 5, migration 0006)
+What was derived from one image attached to one or more reports. The image is not stored in the database; a
+metadata-free PNG copy may sit on the media worker's quarantine volume until `stored_until`. Nothing serves it.
+
+| Column | Type | Notes |
+|---|---|---|
+| sha256 | char(64) PK, CHECK hex | sha256 of the fetched bytes (dedupe key) |
+| item_id | uuid NULL FK `regional_items` ON DELETE SET NULL | the first item; others link through `regional_items.media_sha256` |
+| mime | text CHECK | `image/jpeg`, `image/png`, `image/webp` (Content-Type and magic bytes agreed) |
+| width, height | int NULL, CHECK > 0 | from the sandboxed decoder |
+| stored_path | text NULL, CHECK `^[a-z]+/[0-9a-f]{64}[.][a-z]{3,4}$` | relative to the quarantine root (`incoming/…` until decoded, then `png/…`); NULL once deleted |
+| stored_until | timestamptz NULL, CHECK set while `stored_path` is | intake time + the `regional_media_files` policy (7 d at most) |
+| ocr_text | text NULL ≤ 4000 | Tesseract output masked with `redact_text` |
+| ocr_langs | text NULL | `rus+eng+uzb+uzb_cyrl+kaz+kir+tgk` |
+| image_kind | text NULL CHECK | `screenshot_leak_claim`, `defacement`, `phishing_page`, `document`, `chart`, `other` (vision answer) |
+| vision | jsonb NULL, CHECK object | validated vision answer: `description_uz` (≤ 300), `visible_domains`, `visible_orgs`, `visible_actors`, `model`, prompt version |
+| contains_personal_data | bool NOT NULL default false, CHECK true ⇒ `stored_path` NULL | an ID document, MRZ or people list was found by OCR: file deleted, never sent to an LLM |
+| status | text CHECK default `queued` | `queued`, `processing`, `done`, `rejected` (refused by the decoder), `failed` |
+| note | text NULL ≤ 64 | reason code (`decode_decompression_bomb`, `ocr_timeout`, `mrz`, `telegram_gate`, `llm_disabled`, …) |
+| created_at, updated_at | timestamptz | |
+
+Indexes: (item_id), (status, updated_at), (stored_until) WHERE stored_path IS NOT NULL, (created_at).
+
 ### regional_publications — I (Stage 3, migration 0005)
 The publication log: one row per Telegram post, update (a reply to the post) or daily digest. It holds no post
 text, only what is needed to deliver, retry and audit; the text is rendered at send time from the masked incident.
@@ -595,6 +632,7 @@ false, `daily_budget_usd` 0, `telegram_legal_ref` once allowed), `updated_by`, `
 `thresholds.region_borderline_score` (default half of `region_min_score`) and `llm.provider` (`ollama`),
 `llm.model` (NULL = `SENTINEL_REGIONAL_LLM_MODEL`) and `llm.max_daily_calls` (default 500, 1-20000). Stage 3 adds
 `publishing` (`enabled` false by default, `enabled_at` when last switched on, `auto_llm_summary` false by default).
+Stage 5 adds `media` (`enabled` false, `vision_enabled` false; the vision step also needs `llm.enabled`).
 
 ### ip_country_ranges — P
 RIPE NCC delegated-extended ranges for the five countries only. `cidr` cidr PK, `country` CHECK, `source_date`

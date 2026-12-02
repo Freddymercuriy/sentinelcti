@@ -205,7 +205,7 @@ Configuration per channel type:
   - Events: `alert.created`, `alert.updated` (data = `AlertSummary`), `feed.run_finished` (`{source_key, status, created, updated}`), `exposure.detected` (`{id, severity}`).
   - A `: keepalive` comment is sent every 15 s.
 
-## Module 8: Central Asia threat feed (Stages 1-4)
+## Module 8: Central Asia threat feed (Stages 1-5)
 
 Router `app/api/v1/regional.py`, prefix `/regional`. Published threat information only, from admin-approved sources.
 No endpoint takes an e-mail, phone number or handle as a lookup key; items are masked before storage. Every change is
@@ -264,7 +264,7 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 | `POST /regional/incidents/{id}/review` | `regional:review` | `{action: "relevant" or "irrelevant", note? (1–500)}` → `IncidentDetail`; audited `regional.incident.review` (`from`, `to`, `note`, `items_updated`). Nothing is deleted: `irrelevant` hides the incident from the default feed and marks its `relevant`/`needs_review` items `rejected`; `relevant` moves its `needs_review` items to `relevant` |
 
 - `Incident` = `{id, title, category, severity, countries, sectors, actors, cves, is_claim, global_critical, confidence (0–1), source_count, independent_source_count, review_status, victim_disclosure, summary_uz, summary_source, first_seen_at, last_seen_at, telegram}`; `telegram` is true when at least one report comes from a Telegram connector
-- `IncidentDetail` = `Incident` + `{iocs: [{type, value}], mentions, confidence_breakdown: [{family, source_key, reliability, p}], cve_links: [{cve_id, known, kev}], claimed_victim, review_note, reviewed_by, reviewed_at, items: [{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, status, countries, category, severity, is_claim, classifier, contains_personal_data, connector, has_media}], sources: [{key, name, connector, reliability, source_type, source_family, publication_policy}]}`. `claimed_victim` (masked, an organisation) is `null` unless the caller has `regional:review` or `victim_disclosure` is `named`. `mentions` are hosts named in the text (e.g. the victim's site), never indicators.
+- `IncidentDetail` = `Incident` + `{iocs: [{type, value}], mentions, confidence_breakdown: [{family, source_key, reliability, p}], cve_links: [{cve_id, known, kev}], claimed_victim, review_note, reviewed_by, reviewed_at, items: [{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, status, countries, category, severity, is_claim, classifier, contains_personal_data, connector, has_media, media: [Media]}], sources: [{key, name, connector, reliability, source_type, source_family, publication_policy}]}`. `claimed_victim` (masked, an organisation) is `null` unless the caller has `regional:review` or `victim_disclosure` is `named`. `mentions` are hosts named in the text (e.g. the victim's site), never indicators.
 
 ### Local LLM (Stage 2)
 | Endpoint | Permission | Notes |
@@ -282,11 +282,12 @@ Run failure codes of the Telegram connectors: `telegram_not_logged_in`, `telegra
 | Endpoint | Permission | Notes |
 |---|---|---|
 | `GET /regional/items?status=&source=&country=&since=&limit=&cursor=` | `regional:read` | `Page[Item]`, newest `fetched_at` first |
+| `GET /regional/items/{id}` | `regional:read` | `Item` + `{media: [Media]}` (Stage 5); 404 `not_found` |
 | `GET /regional/settings` | `regional:read` | `Settings` |
 | `PUT /regional/settings` | `regional:configure` | `{publication_policy_by_reliability: {A..F}, thresholds: {immediate_min_severity, region_min_score 1–100, region_borderline_score? 1–100 ≤ region_min_score (default half the minimum)}, digest: {time HH:MM, timezone (IANA), enabled}, global_critical_enabled, llm: {enabled, telegram_content_allowed, daily_budget_usd, provider? ("ollama"), model? (null = server default), max_daily_calls? (1–20000, default 500)}, legal_ref?}`; switching `telegram_content_allowed` on needs `legal_ref` (422 `legal_ref_required`) |
 
-- `Item` = `{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, last_seen_at, status, countries, category, severity, contains_personal_data, redaction_counts, incident_id, is_claim, classifier, classify_note, connector, has_media}`; `connector` is the source's connector (`telegram_web`/`telegram_mtproto` mark Telegram posts, whose `canonical_url` is `https://t.me/<username>/<id>`); `has_media` says the post had attachments (never downloaded); `status` is `new`, `relevant`, `needs_review`, `published` or `rejected`; `classifier` is `rules` or `llm:<model>`; `classify_note` a reason code (`telegram_gate`: a Telegram item the LLM was not allowed to see). Text fields are masked; `redaction_counts` holds counts per category (`email`, `phone`, `card`, `national_id`, `passport`, `secret`, `address`), never values.
-- `Settings` = the `PUT` body without `legal_ref`, plus `llm.telegram_legal_ref`, `publishing: {enabled, enabled_at, auto_llm_summary}` (Stage 3), `updated_by`, `updated_at`. The `PUT` body refuses `publishing` (422): it has its own endpoint.
+- `Item` = `{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, last_seen_at, status, countries, category, severity, contains_personal_data, redaction_counts, incident_id, is_claim, classifier, classify_note, connector, has_media, media_count}`; `connector` is the source's connector (`telegram_web`/`telegram_mtproto` mark Telegram posts, whose `canonical_url` is `https://t.me/<username>/<id>`); `has_media` says the post had attachments (files are never downloaded; Stage 5 analyses `telegram_web` photos while image analysis is on); `media_count` is the number of analysed images (`GET /regional/items/{id}` lists them); `status` is `new`, `relevant`, `needs_review`, `published` or `rejected`; `classifier` is `rules` or `llm:<model>`; `classify_note` a reason code (`telegram_gate`: a Telegram item the LLM was not allowed to see). Text fields are masked; `redaction_counts` holds counts per category (`email`, `phone`, `card`, `national_id`, `passport`, `secret`, `address`), never values.
+- `Settings` = the `PUT` body without `legal_ref`, plus `llm.telegram_legal_ref`, `publishing: {enabled, enabled_at, auto_llm_summary}` (Stage 3), `media: {enabled, vision_enabled}` (Stage 5), `updated_by`, `updated_at`. The `PUT` body refuses `publishing` and `media` (422): they have their own endpoints.
 
 ### Publishing (Stage 3)
 Posts go to enabled `telegram` channels with `config.regional_feed = true` (see Channels), only while publishing is
@@ -306,6 +307,19 @@ switched on. The flow and the policy matrix are in ARCHITECTURE §3.1c.
 - `PublishDecision` = `{incident_id, publish_decision (auto, auto_labeled, review, never), publish_review (approved, rejected or null), victim_disclosure, summary_uz, summary_source, publishing_enabled, scheduled}`. `scheduled`: `post` (within a minute), `digest` (the next daily digest), `held` (publishing is off or no feed channel is enabled; it goes out once both are on, within 72 h of the incident's last report) or `none` (not approved, older than 72 h, or below `immediate_min_severity` with the digest off).
 - `Publication` = `{id, incident_id, channel_id, channel_name, kind (post, update, digest), status (pending, sent, retrying, failed, dead), decision, attempts, next_attempt_at, sent_at, telegram_message_id, reply_to_message_id, last_error (sanitized, never the token), digest_date, incident_count, created_at}`.
 - Tasks: `sentinel.regional.publish_due` (every minute: decide, plan, send) and `sentinel.regional.digest` (every minute; sends once per local date after `digest.time`).
+
+### Image analysis (Stage 5)
+Images attached to kept reports are sanitized and read with OCR by the opt-in media worker (compose profile
+`media`); the flow and its limits are in ARCHITECTURE §3.1d. **No endpoint serves an image**: responses carry only
+what was derived from it, never bytes, a URL or a quarantine path.
+
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `PUT /regional/settings/media` | `regional:configure` | `{enabled, vision_enabled}` (both required, booleans; extra keys 422) → `Settings`. Both off by default. `enabled` starts image analysis for reports kept from then on (it needs the media worker); `vision_enabled` adds the local vision model, which runs only while `enabled` and `llm.enabled` are on, never for an image with personal data, and for Telegram images only while `llm.telegram_content_allowed` is on. Audited `regional.settings.media` (`enabled`, `vision_enabled`, `changed`) only when a value changes |
+
+- `Media` = `{sha256, mime, width, height, status (queued, processing, done, rejected, failed), note, image_kind, ocr_text, ocr_langs, contains_personal_data, description_uz, visible_domains, visible_orgs, visible_actors, vision_model, quarantined, stored_until, created_at}`. `note` is a reason code (`decode_decompression_bomb`, `decode_too_many_pixels`, `ocr_timeout`, `mrz`, `id_document`, `people_list`, `telegram_gate`, `llm_disabled`, `llm_cap_reached`, …). `ocr_text` is masked like collected text; for an image with `contains_personal_data` it is `null` unless the caller has `regional:review`. `image_kind`: `screenshot_leak_claim`, `defacement`, `phishing_page`, `document`, `chart`, `other` (from the vision model). `quarantined` says a metadata-free copy is still on the media worker's volume, deleted by `stored_until` (7 days at most).
+- An incident with a personal-data image is published only after an analyst's approval (`publish_decision` capped at `review`).
+- Tasks: `sentinel.media.intake`, `sentinel.media.process`, `sentinel.media.purge` (queue `media`, media worker only) and `sentinel.regional.media_tick` (every 15 minutes, queue `regional`).
 
 ## Domain events (transactional outbox → `app.core.events`)
 | Event | Emitted by | Payload |
