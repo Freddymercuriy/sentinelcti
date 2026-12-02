@@ -84,8 +84,8 @@ describe("mock API", () => {
     expect((await enable.json()).error.code).toBe("connector_unavailable");
 
     const settings = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
-    // publishing has its own endpoint: the full PUT refuses it
-    const { updated_by: _u, updated_at: _t, publishing: _pub, ...body } = settings;
+    // publishing and image analysis have their own endpoints: the full PUT refuses them
+    const { updated_by: _u, updated_at: _t, publishing: _pub, media: _media, ...body } = settings;
     expect((await fetch(`${base}/api/v1/regional/settings`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": csrf_token }, body: JSON.stringify(settings) })).status).toBe(422);
     const put = (b) => fetch(`${base}/api/v1/regional/settings`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": csrf_token }, body: JSON.stringify(b) });
     const llm = { enabled: true, telegram_content_allowed: true, daily_budget_usd: 1 };
@@ -274,9 +274,40 @@ describe("mock API", () => {
       expect(JSON.stringify(body)).not.toContain("AAbbCCdd");
     });
 
+    it("serves analysed images without the image and switches image analysis (Stage 5)", async () => {
+      await as("viewer");
+      const all = (await fetch(`${base}/api/v1/regional/items?limit=100`).then((r) => r.json())).items;
+      const withMedia = all.filter((i) => i.media_count > 0);
+      expect(withMedia.length).toBeGreaterThan(0);
+      expect(all.every((i) => !("media" in i))).toBe(true);
+      const tg = withMedia.find((i) => i.connector === "telegram_web");
+      const detail = await fetch(`${base}/api/v1/regional/items/${tg.id}`).then((r) => r.json());
+      expect(detail.media).toHaveLength(tg.media_count);
+      const personal = detail.media.find((m) => m.contains_personal_data);
+      expect(personal.ocr_text).toBeNull(); // personal-data OCR text: reviewers only
+      expect(JSON.stringify(detail.media)).not.toMatch(/https?:|\/data\/media|stored_path/);
+      expect((await fetch(`${base}/api/v1/regional/items/00000000-0000-4000-a000-000000000000`)).status).toBe(404);
+      await as("analyst");
+      const incident = await fetch(`${base}/api/v1/regional/incidents/${tg.incident_id}`).then((r) => r.json());
+      const report = incident.items.find((it) => it.id === tg.id);
+      expect(report.media.find((m) => m.contains_personal_data).ocr_text).toContain("[PASSPORT]");
+
+      let token = await as("analyst");
+      const switchTo = (b) => fetch(`${base}/api/v1/regional/settings/media`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": token }, body: JSON.stringify(b) });
+      expect((await switchTo({ enabled: true, vision_enabled: false })).status).toBe(403);
+      token = await as("admin");
+      expect((await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json())).media).toEqual({ enabled: false, vision_enabled: false });
+      expect((await switchTo({ enabled: true })).status).toBe(422);
+      expect((await switchTo({ enabled: true, vision_enabled: false, extra: 1 })).status).toBe(422);
+      const on = await switchTo({ enabled: true, vision_enabled: true }).then((r) => r.json());
+      expect(on.media).toEqual({ enabled: true, vision_enabled: true });
+      const off = await switchTo({ enabled: false, vision_enabled: false }).then((r) => r.json());
+      expect(off.media).toEqual({ enabled: false, vision_enabled: false });
+    });
+
     it("validates the borderline score and the LLM model, provider and call cap", async () => {
       const token = await as("admin");
-      const { updated_by: _u, updated_at: _t, publishing: _pub, ...current } = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
+      const { updated_by: _u, updated_at: _t, publishing: _pub, media: _media, ...current } = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
       const { telegram_legal_ref: _l, ...llm } = current.llm;
       const body = { ...current, llm };
       const put = (b) => fetch(`${base}/api/v1/regional/settings`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": token }, body: JSON.stringify(b) });

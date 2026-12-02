@@ -24,6 +24,10 @@ DEFAULT_RETENTION_DAYS = {
     "regional_incidents": 365,
     "llm_cache": 30,
     "regional_publications": 730,
+    # image analysis (stage 5): quarantined image files (strict: never more than 7 days, see
+    # app.regional.media.policy.FILE_TTL_DAYS) and what was derived from them (masked OCR text, vision answer)
+    "regional_media_files": 7,
+    "regional_media_derived": 180,
 }
 
 

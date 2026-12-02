@@ -32,13 +32,21 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import and_, or_, select, text, update
+from sqlalchemy import and_, any_, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redis import get_redis
 from app.db import get_sessionmaker
-from app.models import FeedSource, NotificationChannel, RegionalIncident, RegionalItem, RegionalSourceProfile, utcnow
+from app.models import (
+    FeedSource,
+    NotificationChannel,
+    RegionalIncident,
+    RegionalItem,
+    RegionalMedia,
+    RegionalSourceProfile,
+    utcnow,
+)
 from app.models.regional import RegionalPublication
 from app.outputs.channels.telegram import TelegramApiError, TelegramChannel
 from app.outputs.delivery import MAX_ATTEMPTS, backoff_delay, channel_secret
@@ -129,6 +137,7 @@ class IncidentFacts:
     sources: dict[str, policy.SourceFacts] = field(default_factory=dict)
     relevant_items: int = 0
     urls: list[tuple[str, str, dt.datetime]] = field(default_factory=list)  # (reliability, url, fetched_at)
+    personal_media: bool = False  # an attached image showed personal data (stage 5): capped at review
 
 
 async def incident_facts(session: AsyncSession, incident_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, IncidentFacts]:
@@ -161,6 +170,18 @@ async def incident_facts(session: AsyncSession, incident_ids: Sequence[uuid.UUID
             facts.relevant_items += 1
         if url and connector not in policy.NEVER_CONNECTORS:
             facts.urls.append((reliability or "F", url, fetched_at))
+    personal = await session.scalars(
+        select(RegionalItem.incident_id)
+        .join(
+            RegionalMedia,
+            or_(RegionalMedia.item_id == RegionalItem.id, RegionalMedia.sha256 == any_(RegionalItem.media_sha256)),
+        )
+        .where(RegionalItem.incident_id.in_(list(incident_ids)), RegionalMedia.contains_personal_data.is_(True))
+        .distinct()
+    )
+    for incident_id in personal:
+        if incident_id is not None:
+            out[incident_id].personal_media = True
     return out
 
 
@@ -170,6 +191,7 @@ def decision_for(incident: RegionalIncident, facts: IncidentFacts, by_reliabilit
         is_claim=incident.is_claim,
         independent_sources=incident.independent_source_count,
         by_reliability=by_reliability,
+        personal_media=facts.personal_media,
     )
 
 

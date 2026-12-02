@@ -14,6 +14,9 @@
 #         address and forwards an allowlist (POST /api/chat, GET /api/tags, GET /api/version) to the host's
 #         Ollama on 127.0.0.1:11434. The worker reaches it as host.docker.internal:11434 (extra_hosts
 #         host-gateway). Ollama itself is not part of this stack and is never reconfigured by it.
+#   media-egress  media-worker (profile "media" only): outbound internet for the image fetch and nothing else
+#         (no api, keycloak or mailpit on it); with `data` for postgres/redis. Image analysis also has to be
+#         switched on in the app (Regional settings, media card); see docs/STEP_BY_STEP.md.
 name: sentinelcti
 
 x-backend: &backend
@@ -316,9 +319,57 @@ services:
       retries: 5
       start_period: 20s
 
+  # Module 8 stage 5: image analysis (opt-in profile "media": `docker compose --profile media up -d`). The only
+  # service that decodes untrusted images (Pillow in a child process under rlimits) and runs Tesseract; it
+  # consumes the "media" queue only and keeps fetched images in the quarantine volume `media` (7 days at most).
+  # Read-only root filesystem, no capabilities, non-root; its only networks are `data` and `media-egress`.
+  media-worker:
+    <<: *backend
+    image: sentinelcti/media-worker:dev
+    build:
+      context: ./backend
+      target: media-worker
+    profiles: [media]
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app
+      - worker
+      - -Q
+      - media
+      - --hostname=media@%h
+      - --concurrency=1
+      - --loglevel=INFO
+    environment:
+      <<: *backend-env
+      SENTINEL_REGIONAL_MEDIA_DIR: /data/media
+      # The optional vision step uses the same local model as the text pipeline (the ollama-proxy, profile "llm").
+      SENTINEL_REGIONAL_LLM_URL: ${SENTINEL_REGIONAL_LLM_URL:-}
+      SENTINEL_REGIONAL_LLM_MODEL: ${SENTINEL_REGIONAL_LLM_MODEL:-qwen3.5:9b}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    volumes:
+      - media:/data/media
+    # Decoding runs under a 1.5 GiB address-space rlimit, Tesseract under 2 GiB; one image at a time.
+    mem_limit: 3g
+    pids_limit: 256
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks: [media-egress, data]
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d media@$$HOSTNAME --timeout 10 >/dev/null"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 20s
+
   # Module 8: allowlisting HTTP forwarder to the host's Ollama (app/regional/llm/gateway.py). Opt-in profile
   # "llm"; host networking because Ollama listens on the host's loopback only. Containers cannot pull, delete,
-  # create or push models through it (403), bodies are capped at 256 KB, nothing is published on 0.0.0.0.
+  # create or push models through it (403), bodies are capped at 6 MB (vision input of image analysis), nothing is
+  # published on 0.0.0.0.
   ollama-proxy:
     image: sentinelcti/backend:dev
     restart: "no"
@@ -437,6 +488,7 @@ networks:
       config:
         - subnet: ${SENTINEL_EDGE_SUBNET:-172.31.88.0/24}
   app: {}
+  media-egress: {}
   data:
     internal: true
 
@@ -445,3 +497,4 @@ volumes:
   redisdata: {}
   osdata: {}
   reports: {}
+  media: {}

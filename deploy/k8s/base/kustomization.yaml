@@ -15,6 +15,7 @@ resources:
   - web.yaml
   - worker.yaml
   - regional-worker.yaml
+  - media-worker.yaml
   - beat.yaml
   - jobs.yaml
   - services.yaml
@@ -44,4 +45,7 @@ images:
     newTag: 0.1.0
   - name: sentinelcti-web
     newName: registry.example.com/sentinelcti/web
+    newTag: 0.1.0
+  - name: sentinelcti-media-worker
+    newName: registry.example.com/sentinelcti/media-worker
     newTag: 0.1.0

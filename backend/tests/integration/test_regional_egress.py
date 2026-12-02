@@ -55,3 +55,17 @@ async def test_the_bot_api_host_is_listed_only_with_an_enabled_telegram_channel(
     channel.enabled = True
     await session.flush()
     assert "api.telegram.org" in await egress_hosts(session)
+
+
+async def test_the_telegram_cdn_is_listed_only_while_image_analysis_is_on(session):
+    from app.models import RegionalSettings
+
+    await make_regional_source(session, "tg_web", connector="telegram_web", config={"username": "example_channel"})
+    await session.commit()
+    assert await egress_hosts(session) == ["t.me"]
+
+    row = await session.get(RegionalSettings, 1)
+    row.media = {"enabled": True, "vision_enabled": False}
+    await session.commit()
+    assert await egress_hosts(session) == ["cdn1.telesco.pe", "cdn2.telesco.pe", "cdn3.telesco.pe",
+                                           "cdn4.telesco.pe", "cdn5.telesco.pe", "t.me"]  # fmt: skip

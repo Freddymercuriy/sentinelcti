@@ -728,7 +728,16 @@ route("GET", `${V}/regional/items`, "regional:read", (_p, q) => {
   if (q.source) l = l.filter((i) => i.source_key === q.source);
   if (q.country) l = l.filter((i) => i.countries.includes(q.country));
   if (q.since) l = l.filter((i) => i.fetched_at >= q.since);
-  return paginate(l, q);
+  const page = paginate(l, q);
+  return { items: page.items.map(itemOut), next_cursor: page.next_cursor };
+});
+// stage 5: analysed images of an item; the image itself is never served. The OCR text of an image that showed
+// personal data goes to regional:review only.
+const mediaOf = (itemId) => (DB.REGIONAL_MEDIA[itemId] ?? []).map((m) => ({ ...m, ocr_text: m.contains_personal_data && !can("regional:review") ? null : m.ocr_text }));
+const itemOut = (it) => ({ ...it, media_count: (DB.REGIONAL_MEDIA[it.id] ?? []).length });
+route("GET", `${V}/regional/items/{id}`, "regional:read", (p) => {
+  const it = find(DB.REGIONAL_ITEMS, "id", p.id, "Item");
+  return { ...itemOut(it), media: mediaOf(it.id) };
 });
 // incidents: the analyst feed (clustered items with structured facts and a review state)
 const CATEGORIES = ["ransomware", "data_leak", "phishing_fraud", "ddos_hacktivism", "defacement", "apt_espionage", "malware_campaign", "vulnerability", "access_sale", "other"];
@@ -763,7 +772,7 @@ function incidentDetail(i) {
   return {
     ...incidentOut(i), iocs: i.iocs, mentions: i.mentions, confidence_breakdown: i.confidence_breakdown, cve_links,
     claimed_victim: showVictim ? i.claimed_victim : null, review_note: i.review_note, reviewed_by: i.reviewed_by, reviewed_at: i.reviewed_at,
-    items: items.map((it) => pickKeys(it, INCIDENT_ITEM_KEYS)), sources,
+    items: items.map((it) => ({ ...pickKeys(it, INCIDENT_ITEM_KEYS), media: mediaOf(it.id) })), sources,
   };
 }
 route("GET", `${V}/regional/incidents`, "regional:read", (_p, q) => {
@@ -887,6 +896,17 @@ route("PUT", `${V}/regional/settings/publishing`, "regional:configure", (_p, _q,
     // enabled_at moves only when publishing is switched on
     DB.REGIONAL_SETTINGS.publishing = { enabled: b.enabled, enabled_at: b.enabled && !cur.enabled ? new Date().toISOString() : cur.enabled_at, auto_llm_summary: llm };
     audit("regional.settings.publishing", "regional_settings", "1", { enabled: b.enabled, auto_llm_summary: llm, changed });
+  }
+  return DB.REGIONAL_SETTINGS;
+});
+route("PUT", `${V}/regional/settings/media`, "regional:configure", (_p, _q, b) => {
+  ensureKeys(b, ["enabled", "vision_enabled"]);
+  for (const k of ["enabled", "vision_enabled"]) if (typeof b[k] !== "boolean") v422(["body", k], "Input should be a valid boolean", "bool_type");
+  const cur = DB.REGIONAL_SETTINGS.media;
+  const changed = ["enabled", "vision_enabled"].filter((k) => b[k] !== cur[k]);
+  if (changed.length) {
+    DB.REGIONAL_SETTINGS.media = { enabled: b.enabled, vision_enabled: b.vision_enabled };
+    audit("regional.settings.media", "regional_settings", "1", { enabled: b.enabled, vision_enabled: b.vision_enabled, changed });
   }
   return DB.REGIONAL_SETTINGS;
 });

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy import and_, any_, case, delete, exists, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +31,7 @@ from app.models import (
     RegionalIncident,
     RegionalItem,
     RegionalItemTombstone,
+    RegionalMedia,
     RegionalPublication,
     Report,
     RetentionPolicy,
@@ -38,6 +39,10 @@ from app.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Quarantined images (Module 8, stage 5): the regional_media_files policy may shorten this, never lengthen it, and a
+# legal hold does not extend it (strict TTL; the derived rows follow regional_media_derived and honour legal hold).
+MEDIA_FILE_MAX_DAYS = 7
 
 LawfulBasis = Literal[
     "consent", "contract", "legal_obligation", "vital_interests", "public_task", "legitimate_interests"
@@ -179,6 +184,8 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
                 "regional_incidents",
                 "llm_cache",
                 "regional_publications",
+                "regional_media_files",
+                "regional_media_derived",
                 "processing_records",
             )
         }
@@ -237,6 +244,7 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
             "regional_publications",
             delete(RegionalPublication).where(RegionalPublication.created_at < c),
         )
+    await _purge_media(session, now, policies, cutoff("regional_media_derived"), counts)
     if not getattr(policies.get("reports"), "legal_hold", False):
         report_cutoff = cutoff("reports") or now
         removed = (
@@ -265,6 +273,78 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
             ),
         )
     return counts
+
+
+async def _purge_media(
+    session: AsyncSession,
+    now: dt.datetime,
+    policies: dict[str, RetentionPolicy],
+    derived_cutoff: dt.datetime | None,
+    counts: dict[str, int],
+) -> None:
+    """Stage 5 images. Files: due at ``stored_until`` or after the ``regional_media_files`` policy (7 days at most,
+    no legal hold); their rows keep the derived fields. Derived rows: older than ``regional_media_derived``, or no
+    longer referred to by any item. Files are deleted where the media volume is mounted; the media worker's purge
+    (``app.regional.media.purge``) deletes any file that no row refers to any more."""
+    configured = getattr(policies.get("regional_media_files"), "retention_days", None) or MEDIA_FILE_MAX_DAYS
+    file_cutoff = now - dt.timedelta(days=min(MEDIA_FILE_MAX_DAYS, configured))
+    due = (
+        await session.execute(
+            select(RegionalMedia.sha256, RegionalMedia.stored_path)
+            .where(
+                RegionalMedia.stored_path.is_not(None),
+                RegionalMedia.status != "processing",
+                or_(RegionalMedia.stored_until <= now, RegionalMedia.created_at < file_cutoff),
+            )
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    if due:
+        queued = RegionalMedia.status == "queued"
+        await session.execute(
+            update(RegionalMedia)
+            .where(RegionalMedia.sha256.in_([sha for sha, _ in due]))
+            .values(
+                stored_path=None,
+                status=case((queued, "failed"), else_=RegionalMedia.status),
+                note=case((queued, "file_expired"), else_=RegionalMedia.note),
+                updated_at=now,
+            )
+        )
+        _delete_media_files([path for _, path in due if path])
+    counts["regional_media_files"] = len(due)
+    if derived_cutoff is None:
+        return
+    orphan = and_(
+        RegionalMedia.item_id.is_(None),
+        ~exists().where(RegionalMedia.sha256 == any_(RegionalItem.media_sha256)),
+    )
+    removed = (
+        (
+            await session.execute(
+                delete(RegionalMedia)
+                .where(RegionalMedia.status != "processing", or_(RegionalMedia.created_at < derived_cutoff, orphan))
+                .returning(RegionalMedia.stored_path)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    counts["regional_media_derived"] = len(removed)
+    _delete_media_files([path for path in removed if path])
+
+
+def _delete_media_files(paths: list[str]) -> None:
+    root = Path(get_settings().regional_media_dir).resolve()
+    for rel in paths:
+        path = (root / rel).resolve()
+        if root not in path.parents:
+            logger.warning("refusing to delete a media file outside the quarantine directory")
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("could not delete a quarantined media file", exc_info=True)
 
 
 def _delete_report_files(keys: list[str]) -> None:

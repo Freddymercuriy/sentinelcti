@@ -9,6 +9,10 @@ The profile lives in the source config (validated on save, required before enabl
   with ``date_formats`` first, then ISO 8601/RFC 822) and ``summary_selector``;
 * ``fetch_article`` (default off), ``article_selector`` and ``max_articles_per_run`` (default 10, max 30).
 
+Images (stage 5): when an article is fetched, its ``og:image`` (``<meta property="og:image" content=...>``, resolved
+against the article URL) becomes an ``ImageRef``; the report sink keeps it only while media analysis is on, and only
+on the source's own or ``allowed_hosts`` hosts.
+
 Rules: links are resolved against the list URL and kept only when they are https on the list page's own host (other
 links are dropped, never fetched). An article is fetched only when ``fetch_article`` is on, its link is on that same
 host and it was not seen in an earlier run (the cursor keeps short hashes of the last 500 links). Script, style and
@@ -27,6 +31,7 @@ from selectolax.lexbor import LexborHTMLParser, LexborNode
 from app.feeds.base import Batch, FeedContext, ReportObservation, register_connector
 from app.regional import fetch as regional_fetch
 from app.regional.connectors.common import make_fetcher, max_items, parse_datetime, stats_of
+from app.regional.media.refs import ImageRef
 
 SEEN_LIMIT = 500
 DEFAULT_MAX_ARTICLES = 10
@@ -89,6 +94,13 @@ def parse_article(html: bytes, selector: str) -> str:
     return _node_text(_clean_tree(html).css_first(selector))
 
 
+def article_image(html: bytes, page_url: str) -> str | None:
+    """The article's ``og:image`` URL (absolute), or ``None``."""
+    node = _clean_tree(html).css_first('meta[property="og:image"]')
+    content = (node.attributes.get("content") or "").strip() if node is not None else ""
+    return urljoin(page_url, content).split("#", 1)[0] if content else None
+
+
 @register_connector
 class HtmlConnector:
     key: ClassVar[str] = "html"
@@ -126,13 +138,15 @@ class HtmlConnector:
                     articles += 1
                     if page is not None and not page.not_modified:
                         body = parse_article(page.content, config["article_selector"])
-                        if body:
+                        image = article_image(page.content, item.url)
+                        if body or image:
                             item = ReportObservation(
                                 external_id=item.external_id,
                                 url=item.url,
                                 title=item.title,
-                                text=body,
+                                text=body or item.text,
                                 published_at=item.published_at,
+                                media=[ImageRef(image)] if image else [],
                             )
                 enriched.append(item)
             fresh = enriched

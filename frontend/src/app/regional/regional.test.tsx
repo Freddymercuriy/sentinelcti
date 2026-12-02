@@ -64,6 +64,7 @@ const settings: RegionalSettings = {
   global_critical_enabled: true,
   llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null, provider: "ollama", model: null, max_daily_calls: 500 },
   publishing: { enabled: false, enabled_at: null, auto_llm_summary: false },
+  media: { enabled: false, vision_enabled: false },
   updated_by: null,
   updated_at: "2026-12-02T09:00:00+00:00",
 };
@@ -146,6 +147,7 @@ const detail: RegionalIncidentDetail = {
       contains_personal_data: true,
       connector: "ransomwarelive",
       has_media: false,
+      media: [],
     },
   ],
   sources: [
@@ -478,6 +480,7 @@ describe("Telegram reading (stage 4)", () => {
     classify_note: "telegram_gate",
     connector: "telegram_web",
     has_media: true,
+    media_count: 0,
   };
   const telegramStatus: RegionalTelegramStatus = {
     api_credentials_present: true,

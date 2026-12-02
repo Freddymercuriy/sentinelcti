@@ -26,6 +26,7 @@ dependencies = [
   "defusedxml>=0.7.1",
   "selectolax>=1.0.2",
   "telethon>=1.46,<2",
+  "pillow>=13.0,<14",
 ]
 
 [dependency-groups]
@@ -55,6 +56,7 @@ pythonpath = ["."]
 addopts = "-ra --strict-markers -m \"not live\""
 markers = [
   "live: hits real external APIs (deselected by default, run with -m live)",
+  "ocr: runs the real Tesseract binary (skipped when tesseract or a language pack is missing)",
 ]
 
 [tool.ruff]

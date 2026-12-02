@@ -153,6 +153,13 @@ class Settings(BaseSettings):
     regional_llm_url: str | None = None
     regional_llm_model: str = "qwen3.5:9b"
     regional_llm_timeout_seconds: float = 180.0
+    # Image analysis (app.regional.media; the media worker only): the quarantine volume, the wall-clock limits of the
+    # sandboxed decoder and of Tesseract, and the Tesseract binary. Byte, pixel and per-item limits are fixed in
+    # app.regional.media.policy (not configurable).
+    regional_media_dir: str = "/data/media"
+    regional_media_decode_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    regional_media_ocr_timeout_seconds: float = Field(default=120.0, gt=0, le=600)
+    regional_tesseract_cmd: str = "tesseract"
 
     @field_validator(*_EMPTY_IS_NONE, mode="before")
     @classmethod

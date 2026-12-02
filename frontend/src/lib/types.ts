@@ -843,8 +843,46 @@ export interface RegionalItem {
   classify_note: string | null;
   /** The source's connector; Telegram items link to https://t.me/<channel>/<id> (canonical_url). */
   connector: RegionalConnector;
-  /** Telegram posts: the post had attachments (never downloaded). */
+  /** Telegram posts: the post had attachments (files are never downloaded; photos only by image analysis). */
   has_media: boolean;
+  /** Images of this report analysed by the media worker (stage 5); GET /regional/items/{id} lists them. */
+  media_count: number;
+}
+export const MEDIA_STATUSES = ["queued", "processing", "done", "rejected", "failed"] as const;
+export type MediaStatus = (typeof MEDIA_STATUSES)[number];
+export const IMAGE_KINDS = ["screenshot_leak_claim", "defacement", "phishing_page", "document", "chart", "other"] as const;
+export type ImageKind = (typeof IMAGE_KINDS)[number];
+/**
+ * What was derived from one image attached to a report (stage 5). The image itself is never served: no URL, no
+ * path, no bytes. `ocr_text` is masked; for an image that showed personal data it is null unless the caller has
+ * regional:review.
+ */
+export interface RegionalMedia {
+  sha256: string;
+  mime: string;
+  width: number | null;
+  height: number | null;
+  status: MediaStatus;
+  /** Reason code: decode_decompression_bomb, ocr_timeout, mrz, telegram_gate, ... */
+  note: string | null;
+  image_kind: ImageKind | null;
+  ocr_text: string | null;
+  ocr_langs: string | null;
+  contains_personal_data: boolean;
+  /** Validated vision summary (Uzbek, Latin script), at most 300 characters. */
+  description_uz: string | null;
+  visible_domains: string[];
+  visible_orgs: string[];
+  visible_actors: string[];
+  vision_model: string | null;
+  /** A metadata-free copy is still in the media worker's quarantine, deleted at stored_until (7 days at most). */
+  quarantined: boolean;
+  stored_until: IsoDateTime | null;
+  created_at: IsoDateTime;
+}
+/** GET /regional/items/{id} */
+export interface RegionalItemDetail extends RegionalItem {
+  media: RegionalMedia[];
 }
 /** GET /regional/incidents: an incident in the analyst feed (masked title, structured facts, confidence 0..1). */
 export interface RegionalIncident {
@@ -891,6 +929,8 @@ export interface RegionalIncidentItem {
   contains_personal_data: boolean;
   connector: RegionalConnector;
   has_media: boolean;
+  /** Derived fields of the report's analysed images (stage 5). */
+  media: RegionalMedia[];
 }
 export interface RegionalIncidentSource {
   key: string;
@@ -986,6 +1026,8 @@ export interface RegionalSettings {
   llm: RegionalLlmSettings;
   /** Publishing to the Telegram channel; off by default, switched with PUT /regional/settings/publishing. */
   publishing: RegionalPublishing;
+  /** Image analysis (stage 5); off by default, switched with PUT /regional/settings/media. */
+  media: RegionalMediaSettings;
   updated_by: Uuid | null;
   updated_at: IsoDateTime;
 }
@@ -995,6 +1037,13 @@ export interface RegionalPublishing {
   enabled_at: IsoDateTime | null;
   /** Admin opt-in (default off): posts no analyst approved may carry the LLM summary instead of the template. */
   auto_llm_summary: boolean;
+}
+/** GET /regional/settings `media` and the body of PUT /regional/settings/media (audited). */
+export interface RegionalMediaSettings {
+  /** Download, sanitize and OCR images of kept reports (needs the media worker). */
+  enabled: boolean;
+  /** Also describe images without personal data with the local vision model (needs `enabled` and the LLM on). */
+  vision_enabled: boolean;
 }
 /** PUT /regional/settings/publishing; `auto_llm_summary` omitted or null keeps the current value. */
 export interface RegionalPublishingInput {

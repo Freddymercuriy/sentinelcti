@@ -38,6 +38,9 @@ images:
   - name: registry.example.com/sentinelcti/web
     newName: sentinelcti/web
     newTag: dev
+  - name: registry.example.com/sentinelcti/media-worker
+    newName: sentinelcti/media-worker
+    newTag: dev
 patches:
   - target:
       kind: Deployment
@@ -64,6 +67,15 @@ patches:
       kind: PodDisruptionBudget
       metadata:
         name: ignored
+  # Image analysis stays off (replicas 0, as in the base) until enabled; to run it in dev:
+  #   kubectl -n sentinelcti scale deployment/media-worker --replicas=1
+  - target:
+      kind: PersistentVolumeClaim
+      name: sentinel-media
+    patch: |-
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 1Gi
   # kind's local-path provisioner only supports ReadWriteOnce (single node, so api and worker share it).
   - target:
       kind: PersistentVolumeClaim

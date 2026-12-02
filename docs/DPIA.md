@@ -175,6 +175,8 @@ Defaults come from `backend/app/models/seed.py::DEFAULT_RETENTION_DAYS` and are 
 | `regional_incidents` | 365 d | Incidents past `retention_until` (moves with `last_seen_at`) or last seen more than 365 d ago; their items stay, unlinked | Masked; masked claimed victim (an organisation) |
 | `llm_cache` | 30 d | Cache entries past `expires_at` or created more than 30 d ago (validated model output, no input text) | Masked summaries at most |
 | `regional_publications` | 730 d | Publication log rows (post, update, digest) created more than 730 d ago. No post text: ids, status, attempts, Telegram message ids, a sanitized error and a snapshot of severity, claim flag, source counts and CVEs | No (ids and counts); the incident it points to is purged on its own schedule (the FK is set to NULL) |
+| `regional_media_files` | 7 d, strict | Quarantined image files (a metadata-free PNG, or the original until it is decoded) at `stored_until` or once older than the policy; a legal hold does not extend it, a longer policy is capped at 7 days. The media worker deletes each file before its deadline (every 15 min) and sweeps files no row refers to | **Yes**: an image may show people or documents |
+| `regional_media_derived` | 180 d | Derived rows of an image (masked OCR text, validated vision fields, personal-data flag) older than 180 d, or once no item refers to the image | Masked OCR text |
 | `audit_log` | 2555 d (7 y) | **Not purged by the job**: the table is append-only; retention is designed as monthly partition rotation, not yet implemented (TM-06) | IP, user agent, display names |
 
 Not covered by a retention class today:
@@ -357,6 +359,48 @@ daily digest. This is a **disclosure** of processed information to the public, s
   returned, logged or audited, and it is masked in URLs and errors (`redact_url`, `sanitize_error`; tested).
 - Still open: DA-12, the native-speaker review of the Uzbek wording, a DPO view on publishing claims about named
   organisations (the default is sector + country), and on whether `auto_llm_summary` may ever be switched on.
+
+Module 8, Stage 5 (2026-12-07): image analysis. Images attached to kept reports (Telegram web-preview photos, RSS
+enclosures, an article's `og:image`) are fetched, re-encoded without metadata and read with OCR, optionally
+described by the local vision model. Images can show people, faces, identity documents and lists of victims, so the
+design keeps text, not images, and keeps people's documents away from any model:
+- **Off by default, twice.** `regional_settings.media.enabled` and `media.vision_enabled` are false; only
+  `regional:configure` switches them (audited `regional.settings.media`), and the media worker runs only when the
+  operator starts compose profile `media` (Kubernetes: replicas 0). While off, no image URL is even kept.
+- **Lawful basis.** Art. 6(1)(f), the same purpose as the reports themselves; each intake writes a processing
+  record `media_analysis` ("analysis of images attached to published threat reports", the platform LIA,
+  `default_lia_ref`, `LIA-SENTINEL-001` by default). The LIA
+  should mention images explicitly (DA-12).
+- **Minimisation.** No image is stored in the database or shown in the UI, and no endpoint serves one: the API
+  returns derived fields only (kind, size, masked OCR text, the validated vision fields, a personal-data flag). The
+  fetched original is deleted right after decoding; the sanitized PNG (no EXIF/GPS, ICC, XMP or text chunks; tested
+  with a generated GPS-tagged JPEG) waits in a quarantine volume only the media worker mounts, and is deleted no
+  later than 7 days after the fetch (`regional_media_files`, strict: a legal hold does not extend it; a policy can
+  only shorten it). OCR text is masked with `redact_text` before storage, like collected text (at most 4,000
+  characters).
+- **Identity documents and lists of people.** OCR text is checked for a passport/ID machine-readable zone,
+  identity-document field labels (seven languages) and lists of contact data or identifiers. On a hit the PNG is
+  deleted at once, `contains_personal_data` is set, the item goes to `needs_review`, its incident is published only
+  after an analyst approves it, the masked OCR text is shown to `regional:review` only, and **no LLM ever sees the
+  image**. An image whose OCR fails is not sent to any model either (the check could not run). The detector is a
+  heuristic that errs towards "personal"; faces or photos of people without text are **not** detected (residual
+  risk, below).
+- **Telegram images** follow the Stage 4 gate: they reach the vision model only while `telegram_content_allowed`
+  is on with a recorded legal reference.
+- **Local model only.** The vision step uses the local model on the platform host (no transfer); it receives a
+  1024 px copy, never the original, and its answer is validated against the OCR text (organisations and domains
+  must appear in it) before it is stored.
+- **Security of processing (Art. 32).** Untrusted images are decoded only in the media worker, in a child process
+  with memory, CPU, file-size and time limits and no secrets in its environment; decompression bombs, polyglots
+  (an image with an archive appended), mismatched magic bytes and oversized files are refused (tested).
+- **Residual risks.** (1) A photo of a person (a face, an arrested suspect, a hostage image) without text is kept as
+  a sanitized PNG for up to 7 days and, with the vision switch on, may be described by the local model; the
+  description is limited to the kind of image, domains, organisations and actors, and is dropped when it names
+  something the OCR text does not support. (2) OCR misses (handwriting, low contrast) can let a document through as
+  "clean". Mitigations: both switches default off, the 7-day file limit, the derived-only UI. DPO view needed on
+  whether the vision switch may be turned on (DA-12).
+- Retention: files 7 d (strict), derived rows 180 d and sooner once no item refers to the image (table in §5).
+  Still open: DA-12, L7 for Telegram images.
 
 ---
 

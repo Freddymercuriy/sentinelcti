@@ -33,6 +33,7 @@ const settings: RegionalSettings = {
   global_critical_enabled: true,
   llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null, provider: "ollama", model: null, max_daily_calls: 500 },
   publishing: { enabled: false, enabled_at: null, auto_llm_summary: false },
+  media: { enabled: false, vision_enabled: false },
   updated_by: null,
   updated_at: "2026-12-02T09:00:00+00:00",
 };

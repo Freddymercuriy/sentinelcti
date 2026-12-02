@@ -1,5 +1,6 @@
-# SentinelCTI CI (ARCHITECTURE §6): backend lint/types/tests -> web lint/types/tests/build -> SAST and
-# dependency audit -> image build, Trivy scan and CycloneDX SBOM -> Kubernetes manifest validation.
+# SentinelCTI CI (ARCHITECTURE §6): backend lint/types/tests (+ the real-Tesseract OCR tests) -> web
+# lint/types/tests/build -> SAST and dependency audit -> image build (backend, media-worker, web), Trivy scan and
+# CycloneDX SBOM -> Kubernetes manifest validation.
 #
 # Supply chain: third-party actions are pinned to commit SHAs (tag in the trailing comment); CLI tools are
 # pinned versions installed by scripts/install-tools.sh, which verifies sha256 against the release checksums.
@@ -74,6 +75,39 @@ jobs:
         run: uv run mypy app
       - name: pytest
         run: uv run pytest tests -q -p no:cacheprovider
+
+  backend-ocr:
+    # Module 8 stage 5: the OCR tests need the tesseract binary and the seven language packs, which the main job
+    # does not install (there they are skipped). The language check below makes a silent skip impossible here.
+    name: backend-ocr (real Tesseract)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install Tesseract and the language packs (rus eng uzb uzb_cyrl kaz kir tgk)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus \
+            tesseract-ocr-uzb tesseract-ocr-uzb-cyrl tesseract-ocr-kaz tesseract-ocr-kir tesseract-ocr-tgk
+          tesseract --version
+          langs="$(tesseract --list-langs 2>&1)"
+          for lang in eng rus uzb uzb_cyrl kaz kir tgk; do printf '%s\n' "$langs" | grep -qx "$lang"; done
+      - name: Install dependencies (locked)
+        run: uv sync --frozen
+      - name: pytest -m ocr
+        env:
+          SENTINEL_REQUIRE_OCR: "1" # a missing binary or pack fails instead of skipping
+        run: uv run pytest tests/unit/test_regional_media_ocr.py -m ocr -q -p no:cacheprovider
 
   web:
     name: web (lint, typecheck, test, build)
@@ -169,6 +203,8 @@ jobs:
         run: BIN_DIR="$RUNNER_TEMP/bin" scripts/install-tools.sh trivy && echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       - name: Build backend image
         run: docker build --pull -t "sentinelcti/backend:${GITHUB_SHA}" backend
+      - name: Build media-worker image (Module 8 stage 5, Tesseract OCR)
+        run: docker build --target media-worker -t "sentinelcti/media-worker:${GITHUB_SHA}" backend
       - name: Build web image
         run: |
           if [ -f frontend/package-lock.json ]; then
@@ -179,7 +215,7 @@ jobs:
       - name: Trivy scan (fail on fixable CRITICAL/HIGH)
         run: |
           mkdir -p sbom
-          for img in backend web; do
+          for img in backend media-worker web; do
             ref="sentinelcti/${img}:${GITHUB_SHA}"
             docker image inspect "$ref" >/dev/null 2>&1 || continue
             trivy image --scanners vuln,secret --ignore-unfixed --severity CRITICAL,HIGH --exit-code 1 \
@@ -189,7 +225,7 @@ jobs:
         if: always()
         run: |
           mkdir -p sbom
-          for img in backend web; do
+          for img in backend media-worker web; do
             ref="sentinelcti/${img}:${GITHUB_SHA}"
             docker image inspect "$ref" >/dev/null 2>&1 || continue
             trivy image --format cyclonedx --output "sbom/sentinelcti-${img}.cdx.json" --no-progress "$ref"

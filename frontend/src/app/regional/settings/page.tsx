@@ -20,6 +20,7 @@ import {
   type PublicationPolicy,
   type RegionalLlmProvider,
   type RegionalLlmStatus,
+  type RegionalMediaSettings,
   type RegionalPublishing,
   type RegionalPublishingInput,
   type RegionalSettings,
@@ -199,6 +200,73 @@ function PublishingCard({ initial }: { initial: RegionalPublishing }) {
   );
 }
 
+const MEDIA_OFF: RegionalMediaSettings = { enabled: false, vision_enabled: false };
+
+// Image analysis (stage 5). Like PublishingCard it keeps its own state, so switching it never resets unsaved edits
+// in the settings form below. Both switches are off by default and audited.
+function MediaCard({ initial, llmEnabled, telegramAllowed }: { initial: RegionalMediaSettings; llmEnabled: boolean; telegramAllowed: boolean }) {
+  const { client } = useAuth();
+  const { attempt, busy } = useAction();
+  const confirm = useConfirm();
+  const [media, setMedia] = useState<RegionalMediaSettings>(initial);
+  const save = async (key: string, body: RegionalMediaSettings, message: string) => {
+    const saved = await attempt(key, () => client.put<RegionalSettings>("/regional/settings/media", body), message);
+    if (saved) setMedia(saved.media ?? MEDIA_OFF);
+  };
+  const setEnabled = async (on: boolean) => {
+    if (on) {
+      const ok = await confirm({
+        title: "Turn image analysis on?",
+        body: "Photos attached to kept reports of enabled telegram_web, RSS and HTML sources are downloaded into the media worker's quarantine (deleted within 7 days), re-encoded without metadata in a sandbox and read with OCR. An image that shows an ID document or a list of people is deleted at once and its report waits for review. Start the media worker first.",
+        confirmLabel: "Turn on",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    await save("media", { ...media, enabled: on }, on ? "Image analysis turned on" : "Image analysis turned off");
+  };
+  const setVision = async (on: boolean) => {
+    if (on) {
+      const ok = await confirm({
+        title: "Describe images with the local vision model?",
+        body: "Images without personal data are sent to the local LLM, which names the kind of image and the domains, organizations and actors it shows. Telegram images are sent only while Telegram content is allowed for the LLM. The answer is checked against the OCR text before it is stored.",
+        confirmLabel: "Use the vision model",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    await save("vision", { ...media, vision_enabled: on }, on ? "Vision descriptions turned on" : "Vision descriptions turned off");
+  };
+  const visionIdle = media.vision_enabled && (!media.enabled || !llmEnabled);
+  return (
+    <Section title="Image analysis">
+      <div className="card space-y-3 p-3" aria-label="Image analysis">
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge className={media.enabled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-line text-muted"}>{media.enabled ? "on" : "off"}</Badge>
+          <span className="text-sm">
+            {media.enabled
+              ? "Photos of kept reports are sanitized and read with OCR in the media worker."
+              : "No image is downloaded. Reports are analysed from their text only."}
+          </span>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <Toggle label="Analyse attached images" checked={media.enabled} disabled={busy !== null} onChange={(v) => void setEnabled(v)} /> Analyse attached images (sanitize and OCR)
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <Toggle label="Describe images with the vision model" checked={media.vision_enabled} disabled={busy !== null} onChange={(v) => void setVision(v)} /> Describe images with the local vision model
+        </label>
+        {visionIdle ? (
+          <p role="note" className="text-xs text-amber-200">The vision step runs only while image analysis and the LLM are both on.</p>
+        ) : null}
+        <p className="text-xs text-muted">
+          Images are never shown or served: the pages show only what was derived from them (kind, masked OCR text, vision summary, personal-data flag).
+          Needs the media worker (<code>docker compose --profile media up -d</code>). Telegram content to the LLM: {telegramAllowed ? "allowed" : "not allowed"}.
+        </p>
+      </div>
+    </Section>
+  );
+}
+
 export default function RegionalSettingsPage() {
   const { client, can } = useAuth();
   const allowed = can("regional:configure");
@@ -233,6 +301,7 @@ export default function RegionalSettingsPage() {
     <div className="space-y-4">
       <PageHeader title="Regional settings" description={`Last changed ${formatDateTime(settings.data.updated_at)}`} />
       <PublishingCard initial={settings.data.publishing} />
+      <MediaCard initial={settings.data.media ?? MEDIA_OFF} llmEnabled={settings.data.llm.enabled} telegramAllowed={settings.data.llm.telegram_content_allowed} />
       <Section title="Publication policy by source reliability">
         <div className="grid grid-cols-3 gap-3 md:grid-cols-6">
           {RELIABILITIES.map((r) => (

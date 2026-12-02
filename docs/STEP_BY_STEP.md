@@ -28,7 +28,10 @@ Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#c
 - [Step 11: Web frontend](#step-11-web-frontend)
 - [Step 12: Deployment](#step-12-deployment)
 - [Step 13: Module 8, Central Asia threat feed (Stage 1: foundation)](#step-13-module-8-central-asia-threat-feed-stage-1-foundation)
+- [Step 14: Module 8, Stage 2: open-web ingest, region filter, local LLM and incidents](#step-14-module-8-stage-2-open-web-ingest-region-filter-local-llm-and-incidents)
 - [Step 15: Module 8, Stage 4: reading Telegram](#step-15-module-8-stage-4-reading-telegram)
+- [Step 16: Module 8, Stage 3: publishing to a Telegram channel](#step-16-module-8-stage-3-publishing-to-a-telegram-channel)
+- [Step 17: Module 8, Stage 5: image analysis](#step-17-module-8-stage-5-image-analysis)
 - [Coming next](#coming-next)
 - [Appendix A: Domain events](#appendix-a-domain-events)
 - [Appendix B: Celery tasks and beat schedule](#appendix-b-celery-tasks-and-beat-schedule)
@@ -1825,6 +1828,104 @@ contain the token.
 - Frontend: `src/app/regional/publish.test.tsx`, the navigation case in `regional.test.tsx`, and the Stage 3 case in
   `mock/server.test.mjs`.
 
+## Step 17: Module 8, Stage 5: image analysis
+
+Branch `feat/regional-5-media`, built on `main` at `024064d` (Stages 1-4 merged); not merged yet.
+
+**Goal.** Read what images attached to Central Asia reports say (a defacement banner, a leak-claim screenshot, a
+phishing page) without keeping the images: download them into a quarantine, re-encode them without metadata in a
+sandbox, OCR them in seven languages, mask the text, keep a personal document or a list of people away from every
+LLM, and optionally describe clean images with the local vision model. Everything is **off by default**: the
+admin switch `regional_settings.media.enabled` (and a second one for the vision model) and the `media-worker`
+service (compose profile `media`). The UI shows only what was derived from an image, never the image.
+
+**Files** (under `backend/` unless noted)
+
+| Path | Purpose |
+|---|---|
+| `migrations/versions/20261207_0006_regional_media.py` | `regional_media`, `regional_items.media_urls`, `regional_settings.media` (off), retention classes `regional_media_files` (7 d) and `regional_media_derived` (180 d) |
+| `app/regional/media/policy.py` | Which image URLs may be kept (Telegram CDN for `telegram_web`, the source's own hosts for `rss`/`html`, ≤ 4 per item) and what a file must look like (JPEG/PNG/WebP, type + magic, no trailing data or ZIP, ≤ 5 MB) |
+| `app/regional/media/intake.py` | `sentinel.media.intake`: claim the URLs, fetch through the host-pinned fetcher, dedupe by sha256, quarantine, queue processing |
+| `app/regional/media/sandbox.py`, `decode.py` | rlimited child processes (address space, CPU, file size, open files, no core, wall clock, minimal environment); the Pillow decoder that writes a metadata-free PNG or a thumbnail |
+| `app/regional/media/ocr.py`, `detect.py` | Tesseract in the sandbox (`rus+eng+uzb+uzb_cyrl+kaz+kir+tgk`); the MRZ / identity-document / people-list detector |
+| `app/regional/media/vision.py`, `process.py` | The optional vision call (Ollama `images`) and its post-validation; `sentinel.media.process` from decode to vision |
+| `app/regional/media/storage.py`, `purge.py`, `tasks.py` | The quarantine volume, `sentinel.media.purge` (deadlines, stale rows, lost tasks, disk sweep), the media tick |
+| `app/regional/telegram/web.py`, `connectors/rss.py`, `connectors/html.py`, `sink.py`, `pipeline/process.py` | Image references from the web preview, RSS/Atom enclosures and `og:image`; URLs kept only while analysis is on; intake queued for kept items |
+| `app/core/privacy.py`, `app/regional/publish/` | Retention branches for files and derived rows; incidents with a personal-data image capped at `review` |
+| `app/api/v1/regional.py`, `app/regional/schemas.py` | `GET /regional/items/{id}`, media rows on incident items, `PUT /regional/settings/media` |
+| `app/regional/llm/gateway.py` | `ollama-proxy` body cap 256 KB → 6 MB (a base64 image) |
+| `Dockerfile`, `../docker-compose.yml`, `../deploy/k8s/`, `../.github/workflows/ci.yml` | `media-worker` image target, compose profile `media`, Kubernetes `media-worker` (replicas 0) with its PVC and policies, CI OCR job and image scan |
+| `frontend/src/components/regional/MediaList.tsx`, `frontend/src/app/regional/{items,incidents,settings}/` | Image rows on items and incident reports; the Image analysis card with its two switches |
+
+**1. Start the media worker.**
+```bash
+docker compose --profile media up -d
+docker compose --profile media ps media-worker     # healthy after about 30 s
+```
+The first run builds `sentinelcti/media-worker:dev` from the Dockerfile target `media-worker` (Debian trixie with
+`tesseract-ocr` 5.5 and the `eng`, `rus`, `uzb`, `uzb-cyrl`, `kaz`, `kir` and `tgk` packs; there is no Turkmen
+language data). The build fails if a pack is missing. `make up` does not start it. The worker consumes only the
+`media` queue, runs read-only as uid 10001 with a 256 MB `/tmp`, keeps files in the `media` volume, and is on the
+`data` network plus its own `media-egress` network (no api, Keycloak or Mailpit there).
+
+**2. Switch image analysis on.** Regional → Settings → Image analysis → "Analyse attached images" (admin,
+`regional:configure`; confirmed and audited as `regional.settings.media`). From then on, kept reports from enabled
+`telegram_web`, `rss` and `html` sources carry up to four image URLs, and the media worker fetches them. Reports
+kept before the switch are not revisited.
+
+**3. Optional: the vision model.** It uses the same local model as the text pipeline (`qwen3.5:9b` through the
+`ollama-proxy`, compose profile `llm`, `SENTINEL_REGIONAL_LLM_URL=http://host.docker.internal:11434` in `.env`;
+the media worker reads the same variables). Turn the LLM on in the settings, then "Describe images with the
+vision model" (confirmed, audited). It never sees an image with personal data or one whose OCR failed, and sees
+Telegram images only while "Telegram content to the LLM" is allowed with a legal reference. Each call counts
+against the daily call cap.
+
+**4. Kubernetes.** Build and push the image (`docker build --target media-worker -t <registry>/sentinelcti/media-worker:<tag> backend`),
+pin it in the overlay (`images:` `registry.example.com/sentinelcti/media-worker`), regenerate the egress allowlist
+(`python -m app.cli egress-allowlist` now adds `cdn1.telesco.pe` … `cdn5.telesco.pe` while analysis is on and a
+`telegram_web` source is enabled), then `kubectl -n sentinelcti scale deployment/media-worker --replicas=1` and
+switch analysis on as in step 2. The PVC `sentinel-media` is ReadWriteOnce (one replica).
+
+**5. Check.** Regional → Items: an item with analysed images has an "Images (n)" button; it lists, per image, the
+kind, size, status and reason code, the masked OCR text, the vision summary with the domains, organisations and
+actors it saw, and a "personal data" flag (the OCR text of such an image is shown to reviewers only). The incident
+page shows the same rows under each report. Nothing links to or shows an image.
+
+**Turning it off.** Switch "Analyse attached images" off: no new URLs are kept, and URLs still waiting are dropped
+within 15 minutes. Files already in quarantine are deleted by their deadline (7 days at most) while the media worker
+runs; to delete them at once, stop it (`docker compose --profile media down`) and remove the `media` volume
+(`docker volume ls | grep media`, then `docker volume rm <name>`). Derived rows stay for 180 days.
+
+**Reason codes** (`note`, shown in the UI): refused by the decoder (`rejected`): `decode_decompression_bomb`,
+`decode_too_many_pixels`, `decode_unidentified`, `decode_corrupt`, `decode_memory`, `decode_timeout`,
+`decode_cpu_limit`, `decode_killed`; `failed`: `ocr_timeout`, `ocr_unavailable`, `ocr_failed`, `original_missing`,
+`file_expired`, `stale`; personal data: `mrz`, `id_document`, `people_list`; vision not used: `llm_disabled`,
+`telegram_gate`, `llm_not_configured`, `llm_unreachable`, `llm_model_missing`, `llm_cap_reached`, `llm_busy`,
+`vision_input_failed`, `vision_input_too_large`, or an error or validation code of the call.
+
+**Tests**
+
+- Unit: `tests/unit/test_regional_media.py` (URL and host rules, file checks with generated JPEG/PNG/WebP, wrong
+  magic, polyglots and trailing data, EXIF GPS and PNG text/ICC stripped, decompression bombs from a crafted PNG
+  header, the wall-clock, CPU and address-space limits, the minimal child environment, the detector, OCR masking,
+  vision post-validation and the `images` request, Telegram/RSS/Atom/`og:image` references). Every test image is
+  generated in code (`tests/helpers/media_images.py`); no third-party image is used.
+- `tests/unit/test_regional_media_ocr.py` (marker `ocr`): real Tesseract on a generated screenshot through the
+  sandbox, and the OCR timeout; skipped without Tesseract and the seven packs, run by the CI job `backend-ocr`
+  with `SENTINEL_REQUIRE_OCR=1`, where a missing binary or pack fails instead of skipping. The same image read
+  in a Debian trixie container with the seven packs gives "HACKED BY EXAMPLE TEAM / contact admin@example.com".
+- `tests/unit/test_regional_media_live.py` (marker `live`, deselected by default): one call to the local model
+  with a generated image: `uv run pytest tests/unit/test_regional_media_live.py -m live -p no:cacheprovider`.
+  On 2026-12-02 `qwen3.5:9b` answered in 36 s (cold) with `image_kind` `defacement`, the domain
+  `portal.example.uz`, the actor "EXAMPLE TEAM" and an Uzbek (Latin) description; nothing was dropped by the
+  post-validation.
+- Integration: `tests/integration/test_regional_media.py` (off by default end to end, intake pinned to hosts,
+  redirects, the 5 MB stream cut, dedupe and linking, sanitize/OCR/mask, a bomb leaves no file, OCR failure, the
+  personal-data path with no LLM call, every vision gate including the Telegram gate and the daily cap, purges and
+  the strict file deadline, the review cap on publication, API fields and reviewer-only OCR text, the audited
+  switch), `test_migrations.py` (0006 up and down), `test_route_permissions.py`, `test_regional_egress.py`.
+- Frontend: `src/app/regional/media.test.tsx` and the Stage 5 case in `mock/server.test.mjs`.
+
 ## Coming next
 
 Nothing is left in the MVP build: every work stream in the build plan has merged and has a step above. The
@@ -1892,6 +1993,10 @@ Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served b
 | `sentinel.regional.refresh_ip_country` | regional | not scheduled; started by hand, and only runs with `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED=true` | `app/regional/tasks.py` |
 | `sentinel.regional.publish_due` | regional | every 60 s (decide, plan and send Telegram posts; nothing while publishing is off) | `app/regional/tasks.py` |
 | `sentinel.regional.digest` | regional | every 60 s (sends the daily digest once per local date after `digest.time`) | `app/regional/tasks.py` |
+| `sentinel.regional.media_tick` | regional | every 15 min (queues the media purge while image analysis is on or a file is left; drops waiting image URLs while it is off) | `app/regional/media/tasks.py` |
+| `sentinel.media.intake` | media | enqueued by the regional pipeline for kept items with image URLs | `app/regional/media/tasks.py` |
+| `sentinel.media.process` | media | enqueued per new image by the intake (and again by the purge for lost tasks) | `app/regional/media/tasks.py` |
+| `sentinel.media.purge` | media | enqueued by `sentinel.regional.media_tick` | `app/regional/media/tasks.py` |
 
 ## Appendix C: Roles and permissions
 

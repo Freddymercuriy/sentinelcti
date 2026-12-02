@@ -275,6 +275,46 @@ class DictionaryTestOut(BaseModel):
     relevant: bool
 
 
+# --------------------------------------------------------------------------- media (stage 5)
+
+
+class MediaOut(BaseModel):
+    """What was derived from one image attached to a report. The image itself is never served: no URL, no path and
+    no bytes. ``ocr_text`` is masked; for an image that showed personal data it is returned to reviewers only."""
+
+    sha256: str
+    mime: str
+    width: int | None
+    height: int | None
+    status: str  # queued, processing, done, rejected, failed
+    note: str | None  # reason code (decode_decompression_bomb, ocr_timeout, mrz, telegram_gate ...)
+    image_kind: str | None
+    ocr_text: str | None
+    ocr_langs: str | None
+    contains_personal_data: bool
+    description_uz: str | None = None  # validated vision summary
+    visible_domains: list[str] = []
+    visible_orgs: list[str] = []
+    visible_actors: list[str] = []
+    vision_model: str | None = None
+    quarantined: bool  # a sanitized copy is still in the media worker's quarantine (deleted at stored_until)
+    stored_until: dt.datetime | None
+    created_at: dt.datetime
+
+
+class MediaSettingsOut(BaseModel):
+    enabled: bool = False
+    vision_enabled: bool = False
+
+
+class MediaSettingsIn(_Body):
+    """``PUT /regional/settings/media``: image analysis (off by default) and its vision LLM step (a second switch, off
+    by default; it only takes effect while ``enabled`` and the LLM are on). Audited."""
+
+    enabled: bool
+    vision_enabled: bool
+
+
 # --------------------------------------------------------------------------- items
 
 
@@ -304,6 +344,11 @@ class ItemOut(BaseModel):
     classify_note: str | None  # reason code when the LLM was not used (e.g. llm_disabled, llm_timeout)
     connector: str  # the source's connector; telegram_web/telegram_mtproto items link to https://t.me/<channel>/<id>
     has_media: bool
+    media_count: int = 0  # analysed images (stage 5; GET /regional/items/{id} lists them)
+
+
+class ItemDetailOut(ItemOut):
+    media: list[MediaOut] = []
 
 
 # --------------------------------------------------------------------------- incidents
@@ -358,6 +403,7 @@ class IncidentItemOut(BaseModel):
     contains_personal_data: bool
     connector: str
     has_media: bool
+    media: list[MediaOut] = []  # stage 5: derived fields of the item's analysed images
 
 
 class IncidentSourceOut(BaseModel):
@@ -579,6 +625,7 @@ class SettingsOut(BaseModel):
     global_critical_enabled: bool
     llm: LlmSettingsOut
     publishing: PublishingOut = PublishingOut(enabled=False)
+    media: MediaSettingsOut = MediaSettingsOut()
     updated_by: uuid.UUID | None
     updated_at: dt.datetime
 

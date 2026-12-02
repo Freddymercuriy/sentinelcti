@@ -423,7 +423,7 @@ async def test_items_are_listed_masked_with_filters_and_keyset_pages(make_client
     assert set(page["items"][0]) == {
         "id", "source_key", "title", "snippet", "canonical_url", "language", "published_at", "fetched_at",
         "last_seen_at", "status", "countries", "category", "severity", "contains_personal_data", "redaction_counts",
-        "incident_id", "is_claim", "classifier", "classify_note", "connector", "has_media",
+        "incident_id", "is_claim", "classifier", "classify_note", "connector", "has_media", "media_count",
     }  # fmt: skip
 
     by_source = (await viewer.get("/api/v1/regional/items?source=beta_rss")).json()["items"]

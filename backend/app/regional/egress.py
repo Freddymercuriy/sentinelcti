@@ -9,7 +9,10 @@ hosts of their config URLs, and the fixed host of an API connector (GDELT, ranso
 cannot pass an FQDN proxy: Telegram data centres are reached by IP, so ``egress_comments`` returns a comment line
 for the operator (a NetworkPolicy/firewall rule with Telegram's published IP ranges is needed; ARCHITECTURE §4.5).
 An enabled ``telegram`` notification channel (alerts or the stage 3 publications) adds the Bot API host
-``api.telegram.org``. Disabled sources contribute nothing; ``.onion`` hosts never go through the
+``api.telegram.org``. While image analysis is on (stage 5, ``regional_settings.media.enabled``) an enabled
+``telegram_web`` source adds Telegram's CDN hosts ``cdn1``-``cdn5.telesco.pe`` (the media worker fetches post photos
+there); images of ``rss``/``html`` sources come from their config and ``allowed_hosts`` hosts, which are listed
+anyway. Disabled sources contribute nothing; ``.onion`` hosts never go through the
 egress proxy (Tor is a separate, not yet built path) and are left out.
 """
 
@@ -18,10 +21,11 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import FeedSource, NotificationChannel
+from app.models import FeedSource, NotificationChannel, RegionalSettings
 from app.outputs.channels.telegram import API_BASE as TELEGRAM_BOT_API
 from app.regional.connectors import gdelt, ransomwarelive, telegram_web
 from app.regional.fetch import config_hosts
+from app.regional.media.policy import TELEGRAM_CDN_HOSTS, media_enabled
 
 API_HOSTS = {"gdelt": gdelt.API_HOST, "ransomwarelive": ransomwarelive.API_HOST, "telegram_web": telegram_web.HOST}
 STATIC_HOSTS = frozenset(API_HOSTS.values())
@@ -37,10 +41,14 @@ async def egress_hosts(session: AsyncSession) -> list[str]:
             FeedSource.module == "regional", FeedSource.enabled.is_(True)
         )
     )
+    connectors: set[str] = set()
     for connector, config in rows.all():
+        connectors.add(connector)
         if connector in API_HOSTS:
             hosts.add(API_HOSTS[connector])
         hosts.update(config_hosts(dict(config or {}), URL_KEYS))
+    if "telegram_web" in connectors and media_enabled(await session.get(RegionalSettings, 1)):
+        hosts.update(TELEGRAM_CDN_HOSTS)
     bot = await session.scalar(
         select(NotificationChannel.id)
         .where(NotificationChannel.type == "telegram", NotificationChannel.enabled.is_(True))

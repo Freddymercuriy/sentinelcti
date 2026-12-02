@@ -7,7 +7,8 @@ on the host network (compose service ``ollama-proxy``, profile ``llm``, ``networ
 
 Allowlist (exact method and path; query strings are dropped): ``POST /api/chat``, ``GET /api/tags``,
 ``GET /api/version``. Everything else answers 403, so containers cannot pull, delete, create, copy or push models.
-Request bodies are capped at 256 KB (413); only ``Content-Type`` is forwarded upstream; responses (including
+Request bodies are capped at 6 MB (413; a vision request of image analysis carries a base64 PNG of at most 3 MB,
+stage 5); only ``Content-Type`` is forwarded upstream; responses (including
 streamed chat responses) are passed through chunk by chunk with their status and content type. An unreachable
 upstream answers 502. Nothing is logged except the method, path and status (by uvicorn's access log).
 
@@ -29,7 +30,7 @@ Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
 ALLOWED = frozenset({("POST", "/api/chat"), ("GET", "/api/tags"), ("GET", "/api/version")})
-MAX_BODY_BYTES = 256 * 1024
+MAX_BODY_BYTES = 6 * 1024 * 1024  # stage 5 vision: a <= 3 MB PNG is ~4 MB as base64 (text calls stay far below)
 DEFAULT_UPSTREAM = "http://127.0.0.1:11434"
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=60.0, pool=10.0)
 

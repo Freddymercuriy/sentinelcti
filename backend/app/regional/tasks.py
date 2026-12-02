@@ -11,6 +11,8 @@
   (``app.regional.publish.sender``). Sends nothing while ``regional_settings.publishing.enabled`` is false.
 * ``sentinel.regional.digest`` every minute: the daily digest once the configured local time has passed
   (``app.regional.publish.digest``; idempotent per date).
+* ``sentinel.regional.media_tick`` every 15 minutes and the ``sentinel.media.*`` tasks of image analysis (stage 5,
+  ``app.regional.media.tasks``; ``sentinel.media.*`` runs on the ``media`` queue of the media worker only).
 * ``sentinel.regional.refresh_ip_country``: reload ``ip_country_ranges`` from the RIPE NCC delegated-extended file.
   Deliberately NOT scheduled: it only runs when started by hand and ``SENTINEL_REGIONAL_IPCOUNTRY_ENABLED`` is true
   (the owner clears a legal question on the file's terms of use first).
@@ -28,12 +30,15 @@ BEAT_SCHEDULE: dict[str, dict[str, Any]] = {
     # publishing (stage 3): both do nothing until regional_settings.publishing.enabled is true
     "regional-publish-due": {"task": "sentinel.regional.publish_due", "schedule": 60.0},
     "regional-digest": {"task": "sentinel.regional.digest", "schedule": 60.0},
+    # image analysis (stage 5): queues sentinel.media.purge only while media analysis is on or files are left
+    "regional-media-tick": {"task": "sentinel.regional.media_tick", "schedule": 900.0},
 }
 
 from app.db import get_sessionmaker  # noqa: E402
 from app.feeds.runner import run_feed  # noqa: E402
 from app.models import utcnow  # noqa: E402
 from app.regional import ipcountry  # noqa: E402
+from app.regional.media import tasks as media_tasks  # noqa: E402, F401 - registers sentinel.media.* (stage 5)
 from app.regional.pipeline.process import pending_item_ids, process_items, run_item_ids  # noqa: E402
 from app.regional.publish import digest as publish_digest  # noqa: E402
 from app.regional.publish import sender as publish_sender  # noqa: E402

@@ -12,7 +12,9 @@ retry or a concurrent worker never processes it twice):
 6. ``cluster`` into ``regional_incidents`` and refresh the incident aggregate;
 7. ``asset_match``: ``regional.asset_match`` for each verified asset the report names;
 8. CVEs: known ids raise the KEV floor; unknown ids are queued for an NVD lookup (``sentinel.feeds.nvd_lookup_cves``,
-   once per id per day).
+   once per id per day);
+9. images (stage 5): a kept item that holds image URLs (only stored while media analysis is on) goes to
+   ``sentinel.media.intake`` once its transaction has committed (``app.regional.media``).
 
 Status flow: ``new`` -> ``relevant`` | ``needs_review`` | deleted (tombstone). Stats are counters only.
 """
@@ -73,6 +75,7 @@ class Context:
     incident_retention_days: int
     now: dt.datetime
     unknown_cves: list[str] = field(default_factory=list)
+    media_items: list[uuid.UUID] = field(default_factory=list)
     stats: Counter[str] = field(default_factory=Counter)
 
 
@@ -81,6 +84,14 @@ def enqueue_nvd_lookup(cve_ids: list[str]) -> None:
     from app.workers.celery_app import celery_app
 
     celery_app.send_task("sentinel.feeds.nvd_lookup_cves", args=[cve_ids])
+
+
+def enqueue_media_intake(item_ids: list[uuid.UUID]) -> None:
+    """Queue ``sentinel.media.intake`` per item (seam for tests: the test broker is unreachable)."""
+    from app.workers.celery_app import celery_app
+
+    for item_id in item_ids:
+        celery_app.send_task("sentinel.media.intake", args=[str(item_id)])
 
 
 async def _queue_unknown_cves(cve_ids: Sequence[str], redis: Any) -> None:
@@ -123,12 +134,14 @@ async def process_items(
     try:
         for raw_id in item_ids:
             item_id = uuid.UUID(str(raw_id))
+            media_mark = len(ctx.media_items)
             async with maker() as session:
                 try:
                     outcome = await process_one(session, item_id, ctx)
                     await session.commit()
                 except Exception:
                     await session.rollback()
+                    del ctx.media_items[media_mark:]  # nothing of a rolled-back item is queued
                     logger.exception("regional item processing failed", extra={"item_id": str(item_id)})
                     outcome = "error"
             ctx.stats[outcome] += 1
@@ -136,6 +149,9 @@ async def process_items(
         await llm.aclose()
     if ctx.unknown_cves:
         await _queue_unknown_cves(ctx.unknown_cves, redis)
+    if ctx.media_items:
+        enqueue_media_intake(ctx.media_items)
+        ctx.stats["media_intake"] += len(ctx.media_items)
     ctx.stats.update(llm.stats)
     return dict(ctx.stats)
 
@@ -252,6 +268,8 @@ async def process_one(session: AsyncSession, item_id: uuid.UUID, ctx: Context) -
         countries = list(dict.fromkeys([*countries, *validated.countries]))
 
     item.status = status
+    if item.media_urls:
+        ctx.media_items.append(item.id)
     item.countries = countries
     item.actors = actors
     item.category = result.category
