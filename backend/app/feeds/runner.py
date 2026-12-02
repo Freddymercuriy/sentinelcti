@@ -10,6 +10,7 @@ Connector and sink errors never propagate out of ``run_feed``; they end the run 
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import re
 import time
@@ -42,6 +43,7 @@ OutcomeStatus = Literal["success", "partial", "failed", "disabled", "missing_key
 CHECK_TYPE_BY_MODULE = {"intel": "feed_ingest", "regional": "regional_watch"}
 TRIGGERS = ("schedule", "manual")
 MAX_ERROR_LENGTH = 500
+MAX_BACKOFF_SECONDS = 7 * 86400  # a source-requested back-off (e.g. Telegram FLOOD_WAIT) is capped at a week
 REDACTED = "[REDACTED]"
 ABANDONED_ERROR = "run abandoned: the worker stopped before the run finished"
 _URL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"<>]+")
@@ -159,6 +161,7 @@ async def _run(
     await session.commit()
 
     auxiliary = override is not None
+    extra_secrets: dict[str, str | None] = {}
     started = time.monotonic()
     committed_batches = 0
     http = client or outbound_client()
@@ -166,6 +169,7 @@ async def _run(
     try:
         base.load_plugins()  # sinks register on import, also for auxiliary (override) runs
         impl = override if override is not None else _registered_connector(source.connector)
+        extra_secrets = await _extra_secrets(session, impl)
         ctx = base.FeedContext(
             source_key=key,
             cursor=dict(source.cursor or {}),
@@ -176,6 +180,7 @@ async def _run(
             default_confidence=source.default_confidence,
             run_id=run.id,
             source_config=dict(source.config or {}),
+            secrets=extra_secrets,
         )
         stream = impl.fetch(ctx)
         async for batch in stream:
@@ -200,7 +205,7 @@ async def _run(
             run,
             record,
             exc=exc,
-            api_key=api_key,
+            secrets=[api_key, *secret_forms(extra_secrets.values())],
             now=now,
             started=started,
             committed_batches=committed_batches,
@@ -223,6 +228,35 @@ async def _credentials(session: AsyncSession, source: FeedSource) -> tuple[str |
     if integ is None or not integ.enabled:
         return None, {}
     return await integrations.get_secret(session, source.integration_name), dict(integ.config or {})
+
+
+async def _extra_secrets(session: AsyncSession, impl: Any) -> dict[str, str | None]:
+    """Secrets of the extra integrations a connector declares (``integrations`` class attribute)."""
+    names = tuple(getattr(impl, "integrations", ()) or ())
+    return {name: await integrations.get_secret(session, name) for name in names}
+
+
+def secret_forms(values: Iterable[str | None]) -> list[str]:
+    """Each secret plus the string leaves of JSON secrets (e.g. an api_hash inside a credentials object)."""
+    out: list[str] = []
+    for value in values:
+        if not value:
+            continue
+        out.append(value)
+        try:
+            data = json.loads(value)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            out.extend(v for v in data.values() if isinstance(v, str) and len(v) >= 6)
+    return out
+
+
+def _retry_after(exc: BaseException) -> int | None:
+    value = getattr(exc, "retry_after_seconds", None)
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return min(value, MAX_BACKOFF_SECONDS)
+    return None
 
 
 def _registered_connector(connector: str) -> base.Connector:
@@ -340,6 +374,7 @@ async def _finish_success(
         source.last_run_at = now
         source.last_success_at = now
         source.consecutive_failures = 0
+        source.next_run_at = None
     await close_record(session, record, outcome="success", result_summary=_summary(run, batches=batches))
     await session.commit()
     outcome = _outcome(key, run, "success")
@@ -357,13 +392,13 @@ async def _finish_failed(
     record: ProcessingRecord,
     *,
     exc: Exception,
-    api_key: str | None,
+    secrets: list[str | None],
     now: dt.datetime,
     started: float,
     committed_batches: int,
     auxiliary: bool,
 ) -> RunOutcome:
-    error = sanitize_error(exc, secrets=[api_key])
+    error = sanitize_error(exc, secrets=secrets)
     status: Literal["partial", "failed"] = "partial" if committed_batches else "failed"
     for obj in (source, run, record):  # expired by the rollback; reload the committed state
         await session.refresh(obj)
@@ -373,6 +408,8 @@ async def _finish_failed(
     if not auxiliary:
         source.consecutive_failures += 1
         source.last_run_at = now
+        if (retry_after := _retry_after(exc)) is not None:
+            source.next_run_at = now + dt.timedelta(seconds=retry_after)
     await close_record(
         session,
         record,

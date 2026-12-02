@@ -22,7 +22,7 @@ async def test_allowlist_holds_enabled_source_hosts_and_only_the_api_hosts_in_us
 
     # gdelt is enabled, ransomware.live is not used by any enabled source: least privilege leaves its host out.
     assert hosts == sorted({"cert.example", "cdn.cert.example", "news.example", "api.gdeltproject.org"})
-    assert STATIC_HOSTS == {"api.gdeltproject.org", "api-pro.ransomware.live"}
+    assert STATIC_HOSTS == {"api.gdeltproject.org", "api-pro.ransomware.live", "t.me"}
 
 
 async def test_an_api_host_is_listed_only_while_an_enabled_source_uses_it(session):

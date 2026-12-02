@@ -147,10 +147,16 @@ class FeedContext:
     default_confidence: int
     run_id: Any = None
     source_config: dict[str, Any] = field(default_factory=dict)  # non-secret per-source settings (feed_sources.config)
+    # plaintext secrets of the extra integrations a connector declares in ``integrations`` (e.g. the Telegram API
+    # credentials and session); ``None`` when absent or disabled. Never log them; the runner scrubs them from errors.
+    secrets: dict[str, str | None] = field(default_factory=dict)
 
 
 class Connector(Protocol):
     key: ClassVar[str]  # a feed_sources.connector (see app.models.intel.CONNECTOR_KEYS)
+    # Optional: ``integrations: ClassVar[tuple[str, ...]]`` names integrations whose secrets the runner loads into
+    # ``FeedContext.secrets``. Optional: an exception with an int ``retry_after_seconds`` attribute ends the run as
+    # failed and sets ``feed_sources.next_run_at`` (the scheduler waits until then).
 
     def fetch(self, ctx: FeedContext) -> AsyncIterator[Batch]:
         """Async generator yielding batches (keep each batch <= ~2000 observations)."""

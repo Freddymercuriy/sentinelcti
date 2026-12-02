@@ -21,7 +21,8 @@ Per observation, inside the runner's transaction:
 
 Structured claim sources (``ransomwarelive``) pass organization-level fields in ``ReportObservation.extra``; only
 these keys are read: ``claimed_victim`` (masked like the text, at most 300 characters), ``country`` (one of the five),
-``sector`` (mapped onto ``app.regional.sectors.SECTORS``), ``actor`` and ``is_claim``.
+``sector`` (mapped onto ``app.regional.sectors.SECTORS``), ``actor`` and ``is_claim``. Telegram posts pass
+``has_media`` (bool) and ``media_sha256`` (hex sha256 of attachment metadata, at most 10; media are never stored).
 
 The raw text exists only in memory. The region filter, classification and clustering run afterwards, on the stored
 masked text (``app.regional.pipeline``, task ``sentinel.regional.process``).
@@ -49,7 +50,7 @@ from app.core.redact import redact_text
 from app.feeds.base import ReportObservation, SinkContext, SinkCounts, register_sink
 from app.intel.canonical import InvalidIndicator, canonical_url
 from app.models import RegionalItem, RegionalItemTombstone, RetentionPolicy
-from app.models.regional import COUNTRIES, MAX_SNIPPET, MAX_TITLE, MAX_VICTIM
+from app.models.regional import COUNTRIES, MAX_MEDIA, MAX_SNIPPET, MAX_TITLE, MAX_VICTIM
 from app.regional.sectors import map_sector
 
 CHUNK_SIZE = 500
@@ -64,6 +65,7 @@ ITEM_TABLE = cast(Table, RegionalItem.__table__)
 _BLOCK_TAG = re.compile(
     r"<(/?)(p|div|br|li|ul|ol|h[1-6]|tr|td|th|table|blockquote|section|article|header|footer|pre|hr)\b", re.I
 )
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _LANGUAGE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$")
 
 
@@ -83,6 +85,8 @@ class PreparedItem:
     sectors: tuple[str, ...] = ()
     actors: tuple[str, ...] = ()
     is_claim: bool | None = None
+    has_media: bool = False
+    media_sha256: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------- normalization
@@ -172,6 +176,9 @@ def prepare(observation: ReportObservation) -> PreparedItem | None:
     sector = map_sector(str(extra["sector"])) if extra.get("sector") else None
     actor = " ".join(str(extra.get("actor") or "").split())[:100]
     is_claim = extra.get("is_claim")
+    media = tuple(
+        dict.fromkeys(str(h) for h in extra.get("media_sha256") or () if isinstance(h, str) and _SHA256.match(h))
+    )[:MAX_MEDIA]
     return PreparedItem(
         external_id=external_id or None,
         canonical_url=url,
@@ -187,6 +194,8 @@ def prepare(observation: ReportObservation) -> PreparedItem | None:
         sectors=(sector,) if sector else (),
         actors=(actor,) if actor else (),
         is_claim=is_claim if isinstance(is_claim, bool) else None,
+        has_media=extra.get("has_media") is True or bool(media),
+        media_sha256=media,
     )
 
 
@@ -309,6 +318,8 @@ async def _store_chunk(ctx: SinkContext, observations: Sequence[ReportObservatio
                 "sectors": list(item.sectors),
                 "actors": list(item.actors),
                 "is_claim": item.is_claim,
+                "has_media": item.has_media,
+                "media_sha256": list(item.media_sha256),
                 "processing_record_id": ctx.run.processing_record_id,
                 "retention_until": ctx.now + dt.timedelta(days=retention),
             }

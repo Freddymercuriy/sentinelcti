@@ -302,6 +302,8 @@ class ItemOut(BaseModel):
     is_claim: bool | None
     classifier: str | None  # "rules" or "llm:<model>"
     classify_note: str | None  # reason code when the LLM was not used (e.g. llm_disabled, llm_timeout)
+    connector: str  # the source's connector; telegram_web/telegram_mtproto items link to https://t.me/<channel>/<id>
+    has_media: bool
 
 
 # --------------------------------------------------------------------------- incidents
@@ -331,6 +333,7 @@ class IncidentOut(BaseModel):
     summary_source: str | None
     first_seen_at: dt.datetime
     last_seen_at: dt.datetime
+    telegram: bool = False  # at least one report comes from a Telegram connector
 
 
 class IncidentItemOut(BaseModel):
@@ -353,6 +356,8 @@ class IncidentItemOut(BaseModel):
     is_claim: bool | None
     classifier: str | None
     contains_personal_data: bool
+    connector: str
+    has_media: bool
 
 
 class IncidentSourceOut(BaseModel):
@@ -410,6 +415,25 @@ class LlmStatusOut(BaseModel):
     max_daily_calls: int
     cap_reached: bool
     telegram_content_allowed: bool
+
+
+class TelegramFloodWaitOut(BaseModel):
+    seconds: int
+    at: dt.datetime
+    source_key: str | None
+
+
+class TelegramStatusOut(BaseModel):
+    """MTProto reader state. Never the phone number, the api_hash, the session or a login code."""
+
+    api_credentials_present: bool
+    session_present: bool
+    account_first_name: str | None
+    logged_in_at: dt.datetime | None
+    last_flood_wait: TelegramFloodWaitOut | None
+    web_sources_enabled: int
+    mtproto_sources_enabled: int
+    login_command: str = "make telegram-login"
 
 
 # --------------------------------------------------------------------------- settings

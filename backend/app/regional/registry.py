@@ -5,6 +5,11 @@ Every regional source is created disabled, carries a legal reference and its app
 registered connector (409 ``connector_unavailable`` otherwise) and a complete config (an html source needs its
 selector profile; 409 ``config_incomplete``). All state changes are audited by the API in the same transaction.
 
+Telegram sources (``telegram_web``, ``telegram_mtproto``) use source type ``telegram_channel`` and default to the
+``review`` publication policy. An MTProto source can be enabled only once the API credentials and the session are
+stored (409 ``telegram_not_logged_in``); its ``invite_approval_ref`` (an owner approval for a private invite link) can
+only be set through these ``regional:configure`` routes and is audited with the config.
+
 Locked publication policy: sources whose connector is listed in ``LOCKED_POLICY_CONNECTORS`` (``ransomwarelive``)
 run under ``never`` until the legal review of the provider's terms is done: their items are internal corroboration
 only. Any other policy answers 409 ``publication_policy_locked``. Keyed connectors get ``requires_key`` and their
@@ -23,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import ApiError
 from app.config import get_settings
 from app.core.privacy import SYSTEM_PURPOSES
+from app.feeds.status import configured_integrations
 from app.models import FeedSource, RegionalSettings, RegionalSourceCandidate, RegionalSourceProfile, utcnow
 from app.models.regional import COUNTRIES, DEFAULT_PUBLICATION_POLICY_BY_RELIABILITY
 from app.regional.connector_configs import GDELT_FIPS, ConfigError, check_enable, validate_source_config
@@ -43,6 +49,16 @@ SOURCE_FIELDS = ("name", "reliability", "interval_seconds", "lia_ref")
 LOCKED_POLICY_CONNECTORS = frozenset({"ransomwarelive"})
 LOCKED_POLICY = "never"
 KEYED_CONNECTORS = {"ransomwarelive": "ransomwarelive"}  # connector -> integration name
+TELEGRAM_CONNECTORS = frozenset({"telegram_web", "telegram_mtproto"})
+TELEGRAM_SOURCE_TYPE = "telegram_channel"
+TELEGRAM_DEFAULT_POLICY = "review"  # Telegram posts are unverified first-hand claims: an analyst reviews them first
+# extra integrations a connector needs before it can be enabled (409 telegram_not_logged_in otherwise)
+LOGIN_INTEGRATIONS = {"telegram_mtproto": ("telegram_mtproto", "telegram_session")}
+
+
+def check_source_type(connector: str, source_type: str | None) -> None:
+    if connector in TELEGRAM_CONNECTORS and source_type is not None and source_type != TELEGRAM_SOURCE_TYPE:
+        raise ApiError(422, "validation_error", f"Telegram sources must use source_type '{TELEGRAM_SOURCE_TYPE}'")
 
 
 def locked_policy(connector: str, requested: str | None) -> str | None:
@@ -66,6 +82,17 @@ def ensure_runnable(connector: str, config: dict[str, Any]) -> None:
         raise ApiError(409, "config_incomplete", str(exc)) from None
 
 
+async def ensure_logged_in(session: AsyncSession, connector: str) -> None:
+    """409 ``telegram_not_logged_in`` unless every integration the connector needs holds a secret."""
+    needed = LOGIN_INTEGRATIONS.get(connector, ())
+    if needed and set(needed) - await configured_integrations(session, needed):
+        raise ApiError(
+            409,
+            "telegram_not_logged_in",
+            "Store the Telegram API credentials (make load-secrets) and log in (make telegram-login) first",
+        )
+
+
 async def get_settings_row(session: AsyncSession) -> RegionalSettings:
     row = await session.get(RegionalSettings, 1)
     if row is None:  # seeded; recreated defensively (e.g. after a manual delete)
@@ -86,8 +113,8 @@ def default_family(key: str, connector: str, config: dict[str, Any]) -> str:
         host = (urlsplit(str(config["url"])).hostname or "").removeprefix("www.")
         if host:
             return host[:64]
-    if connector.startswith("telegram") and config.get("channel"):
-        return f"telegram:{config['channel']}".lower()[:64]
+    if connector in TELEGRAM_CONNECTORS and config.get("username"):
+        return f"telegram:{config['username']}".lower()[:64]
     return key
 
 
@@ -127,8 +154,11 @@ async def create_source(
 ) -> tuple[FeedSource, RegionalSourceProfile]:
     if await session.scalar(select(FeedSource.id).where(FeedSource.key == key)) is not None:
         raise ApiError(409, "conflict", "A feed source with this key already exists")
+    check_source_type(connector, source_type)
     cleaned = await checked_config(connector, config)
     publication_policy = locked_policy(connector, publication_policy) or publication_policy
+    if publication_policy is None and connector in TELEGRAM_CONNECTORS:
+        publication_policy = TELEGRAM_DEFAULT_POLICY
     integration_name = KEYED_CONNECTORS.get(connector)
     source = FeedSource(
         id=uuid.uuid4(),
@@ -174,6 +204,8 @@ async def update_source(
         raise ApiError(409, "conflict", "This source has no registry profile")
     if "publication_policy" in changes:
         locked_policy(source.connector, changes["publication_policy"])
+    if "source_type" in changes:
+        check_source_type(source.connector, changes["source_type"])
     if "config" in changes:
         changes["config"] = await checked_config(source.connector, changes["config"])
         if source.enabled:

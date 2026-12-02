@@ -28,7 +28,7 @@ from app.api.pagination import (
     encode_cursor,
     escape_like,
 )
-from app.core import audit
+from app.core import audit, integrations
 from app.db import get_session
 from app.feeds.base import connector_available
 from app.feeds.schemas import FeedRunOut
@@ -48,6 +48,7 @@ from app.models.intel import SOURCE_KEY_PATTERN
 from app.regional import dictionary, registry
 from app.regional.llm import budget
 from app.regional.llm import service as llm_service
+from app.regional.llm.gate import TELEGRAM_CONNECTORS
 from app.regional.schemas import (
     CandidateApprove,
     CandidateOut,
@@ -77,16 +78,20 @@ from app.regional.schemas import (
     SourceCreate,
     SourceProfileOut,
     SourceUpdate,
+    TelegramFloodWaitOut,
+    TelegramStatusOut,
     TermCreate,
     TermKind,
     TermOut,
     TermUpdate,
 )
 from app.regional.seeds import SEEDED_TERM_IDS
+from app.regional.telegram import client as telegram_client
 from app.security.deps import require
 from app.security.rbac import Principal
 
 router = APIRouter(prefix="/regional", tags=["regional"])
+_JOINED = frozenset({"source_key", "connector"})  # item fields that come from the joined feed source
 
 SourceKeyPath = Annotated[str, Path(min_length=1, max_length=48, pattern=SOURCE_KEY_PATTERN)]
 
@@ -189,6 +194,11 @@ async def create_source(
             "publication_policy": profile.publication_policy,
             "legal_ref": profile.legal_ref,
             "lia_ref": source.lia_ref,
+            **(
+                {"invite_approval_ref": source.config["invite_approval_ref"]}
+                if source.config.get("invite_approval_ref")
+                else {}
+            ),
         },
     )
     await session.commit()
@@ -227,6 +237,7 @@ async def _set_enabled(session: AsyncSession, principal: Principal, key: str, en
         raise ApiError(409, "connector_unavailable", "This source's connector is not available in this release")
     if enabled:
         registry.ensure_runnable(source.connector, dict(source.config or {}))
+        await registry.ensure_logged_in(session, source.connector)
     if source.enabled != enabled:
         source.enabled = enabled
         await audit.record(
@@ -586,7 +597,9 @@ async def list_items(
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(require("regional:read")),
 ) -> Page[ItemOut]:
-    stmt = select(RegionalItem, FeedSource.key).join(FeedSource, FeedSource.id == RegionalItem.source_id)
+    stmt = select(RegionalItem, FeedSource.key, FeedSource.connector).join(
+        FeedSource, FeedSource.id == RegionalItem.source_id
+    )
     if status is not None:
         stmt = stmt.where(RegionalItem.status == status)
     if source is not None:
@@ -607,9 +620,9 @@ async def list_items(
         last = rows[-1][0]
         next_cursor = created_cursor(last.fetched_at, last.id)
     items = []
-    for item, source_key in rows:
-        fields = {name: getattr(item, name) for name in ItemOut.model_fields if name != "source_key"}
-        items.append(ItemOut.model_validate(fields | {"source_key": source_key}))
+    for item, source_key, connector in rows:
+        fields = {name: getattr(item, name) for name in ItemOut.model_fields if name not in _JOINED}
+        items.append(ItemOut.model_validate(fields | {"source_key": source_key, "connector": connector}))
     return Page[ItemOut](items=items, next_cursor=next_cursor)
 
 
@@ -678,7 +691,24 @@ async def list_incidents(
     if len(rows) > limit:
         rows = rows[:limit]
         next_cursor = created_cursor(rows[-1].last_seen_at, rows[-1].id)
-    return Page[IncidentOut](items=[IncidentOut.model_validate(r) for r in rows], next_cursor=next_cursor)
+    telegram = await _telegram_incidents(session, [r.id for r in rows])
+    return Page[IncidentOut](
+        items=[IncidentOut.model_validate(r).model_copy(update={"telegram": r.id in telegram}) for r in rows],
+        next_cursor=next_cursor,
+    )
+
+
+async def _telegram_incidents(session: AsyncSession, incident_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Ids among ``incident_ids`` with at least one report from a Telegram connector."""
+    if not incident_ids:
+        return set()
+    rows = await session.execute(
+        select(RegionalItem.incident_id)
+        .join(FeedSource, FeedSource.id == RegionalItem.source_id)
+        .where(RegionalItem.incident_id.in_(incident_ids), FeedSource.connector.in_(TELEGRAM_CONNECTORS))
+        .distinct()
+    )
+    return {incident_id for incident_id in rows.scalars() if incident_id is not None}
 
 
 async def _incident_or_404(session: AsyncSession, incident_id: uuid.UUID, *, lock: bool = False) -> RegionalIncident:
@@ -704,8 +734,8 @@ async def _incident_detail(
     items: list[IncidentItemOut] = []
     sources: dict[uuid.UUID, IncidentSourceOut] = {}
     for item, source, profile in rows:
-        fields = {name: getattr(item, name) for name in IncidentItemOut.model_fields if name != "source_key"}
-        items.append(IncidentItemOut.model_validate(fields | {"source_key": source.key}))
+        fields = {name: getattr(item, name) for name in IncidentItemOut.model_fields if name not in _JOINED}
+        items.append(IncidentItemOut.model_validate(fields | {"source_key": source.key, "connector": source.connector}))
         sources.setdefault(
             source.id,
             IncidentSourceOut(
@@ -725,7 +755,9 @@ async def _incident_detail(
         )
         known = {cve_id: bool(kev) for cve_id, kev in found.all()}
     show_victim = incident.victim_disclosure == "named" or "regional:review" in principal.permissions
-    base = IncidentOut.model_validate(incident).model_dump()
+    base = IncidentOut.model_validate(incident).model_dump() | {
+        "telegram": any(item.connector in TELEGRAM_CONNECTORS for item in items)
+    }
     return IncidentDetailOut(
         **base,
         iocs=[{"type": str(i.get("type")), "value": str(i.get("value"))} for i in incident.iocs or []],
@@ -836,6 +868,58 @@ async def llm_status(
         max_daily_calls=cap,
         cap_reached=usage["calls"] >= cap,
         telegram_content_allowed=bool(llm.get("telegram_content_allowed", False)),
+    )
+
+
+# --------------------------------------------------------------------------- Telegram reader
+
+
+@router.get("/telegram/status", response_model=TelegramStatusOut)
+async def telegram_status(
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require("regional:configure")),
+) -> TelegramStatusOut:
+    """Whether the MTProto reader can run. Never returns the phone number, the api_hash, the session or a code."""
+    names = (telegram_client.API_INTEGRATION, telegram_client.SESSION_INTEGRATION)
+    configured = await configured_integrations(session, names)
+    session_integ = await integrations.get_integration(session, telegram_client.SESSION_INTEGRATION)
+    session_present = telegram_client.SESSION_INTEGRATION in configured
+    meta = dict(session_integ.config or {}) if session_integ is not None and session_present else {}
+    logged_in_at = None
+    if isinstance(meta.get("logged_in_at"), str):
+        try:
+            logged_in_at = dt.datetime.fromisoformat(meta["logged_in_at"])
+        except ValueError:
+            logged_in_at = None
+    counts = dict(
+        (
+            await session.execute(
+                select(FeedSource.connector, func.count())
+                .where(
+                    FeedSource.module == "regional",
+                    FeedSource.enabled.is_(True),
+                    FeedSource.connector.in_(TELEGRAM_CONNECTORS),
+                )
+                .group_by(FeedSource.connector)
+            )
+        ).all()
+    )
+    flood = await telegram_client.last_flood_wait()
+    flood_out = None
+    if flood is not None:
+        try:
+            flood_out = TelegramFloodWaitOut.model_validate(flood)
+        except ValueError:
+            flood_out = None
+    first_name = meta.get("first_name")
+    return TelegramStatusOut(
+        api_credentials_present=telegram_client.API_INTEGRATION in configured,
+        session_present=session_present,
+        account_first_name=str(first_name)[:64] if isinstance(first_name, str) and first_name else None,
+        logged_in_at=logged_in_at,
+        last_flood_wait=flood_out,
+        web_sources_enabled=int(counts.get("telegram_web", 0)),
+        mtproto_sources_enabled=int(counts.get("telegram_mtproto", 0)),
     )
 
 

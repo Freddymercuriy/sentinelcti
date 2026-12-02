@@ -96,7 +96,7 @@ async def test_source_creation_validates_connector_config_and_refuses_secrets(ma
         ({"config": {"url": "http://cert.example/feed/"}}, "https"),
         ({"config": {"url": "https://intranet.example/feed"}}, "non-public"),
         ({"config": {"url": "https://cert.example/feed/", "api_key": "s3cr3t-value"}}, "secret"),
-        ({"connector": "telegram_web", "config": {"channel": "1bad"}}, "channel"),
+        ({"connector": "telegram_web", "source_type": "telegram_channel", "config": {"username": "1bad"}}, "username"),
         ({"connector": "onion", "config": {"base_url": "http://short.onion", "list_paths": ["/"]}}, "base_url"),
     ]
     for change, message in cases:
@@ -147,9 +147,14 @@ async def test_patch_updates_profile_and_config_and_resets_the_cursor(make_clien
 
 async def test_enabling_needs_a_registered_connector(make_client, session, monkeypatch):
     admin = await make_client("admin")
-    telegram = RSS | {"key": "example_tg", "connector": "telegram_web", "config": {"channel": "example_channel"}}
-    assert (await admin.post("/api/v1/regional/sources", json=telegram)).status_code == 201
-    resp = await admin.post("/api/v1/regional/sources/example_tg/enable")
+    onion = RSS | {
+        "key": "example_onion",
+        "connector": "onion",
+        "source_type": "onion_site",
+        "config": {"base_url": f"http://{'a' * 56}.onion", "list_paths": ["/"]},
+    }
+    assert (await admin.post("/api/v1/regional/sources", json=onion)).status_code == 201
+    resp = await admin.post("/api/v1/regional/sources/example_onion/enable")
     assert resp.status_code == 409 and resp.json()["error"]["code"] == "connector_unavailable"
 
     await admin.post("/api/v1/regional/sources", json=RSS)
@@ -418,7 +423,7 @@ async def test_items_are_listed_masked_with_filters_and_keyset_pages(make_client
     assert set(page["items"][0]) == {
         "id", "source_key", "title", "snippet", "canonical_url", "language", "published_at", "fetched_at",
         "last_seen_at", "status", "countries", "category", "severity", "contains_personal_data", "redaction_counts",
-        "incident_id", "is_claim", "classifier", "classify_note",
+        "incident_id", "is_claim", "classifier", "classify_note", "connector", "has_media",
     }  # fmt: skip
 
     by_source = (await viewer.get("/api/v1/regional/items?source=beta_rss")).json()["items"]
