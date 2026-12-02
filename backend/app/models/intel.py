@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -26,6 +27,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base, TimestampMixin, enum_check, utcnow, uuid_pk
 
 FEED_KEYS = ("nvd", "cisa_kev", "urlhaus", "malwarebazaar", "threatfox", "otx", "misp")
+# One connector type serves many sources (``feed_sources.connector``): the built-in feeds are their own connector,
+# Module 8 (Central Asia threat feed) adds generic connectors whose sources are rows in the regional registry.
+REGIONAL_CONNECTOR_KEYS = ("rss", "html", "gdelt", "ransomwarelive", "telegram_web", "telegram_mtproto", "onion")
+CONNECTOR_KEYS = FEED_KEYS + REGIONAL_CONNECTOR_KEYS
+FEED_MODULES = ("intel", "regional")
+SOURCE_KEY_PATTERN = r"^[a-z0-9][a-z0-9_]{0,47}$"
+_SOURCE_KEY = re.compile(r"[a-z0-9][a-z0-9_]{0,47}")
 TLP_LEVELS = ("clear", "green", "amber", "amber+strict", "red")
 IOC_TYPES = ("ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256")
 IOC_STATUSES = ("active", "expired", "allowlisted", "false_positive")
@@ -46,12 +54,25 @@ def value_hash(value: str) -> bytes:
     return hashlib.sha256(value.encode()).digest()
 
 
+def is_valid_source_key(key: str) -> bool:
+    """``feed_sources.key``: lowercase ASCII letters, digits and ``_``, 1-48 chars, not starting with ``_``."""
+    return isinstance(key, str) and _SOURCE_KEY.fullmatch(key) is not None
+
+
+def _connector_default(context: Any) -> Any:
+    """ORM inserts without an explicit connector: the built-in feeds are their own connector."""
+    return context.get_current_parameters().get("key")
+
+
 class FeedSource(TimestampMixin, Base):
     __tablename__ = "feed_sources"
 
     id: Mapped[uuid.UUID] = uuid_pk()
     key: Mapped[str] = mapped_column(unique=True)
     name: Mapped[str]
+    connector: Mapped[str] = mapped_column(default=_connector_default)
+    module: Mapped[str] = mapped_column(default="intel", server_default=text("'intel'"))
+    config: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
     enabled: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
     reliability: Mapped[str] = mapped_column(String(1), default="C", server_default=text("'C'"))
     default_confidence: Mapped[int] = mapped_column(SmallInteger, default=50, server_default=text("50"))
@@ -73,7 +94,9 @@ class FeedSource(TimestampMixin, Base):
     consecutive_failures: Mapped[int] = mapped_column(default=0, server_default=text("0"))
 
     __table_args__ = (
-        enum_check("key", FEED_KEYS),
+        CheckConstraint(f"key ~ '{SOURCE_KEY_PATTERN}'", name="key_format"),
+        enum_check("connector", CONNECTOR_KEYS),
+        enum_check("module", FEED_MODULES),
         enum_check("default_tlp", TLP_LEVELS),
         CheckConstraint("reliability IN ('A','B','C','D','E','F')", name="reliability_grade"),
         CheckConstraint("default_confidence BETWEEN 0 AND 100", name="confidence_range"),

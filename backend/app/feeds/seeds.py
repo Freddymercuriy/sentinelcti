@@ -1,5 +1,8 @@
 """Feed source catalogue: one row per ``FEED_KEYS`` entry, inserted once and then owned by operators.
 
+The built-in feeds are their own connector (``connector = key``) and belong to ``module = 'intel'``; Module 8
+sources are created through the regional registry (``app.regional``), never seeded.
+
 ``ON CONFLICT (key) DO NOTHING`` keeps changes made through ``PATCH /feeds/{key}`` across restarts.
 Sources whose ``default_confidence`` is not applicable (vulnerability feeds) keep the column default.
 """
@@ -51,6 +54,7 @@ async def apply(conn: AsyncConnection) -> None:
             "id": feed_source_id(seed.key),
             "key": seed.key,
             "name": seed.name,
+            "connector": seed.key,
             "enabled": seed.enabled,
             "reliability": seed.reliability,
             "interval_seconds": seed.interval_seconds,

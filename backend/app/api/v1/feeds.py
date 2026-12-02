@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path
 from sqlalchemy import select
@@ -17,10 +17,11 @@ from app.api.pagination import Limit
 from app.core import audit
 from app.db import get_session
 from app.feeds import tasks as feed_tasks
+from app.feeds.base import connector_available
 from app.feeds.schemas import FeedOut, FeedRunOut, FeedUpdate, QueuedOut
 from app.feeds.status import configured_integrations, feed_status, has_key
 from app.models import FeedRun, FeedSource
-from app.models.intel import FEED_KEYS
+from app.models.intel import FEED_KEYS, SOURCE_KEY_PATTERN
 from app.security.deps import require
 from app.security.rbac import Principal
 
@@ -28,7 +29,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/feeds", tags=["feeds"])
 
-FeedKey = Annotated[str, Path(min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")]
+FeedKey = Annotated[str, Path(min_length=1, max_length=48, pattern=SOURCE_KEY_PATTERN)]
+FeedModule = Literal["intel", "regional"]
 
 
 async def _get_source(session: AsyncSession, key: str) -> FeedSource:
@@ -76,16 +78,23 @@ async def _describe(session: AsyncSession, sources: list[FeedSource]) -> list[Fe
     return [_feed_out(s, configured, latest.get(s.id)) for s in sources]
 
 
-def _order(key: str) -> int:
-    return FEED_KEYS.index(key) if key in FEED_KEYS else len(FEED_KEYS)
+def _order(source: FeedSource) -> tuple[int, str, str]:
+    """Built-in feeds first in ``FEED_KEYS`` order, then every other source by name (key breaks ties)."""
+    if source.key in FEED_KEYS:
+        return (FEED_KEYS.index(source.key), "", source.key)
+    return (len(FEED_KEYS), source.name.casefold(), source.key)
 
 
 @router.get("", response_model=list[FeedOut])
 async def list_feeds(
+    module: FeedModule | None = None,
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(require("feeds:read")),
 ) -> list[FeedOut]:
-    sources = sorted((await session.execute(select(FeedSource))).scalars(), key=lambda s: (_order(s.key), s.key))
+    stmt = select(FeedSource)
+    if module is not None:
+        stmt = stmt.where(FeedSource.module == module)
+    sources = sorted((await session.execute(stmt)).scalars(), key=_order)
     return await _describe(session, sources)
 
 
@@ -98,6 +107,8 @@ async def configure_feed(
 ) -> FeedOut:
     source = await _get_source(session, key)
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
+    if changes.get("enabled") and source.module != "intel" and not connector_available(source.connector):
+        raise ApiError(409, "connector_unavailable", "This source's connector is not available in this release")
     before = {field: getattr(source, field) for field in changes}
     for field, value in changes.items():
         setattr(source, field, value)

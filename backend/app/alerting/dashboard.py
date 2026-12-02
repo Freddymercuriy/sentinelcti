@@ -12,7 +12,8 @@ exposures, feed_sources (+ integrations for key presence). Definitions, kept ide
   listed within the last 7 days; ``critical_open_matches`` = open matches whose platform risk is critical.
 * exposures: ``open`` = new | triaged | reset_requested (still needs action); ``new_7d`` = first detected in the
   last 7 days, any status.
-* feeds: one entry per ``feed_sources`` row ordered by key, status per ``feed_status``.
+* feeds: one entry per intel ``feed_sources`` row (``module = 'intel'``; Module 8 sources have their own page)
+  ordered by key, status per ``feed_status``.
 
 Timeseries points are UTC calendar days, oldest first, ending today (UTC), zero-filled, with breakdown keys
 zero-filled from the enum (``kev`` has none). Rows are bucketed with ``timezone('UTC', ts)::date`` so the result
@@ -131,6 +132,7 @@ async def _feeds(session: AsyncSession) -> list[FeedHealth]:
             has_key,
         )
         .outerjoin(Integration, Integration.name == FeedSource.integration_name)
+        .where(FeedSource.module == "intel")
         .order_by(FeedSource.key.collate("C"))
     )
     return [

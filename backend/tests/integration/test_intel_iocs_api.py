@@ -158,7 +158,7 @@ async def test_list_filters(make_client, corpus, params, expected):
         {"status": "new"},
         {"min_confidence": 101},
         {"technique": "TA0001"},
-        {"source": "bogus"},
+        {"source": "Bogus-Key"},  # any feed_sources.key pattern is a valid filter; this one is malformed
         {"limit": 0},
         {"cursor": "!!!"},
     ],

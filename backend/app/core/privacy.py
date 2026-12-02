@@ -45,6 +45,9 @@ SYSTEM_PURPOSES = {
     "asm_scan": "Attack surface monitoring of organization-owned network assets",
     "brand_scan": "Detection of look-alike domains impersonating the organization",
     "leak_watch": "Detection of leaked organization data on approved public sources",
+    "regional_watch": "Network and information security: regional threat intelligence from published sources",
+    "darkweb_watch": "Network and information security: regional threat intelligence from published leak-site listings",
+    "media_analysis": "Network and information security: analysis of images attached to published threat reports",
 }
 
 

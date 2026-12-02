@@ -33,10 +33,10 @@ def test_error_without_message_is_just_the_type():
     assert sanitize_error(TimeoutError(), secrets=[]) == "TimeoutError"
 
 
-def test_lock_keys_are_distinct_int4_values_per_source():
+def test_lock_keys_are_distinct_int8_values_per_source():
     keys = [lock_key(k) for k in FEED_KEYS]
     assert len(set(keys)) == len(FEED_KEYS)
-    assert all(-(2**31) <= k < 2**31 for k in keys)
+    assert all(-(2**63) <= k < 2**63 for k in keys)
     assert lock_key("nvd") == lock_key("nvd")
 
 
