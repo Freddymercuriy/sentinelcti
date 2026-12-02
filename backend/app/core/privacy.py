@@ -27,6 +27,8 @@ from app.models import (
     Ioc,
     Notification,
     ProcessingRecord,
+    RegionalItem,
+    RegionalItemTombstone,
     Report,
     RetentionPolicy,
     utcnow,
@@ -45,6 +47,9 @@ SYSTEM_PURPOSES = {
     "asm_scan": "Attack surface monitoring of organization-owned network assets",
     "brand_scan": "Detection of look-alike domains impersonating the organization",
     "leak_watch": "Detection of leaked organization data on approved public sources",
+    "regional_watch": "Network and information security: regional threat intelligence from published sources",
+    "darkweb_watch": "Network and information security: regional threat intelligence from published leak-site listings",
+    "media_analysis": "Network and information security: analysis of images attached to published threat reports",
 }
 
 
@@ -166,6 +171,8 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
                 "exposures_closed",
                 "reports",
                 "event_outbox",
+                "regional_items",
+                "regional_tombstones",
                 "processing_records",
             )
         }
@@ -200,6 +207,14 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
         )
     if (c := cutoff("event_outbox")) is not None:
         await run("event_outbox", delete(EventOutbox).where(EventOutbox.status == "done", EventOutbox.processed_at < c))
+    if (c := cutoff("regional_items")) is not None:
+        # retention_until is set from the policy at insert time; the cutoff also applies a later, shorter policy
+        await run(
+            "regional_items",
+            delete(RegionalItem).where(or_(RegionalItem.retention_until < now, RegionalItem.fetched_at < c)),
+        )
+    if (c := cutoff("regional_tombstones")) is not None:
+        await run("regional_tombstones", delete(RegionalItemTombstone).where(RegionalItemTombstone.seen_at < c))
     if not getattr(policies.get("reports"), "legal_hold", False):
         report_cutoff = cutoff("reports") or now
         removed = (
@@ -223,6 +238,7 @@ async def purge_expired(session: AsyncSession, *, now: dt.datetime | None = None
                     ProcessingRecord.retention_until < now,
                     ~exists().where(FeedRun.processing_record_id == ProcessingRecord.id),
                     ~exists().where(Exposure.detected_by_record_id == ProcessingRecord.id),
+                    ~exists().where(RegionalItem.processing_record_id == ProcessingRecord.id),
                 )
             ),
         )

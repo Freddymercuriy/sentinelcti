@@ -10,11 +10,12 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from app.models import AllowlistEntry, Ioc
+from app.models.intel import SOURCE_KEY_PATTERN
 from app.schemas.foundation import StrictModel
 
 IocType = Literal["ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256"]
 IocStatus = Literal["active", "expired", "allowlisted", "false_positive"]
-FeedKey = Literal["nvd", "cisa_kev", "urlhaus", "malwarebazaar", "threatfox", "otx", "misp"]
+FeedKey = Annotated[str, StringConstraints(pattern=SOURCE_KEY_PATTERN)]  # feed_sources.key (any module)
 AllowlistType = Literal["ipv4", "ipv6", "cidr", "domain", "domain_suffix", "url", "url_prefix", "md5", "sha1", "sha256"]
 MAX_IOC_TAGS = 50
 

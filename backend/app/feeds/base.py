@@ -12,15 +12,22 @@
   accounting (``consecutive_failures``, ``feed.failed`` outbox event) and the ``feed.run_finished`` realtime
   message.
 * **Sinks** persist one kind of observation inside the runner's transaction and return ``SinkCounts``.
-  ``"indicator"`` is provided by ``app.intel``, ``"vulnerability"`` by ``app.vulns``. Sinks emit domain events
-  (``ioc.created``, ``vuln.kev_added`` ...) via ``app.core.events.emit`` in the same transaction.
+  ``"indicator"`` is provided by ``app.intel``, ``"vulnerability"`` by ``app.vulns``, ``"report"`` by
+  ``app.regional``. A batch is applied sink by sink in ``SINK_ORDER``. Sinks emit domain events
+  (``ioc.created``, ``vuln.kev_added``, ``regional.item_created`` ...) via ``app.core.events.emit`` in the same
+  transaction.
+* **Sources and connectors.** One connector type serves many sources: the runner resolves the connector from
+  ``feed_sources.connector`` (the built-in feeds are their own connector) and passes the source's non-secret
+  ``feed_sources.config`` as ``FeedContext.source_config``. Cursor, lock, run, processing record and health
+  counters stay per source.
 
 Registration: each package that provides connectors/sinks exposes ``app/<pkg>/connectors.py`` (module or
 package) whose import registers them via ``register_connector`` / ``register_sink``. ``load_plugins()``
 imports all of them through ``app.core.discovery``.
 
-Data minimization: observations carry indicators and vulnerability facts only. Connectors drop reporter
-names/emails, free-text comments and any e-mail-address indicators before yielding.
+Data minimization: indicator and vulnerability observations carry indicators and vulnerability facts only.
+Connectors drop reporter names/emails, free-text comments and any e-mail-address indicators before yielding.
+Report observations carry published text in memory only; the report sink masks it before storage.
 """
 
 from __future__ import annotations
@@ -86,16 +93,45 @@ class VulnerabilityObservation:
     kev_name: str | None = None
 
 
+@dataclass(frozen=True)
+class ReportObservation:
+    """One published report (news item, advisory, vendor blog post, channel post) from a regional source.
+
+    ``text`` is the raw body and lives in memory only: the ``report`` sink (``app.regional.sink``) normalizes and
+    masks personal data (``app.core.redact``) before anything is stored, and never persists the raw text.
+    """
+
+    external_id: str | None  # stable id at the source (RSS guid, post id ...); None -> dedupe by URL only
+    url: str | None
+    title: str
+    text: str
+    published_at: dt.datetime | None = None
+    language: str | None = None  # ISO 639-1 if the source says so
+    media: list[Any] = field(default_factory=list)  # attachments (Stage 5); always empty for now
+    extra: dict[str, Any] = field(default_factory=dict)  # small, non-personal source context
+
+
 @dataclass
 class Batch:
     indicators: list[IndicatorObservation] = field(default_factory=list)
     vulnerabilities: list[VulnerabilityObservation] = field(default_factory=list)
+    reports: list[ReportObservation] = field(default_factory=list)
     cursor: dict[str, Any] | None = None  # new feed_sources.cursor, persisted once this batch has committed
     fetched: int | None = None  # raw records read from the source; default = number of observations
 
     @property
     def fetched_count(self) -> int:
-        return self.fetched if self.fetched is not None else len(self.indicators) + len(self.vulnerabilities)
+        if self.fetched is not None:
+            return self.fetched
+        return len(self.indicators) + len(self.vulnerabilities) + len(self.reports)
+
+    def items(self, kind: SinkKind) -> list[Any]:
+        """Observations of one sink kind (see ``SINK_ORDER``)."""
+        if kind == "indicator":
+            return list(self.indicators)
+        if kind == "vulnerability":
+            return list(self.vulnerabilities)
+        return list(self.reports)
 
 
 @dataclass
@@ -108,10 +144,11 @@ class FeedContext:
     now: dt.datetime
     default_confidence: int
     run_id: Any = None
+    source_config: dict[str, Any] = field(default_factory=dict)  # non-secret per-source settings (feed_sources.config)
 
 
 class Connector(Protocol):
-    key: ClassVar[str]  # a feed_sources.key (see app.models.intel.FEED_KEYS)
+    key: ClassVar[str]  # a feed_sources.connector (see app.models.intel.CONNECTOR_KEYS)
 
     def fetch(self, ctx: FeedContext) -> AsyncIterator[Batch]:
         """Async generator yielding batches (keep each batch <= ~2000 observations)."""
@@ -141,7 +178,8 @@ class SinkCounts:
         return self
 
 
-SinkKind = Literal["indicator", "vulnerability"]
+SinkKind = Literal["indicator", "vulnerability", "report"]
+SINK_ORDER: tuple[SinkKind, ...] = ("indicator", "vulnerability", "report")  # order in which a batch is applied
 Sink = Callable[[SinkContext, Sequence[Any]], Awaitable[SinkCounts]]
 
 CONNECTORS: dict[str, type[Connector]] = {}
@@ -173,3 +211,9 @@ def load_plugins() -> None:
 
     import_app_modules("connectors")
     _plugins_loaded = True
+
+
+def connector_available(connector: str) -> bool:
+    """``True`` when a connector class for ``feed_sources.connector`` is registered (plugins loaded first)."""
+    load_plugins()
+    return connector in CONNECTORS

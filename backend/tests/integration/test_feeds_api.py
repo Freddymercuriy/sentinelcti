@@ -204,3 +204,35 @@ async def test_run_history_is_newest_first_and_limited(make_client, session):
     assert [run["id"] for run in every] == [str(newest.id), str(middle.id), str(oldest.id)]
     assert (await viewer.get("/api/v1/feeds/nvd/runs", params={"limit": 0})).status_code == 422
     assert (await viewer.get("/api/v1/feeds/nvd/runs", params={"limit": 201})).status_code == 422
+
+
+async def test_built_in_feeds_come_first_then_other_sources_by_name_and_module_filters(make_client, session):
+    from tests.helpers.regional_factories import make_regional_source
+
+    await make_regional_source(session, "zeta_rss", name="Alpha news", enabled=False)
+    await make_regional_source(session, "aaa_rss", name="Beta news", enabled=False)
+    await session.commit()
+    viewer = await make_client("viewer")
+
+    every = await viewer.get("/api/v1/feeds")
+    assert every.status_code == 200, every.text
+    assert [f["key"] for f in every.json()] == [*FEED_KEYS, "zeta_rss", "aaa_rss"]
+    assert set(every.json()[-1]) == FEED_FIELDS
+
+    intel = await viewer.get("/api/v1/feeds", params={"module": "intel"})
+    assert [f["key"] for f in intel.json()] == list(FEED_KEYS)
+    regional = await viewer.get("/api/v1/feeds", params={"module": "regional"})
+    assert [f["key"] for f in regional.json()] == ["zeta_rss", "aaa_rss"]
+    assert (await viewer.get("/api/v1/feeds", params={"module": "other"})).status_code == 422
+
+
+async def test_regional_sources_need_a_registered_connector_to_be_enabled_here_too(make_client, session):
+    from tests.helpers.regional_factories import make_regional_source
+
+    await make_regional_source(session, "kun_uz", connector="rss", enabled=False)
+    await session.commit()
+    admin = await make_client("admin")
+    r = await admin.patch("/api/v1/feeds/kun_uz", json={"enabled": True})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "connector_unavailable"
+    assert (await admin.patch("/api/v1/feeds/kun_uz", json={"interval_seconds": 7200})).status_code == 200
+    assert (await admin.patch("/api/v1/feeds/Bad-Key", json={"enabled": True})).status_code == 422

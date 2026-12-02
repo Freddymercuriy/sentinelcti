@@ -5,7 +5,7 @@ This guide walks through SentinelCTI in the order it was built, as recorded by
 how to try it. Baseline: `main` at `a195411`. Paths are relative to the repository root unless a section says
 otherwise; inside `backend/` code, `app/...` means `backend/app/...`.
 
-Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#coming-next).
+Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#coming-next). Step 13 starts Module 8.
 
 ## Contents
 
@@ -27,6 +27,7 @@ Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#c
 - [Step 10: Security and privacy documents](#step-10-security-and-privacy-documents)
 - [Step 11: Web frontend](#step-11-web-frontend)
 - [Step 12: Deployment](#step-12-deployment)
+- [Step 13: Module 8, Central Asia threat feed (Stage 1: foundation)](#step-13-module-8-central-asia-threat-feed-stage-1-foundation)
 - [Coming next](#coming-next)
 - [Appendix A: Domain events](#appendix-a-domain-events)
 - [Appendix B: Celery tasks and beat schedule](#appendix-b-celery-tasks-and-beat-schedule)
@@ -51,6 +52,13 @@ From the product brief; they override every other consideration:
 - "Secrets in Vault or a cloud secrets manager; API keys encrypted at rest."
 - "Rate limiting, input validation, OWASP ASVS L2 baseline."
 
+Amendment to the first guardrail (owner-approved 2026-12-02): Module 8, the Central Asia threat feed, may collect
+information that has already been *published* about threats to third parties (news, advisories, vendor research,
+public channel posts and leak-site listings), taken only from an admin-approved source registry. It never scans or
+probes third-party assets, never logs into them, and never contacts threat actors. The own-assets rule still governs
+every active check (HIBP, ASM, brand scans). Until a lawyer approves otherwise, content collected from Telegram is
+never sent to an external LLM.
+
 How the code enforces them, in one line each:
 
 | Guardrail | Enforcement in code |
@@ -61,6 +69,7 @@ How the code enforces them, in one line each:
 | Minimization and retention | `retention_policies` table and `purge_expired()`; e-mails encrypted with a blind index and stored masked for display |
 | Secrets | `backend/app/core/crypto.py` (AES-GCM locally or Vault Transit); integration and channel secrets are write-only |
 | ASVS L2 | `backend/app/security/` (OIDC + PKCE, server-side sessions, CSRF, RBAC, rate limits, security headers), pydantic bodies with `extra="forbid"` |
+| Published information only (Module 8) | Regional sources exist only through the registry (`regional_source_profiles.legal_ref` NOT NULL, created disabled, no onion candidates); `redact_text()` in `backend/app/core/redact.py` masks text before `backend/app/regional/sink.py` stores it; `regional_settings.llm.telegram_content_allowed` defaults to false and needs a `legal_ref` to change |
 
 ## Backend package tree
 
@@ -87,7 +96,8 @@ backend/
     ├── alerting/              rule DSL, alert engine, lifecycle, dashboard, SSE stream, notification fan-out
     ├── exposure/              HIBP client, exposure ingest, state machine, password-reset providers
     ├── outputs/               notification channels (Slack, e-mail, webhook, syslog CEF, Splunk HEC), delivery
-    └── reports/               report generators, CSV/PDF rendering, cron schedules, file storage
+    ├── reports/               report generators, CSV/PDF rendering, cron schedules, file storage
+    └── regional/              Module 8: source registry, connector configs, region dictionary, report sink, IP->country
 ```
 
 Modules plug in by convention (`backend/app/core/discovery.py`): any package under `app/` may provide `tasks.py`
@@ -154,6 +164,7 @@ are values you supply; never commit them.
 | `SENTINEL_OUTBOUND_PROXY_URL`, `SENTINEL_OUTBOUND_ALLOW_PRIVATE_HOSTS` | unset, `[]` | Egress proxy; SSRF guard exceptions |
 | `SENTINEL_SMTP_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD`, `_STARTTLS`, `_TLS`, `_FROM` | unset, `587`, unset, unset, `true`, `false`, `sentinel@localhost` | Password: `<smtp password>` |
 | `SENTINEL_REPORT_STORAGE_DIR`, `SENTINEL_DEFAULT_LIA_REF` | `/data/reports`, `LIA-SENTINEL-001` | Reports and audit anchors; LIA reference written on system checks |
+| `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED`, `SENTINEL_REGIONAL_IPCOUNTRY_URL` | `false`, the RIPE NCC `delegated-ripencc-extended-latest` URL | Module 8 IP-to-country refresh; off until the file's terms of use are cleared |
 
 With `SENTINEL_ENVIRONMENT=production` the model refuses to load unless the provider is `vault`, the cookie is
 `Secure` and `__Host-` prefixed, the base URL is `https`, MFA is required, the OIDC client secret is set and a
@@ -1427,6 +1438,132 @@ While the stack runs, open `http://localhost:8088` and log in as `analyst` with 
 `.env` and the code from `make totp`. Mail sent by the app lands in Mailpit at `http://localhost:8025`. The Keycloak
 admin console is at `http://localhost:8080`, user `KEYCLOAK_ADMIN_USER` in the master realm.
 
+## Step 13: Module 8, Central Asia threat feed (Stage 1: foundation)
+
+Branch `feat/regional-1-foundation` (first commit `fd615a6`), built on `main` at `6b58ebb`; not merged yet.
+
+**Goal.** Lay the ground for a feed of *published* threat information about Uzbekistan, Kazakhstan, Kyrgyzstan,
+Tajikistan and Turkmenistan without collecting anything yet: let one connector type serve many sources, mask
+personal data before anything is stored, keep an admin-approved source registry with a legal reference per source,
+store collected reports as masked and deduplicated items, and give analysts a region dictionary that will decide
+in Stage 2 what is about Central Asia. Stage 1 registers no regional connector, so no regional source can run.
+
+**Files** (under `backend/` unless noted)
+
+| Path | Purpose |
+|---|---|
+| `app/feeds/base.py` | `ReportObservation` (title, text, url, external_id, published_at, language), the `report` sink kind, `connector_available()` |
+| `app/feeds/runner.py`, `app/feeds/locks.py` | Runs look up the connector by `feed_sources.connector` and pass the source's `config`; `CHECK_TYPE_BY_MODULE` picks `regional_watch` for regional sources; `lock_key()` hashes the source key into a signed int8 advisory lock |
+| `app/core/redact.py` | `redact_text()` → `Redaction(text, counts)`: e-mails, UZ/KZ/KG/TJ/TM phones, Luhn-valid cards, PINFL/IIN/BIN, passports, secrets, street addresses; IOCs and CVE ids are protected and survive byte-for-byte |
+| `app/models/regional.py`, `migrations/versions/20261203_0002_regional_foundation.py` | Seven tables (below), the `feed_sources` columns `connector`, `module`, `config`, and migration 0002 with a full downgrade |
+| `app/core/privacy.py`, `app/models/foundation.py` | Check types `regional_watch`, `darkweb_watch`, `media_analysis`; data classes and purge for `regional_items` (180 d) and `regional_tombstones` |
+| `app/regional/sink.py` | `@register_sink("report")`: `html_to_text()`, `prepare()`, `clean_url()`, per-source dedup, `regional.item_created` |
+| `app/regional/connector_configs.py` | Pydantic configs per connector (`rss`, `html`, `gdelt`, `ransomwarelive`, `telegram_web`, `telegram_mtproto`, `onion`); `validate_source_config()` rejects secrets and runs the SSRF check |
+| `app/regional/dictionary.py` | `fold()` (apostrophes, NFKC, casefold, Cyrillic→Latin for ru/uz/kk/ky/tg), `normalize_term()`, `Matcher` with spans and per-country `score()`, `get_matcher()` cached on a DB stamp |
+| `app/regional/seeds.py` | 29 verified source candidates, about 156 dictionary terms (countries, capitals, cities, TLDs, organizations, sourced actors), the settings row |
+| `app/regional/registry.py`, `app/regional/schemas.py`, `app/api/v1/regional.py` | Registry service, API models and the `/regional` router |
+| `app/regional/ipcountry.py`, `app/regional/tasks.py` | RIPE delegated-extended parser, `lookup_country()`, `refresh()`; task `sentinel.regional.refresh_ip_country` (not scheduled) |
+| `app/security/rbac.py` | `regional:read`, `regional:review`, `regional:dictionary`, `regional:configure` |
+| `frontend/src/app/regional/{items,sources,dictionary,settings}/page.tsx`, `frontend/src/components/regional/` | Regional nav group, approve/reject dialogs, term form, dictionary test box, masked item list, module settings |
+| `tests/helpers/regional_factories.py` | Factories for profiles, candidates, terms and items |
+
+New tables: `regional_source_profiles` (1:1 with a regional `feed_sources` row: type, country focus, language,
+publication policy, `legal_ref`, approver), `regional_source_candidates`, `regional_dictionary_terms`,
+`regional_items`, `regional_item_tombstones`, `regional_settings` (single row) and `ip_country_ranges`. Details are
+in `docs/DATA_MODEL.md` §8.
+
+**How it works**
+
+- *One connector, many sources.* `feed_sources.key` is now any `^[a-z0-9][a-z0-9_]{0,47}$` key and `connector`
+  names the implementation. The seven built-in feeds keep `connector = key` and `module = 'intel'`; regional sources
+  have `module = 'regional'` and a non-secret `config` validated per connector. `GET /feeds?module=` filters; the
+  intel UI and the dashboard's feed health show intel sources only. Enabling a source whose connector is not
+  registered answers `409 connector_unavailable`, both on `/feeds/{key}` and on `/regional/sources/{key}/enable`.
+- *Masking before storage.* `prepare()` strips HTML with nh3, masks body, title, URL and external id with
+  `redact_text()`, cuts the title (500) and snippet (1000) on word boundaries, drops tracking parameters from the URL
+  and hashes it, and fingerprints `title + snippet`. Raw text never reaches the database, the outbox or a log.
+  `contains_personal_data` and `redaction_counts` record what was masked, never the values.
+- *Dedup.* Per source by `external_id`, then by `url_sha256`, in the database and inside the batch; a re-sighting
+  only moves `last_seen_at`. New items get `retention_until` from the `regional_items` policy and emit
+  `regional.item_created` with ids only.
+- *Registry.* `POST /regional/sources` or approving a candidate creates a disabled source and its profile: a
+  `legal_ref` is mandatory, the approver and time are recorded, the publication policy defaults from the module
+  settings by reliability, the lawful basis is `legitimate_interests` with `SENTINEL_DEFAULT_LIA_REF`. Changing the
+  config resets the cursor. Candidates with `connector = 'onion'` cannot exist (DB CHECK).
+- *Dictionary.* Terms are matched on folded text. Terms of five or more characters match inflected forms (up to six
+  extra word characters, so "Toshkentdagi" matches Tashkent), shorter terms match whole words only, TLD and domain
+  terms match host names and bare mentions such as ".uz zone". `score()` sums the weights of distinct terms per
+  country (capped at 100; region-wide terms under `*`). Seeded terms keep stable uuid5 ids and cannot be deleted
+  (`409 seeded_term`); disable them instead. Actor and campaign terms need a `source_ref`.
+- *Settings.* `PUT /regional/settings` replaces the policy per reliability, thresholds, digest, global critical
+  switch and LLM block. Turning `telegram_content_allowed` on needs a `legal_ref`; both directions are audited as
+  `regional.settings.telegram_content_allowed`.
+- *IP to country.* `parse_delegated()` reads allocated/assigned IPv4 and IPv6 rows into CIDRs; `lookup_country()`
+  returns the most specific range. `refresh()` refuses to run unless `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED` is true.
+- *Audit.* `regional.source.{create,update,enable,disable}`, `regional.candidate.{approve,reject}`,
+  `regional.dictionary.{create,update,delete}`, `regional.settings.update`. `/dictionary/test` is neither audited
+  nor logged.
+
+**Key code**
+
+`backend/app/regional/sink.py`, `prepare()`:
+
+```python
+def prepare(observation: ReportObservation) -> PreparedItem | None:
+    counts: Counter[str] = Counter()
+
+    def masked(value: str) -> str:
+        result = redact_text(value)
+        counts.update(result.counts)
+        return result.text
+
+    body = masked(html_to_text(observation.text, limit=MAX_BODY_INPUT))
+    title = masked(html_to_text(observation.title, limit=MAX_TITLE_INPUT))
+    title = cut_words(title, MAX_TITLE) if title else cut_words(body, MAX_TITLE)
+    if not title:
+        return None
+    snippet = cut_words(body, MAX_SNIPPET)
+    url = clean_url(observation.url)
+    url = masked(url) if url else None
+    ...
+    return PreparedItem(..., content_sha256=sha256_hex(f"{title}\n{snippet}".casefold()), redaction_counts=dict(counts))
+```
+
+`backend/app/feeds/locks.py`, `lock_key()`:
+
+```python
+def lock_key(source_key: str) -> int:
+    digest = hashlib.sha256(LOCK_NAMESPACE + source_key.encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+```
+
+**Tests**
+
+- Unit: `test_redact.py` (every category, IOC and CVE preservation, idempotence, hypothesis),
+  `test_feeds_framework.py`, `test_regional_connector_configs.py`, `test_regional_dictionary.py` (Uzbek Latin and
+  Cyrillic, Russian, Kazakh, false-positive guards, spans, the score cap), `test_rbac.py`.
+- Integration: `test_feeds_multi_source.py` (two sources on one connector with separate cursors, runs and locks),
+  `test_migrations.py` (upgrade, downgrade to 0001 and back, and a drift check of the ORM against the migrated
+  schema), `test_regional_models.py`, `test_regional_privacy.py`, `test_regional_sink.py` (no raw PII in any
+  table or event), `test_regional_api.py`, `test_regional_ipcountry.py`.
+- Frontend: `src/lib/regional.test.ts`, `src/app/regional/regional.test.tsx` (nav gating, approve needs a legal
+  reference, reject needs a reason, settings are admin only, Telegram content needs a legal reference, actor terms
+  need a source reference) and a regional case in `mock/server.test.mjs`.
+- `pytest` deselects the `live` marker by default (`-m "not live"` in `addopts`).
+
+**Try it**
+
+```bash
+cd backend && uv run alembic upgrade head && uv run python -m app.cli seed     # as in Setup: 0002, candidates, terms
+sc "$API/api/v1/regional/candidates?status=proposed" | jq '.[] | {id, key, connector, suggested_reliability}'
+# regional:configure (admin): approve a candidate into a disabled source
+sc -X POST "$API/api/v1/regional/candidates/<candidate id>/approve" -d '{"legal_ref":"<your legal reference>"}'
+sc -X POST "$API/api/v1/regional/sources/<key>/enable"          # 409 connector_unavailable until Stage 2
+sc -X POST "$API/api/v1/regional/dictionary/test" -d '{"text":"Toshkentdagi bank mijozlariga fishing hujumi"}' \
+  | jq '{scores, relevant}'
+cd frontend && npm run mock & npm run dev:mock                   # then open /regional/sources as admin
+```
+
 ## Coming next
 
 Nothing is left in the MVP build: every work stream in the build plan has merged and has a step above. The
@@ -1454,6 +1591,7 @@ Outbox events (`app.core.events.emit`, dispatched by `sentinel.events.dispatch` 
 | `vuln.asset_match` | vulns: `app/vulns/matching.py` | alerting engine |
 | `exposure.detected` | exposure: `app/exposure/service.py` | alerting engine |
 | `feed.failed` | feeds: `app/feeds/runner.py` | alerting engine |
+| `regional.item_created` | regional: `app/regional/sink.py` (ids, source key and status only) | none yet (Stage 2 adds the classifier) |
 
 Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served by `GET /api/v1/stream`):
 
@@ -1485,18 +1623,22 @@ Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served b
 | `sentinel.notify.deliver` | notify | enqueued per notification | `app/outputs/tasks.py` |
 | `sentinel.reports.schedule` | reports | every 60 s | `app/reports/tasks.py` |
 | `sentinel.reports.generate` | reports | enqueued by `POST /reports/generate` and the schedule | `app/reports/tasks.py` |
+| `sentinel.regional.refresh_ip_country` | default | not scheduled; started by hand, and only runs with `SENTINEL_REGIONAL_IPCOUNTRY_ENABLED=true` | `app/regional/tasks.py` |
 
 ## Appendix C: Roles and permissions
 
-The matrix is `PERMISSIONS` in `backend/app/security/rbac.py` (36 permissions); the UI and the mock mirror it.
+The matrix is `PERMISSIONS` in `backend/app/security/rbac.py` (40 permissions); the UI and the mock mirror it.
 
 | Role | Count | Summary |
 |---|---|---|
-| `admin` | 36 | Everything |
-| `analyst` | 24 | Everything except the 12 admin-only permissions below |
-| `viewer` | 10 | Read only: `iocs:read`, `vulns:read`, `feeds:read`, `attack:read`, `assets:read`, `exposures:read`, `alerts:read`, `rules:read`, `reports:read`, `dashboard:read` |
+| `admin` | 40 | Everything |
+| `analyst` | 27 | Everything except the 13 admin-only permissions below |
+| `viewer` | 11 | Read only: `iocs:read`, `vulns:read`, `feeds:read`, `attack:read`, `assets:read`, `exposures:read`, `alerts:read`, `rules:read`, `reports:read`, `dashboard:read`, `regional:read` |
 | `service_reader` | 3 | Machine clients: `iocs:read`, `iocs:export`, `alerts:read` |
 
 Admin-only: `feeds:configure`, `assets:write`, `integrations:read`, `integrations:write`,
 `exposures:read_sensitive`, `exposures:reset_bulk`, `exposures:accept_risk`, `channels:write`, `audit:read`,
-`audit:verify`, `privacy:read`, `retention:write`.
+`audit:verify`, `privacy:read`, `retention:write`, `regional:configure`.
+
+Module 8 (Step 13): `regional:read` (admin, analyst, viewer), `regional:review` and `regional:dictionary` (admin,
+analyst), `regional:configure` (admin).

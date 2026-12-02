@@ -19,6 +19,8 @@ DEFAULT_RETENTION_DAYS = {
     "processing_records": 1095,
     "audit_log": 2555,
     "event_outbox": 30,
+    "regional_items": 180,
+    "regional_tombstones": 14,
 }
 
 

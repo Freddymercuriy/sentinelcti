@@ -59,6 +59,9 @@ CHECK_TYPES = (
     "leak_watch",
     "identity_risk_check",
     "report_generation",
+    "regional_watch",
+    "darkweb_watch",
+    "media_analysis",
 )
 SUBJECT_TYPES = ("feed_source", "asset", "identifier_hmac", "report")
 PROCESSING_OUTCOMES = ("running", "success", "partial", "failed")
@@ -72,6 +75,8 @@ DATA_CLASSES = (
     "processing_records",
     "audit_log",
     "event_outbox",
+    "regional_items",
+    "regional_tombstones",
 )
 OUTBOX_STATUSES = ("pending", "done", "parked")
 

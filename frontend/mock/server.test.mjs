@@ -64,4 +64,33 @@ describe("mock API", () => {
     expect(res.status).toBe(409);
     expect((await res.json()).error.code).toBe("use_reset");
   });
+
+  it("serves the regional registry with legal_ref and connector gates", async () => {
+    mockState.role = "viewer";
+    const candidates = await fetch(`${base}/api/v1/regional/candidates?status=proposed`).then((r) => r.json());
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((c) => c.connector !== "onion" && !/@/.test(c.url))).toBe(true);
+    let { csrf_token } = await me();
+    expect((await post(`/api/v1/regional/candidates/${candidates[0].id}/approve`, { legal_ref: "LIA-1" }, csrf_token)).status).toBe(403);
+
+    mockState.role = "admin";
+    ({ csrf_token } = await me());
+    const missing = await post(`/api/v1/regional/candidates/${candidates[0].id}/approve`, {}, csrf_token);
+    expect(missing.status).toBe(422);
+    const ok = await post(`/api/v1/regional/candidates/${candidates[0].id}/approve`, { legal_ref: "LIA-REG-01" }, csrf_token);
+    expect((await ok.json()).status).toBe("approved");
+    const enable = await post(`/api/v1/regional/sources/${candidates[0].key}/enable`, undefined, csrf_token);
+    expect(enable.status).toBe(409);
+    expect((await enable.json()).error.code).toBe("connector_unavailable");
+
+    const settings = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
+    const { updated_by: _u, updated_at: _t, ...body } = settings;
+    const put = (b) => fetch(`${base}/api/v1/regional/settings`, { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": csrf_token }, body: JSON.stringify(b) });
+    const llm = { enabled: true, telegram_content_allowed: true, daily_budget_usd: 1 };
+    const refused = await put({ ...body, llm });
+    expect((await refused.json()).error.code).toBe("legal_ref_required");
+    const allowed = await put({ ...body, llm, legal_ref: "LEGAL-TG-01" }).then((r) => r.json());
+    expect(allowed.llm.telegram_legal_ref).toBe("LEGAL-TG-01");
+    mockState.role = "analyst";
+  });
 });

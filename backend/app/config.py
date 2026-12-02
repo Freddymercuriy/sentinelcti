@@ -135,6 +135,12 @@ class Settings(BaseSettings):
     report_storage_dir: str = "/data/reports"
     default_lia_ref: str = "LIA-SENTINEL-001"
 
+    # --- Module 8: Central Asia threat feed
+    # RIPE delegated-extended IP->country refresh (app.regional.ipcountry). Off until the owner clears the legal
+    # question on reusing RIPE data; the refresh task is not scheduled either way.
+    regional_ipcountry_enabled: bool = False
+    regional_ipcountry_url: str = "https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest"
+
     @field_validator(*_EMPTY_IS_NONE, mode="before")
     @classmethod
     def _empty_to_none(cls, v: Any) -> Any:

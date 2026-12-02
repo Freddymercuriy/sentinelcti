@@ -176,6 +176,24 @@ async def test_summary_feed_health(session):
     assert all(set(feed.model_dump()) == {"key", "name", "status", "last_success_at"} for feed in out.feeds)
 
 
+async def test_summary_feed_health_covers_the_intel_feeds_only(session):
+    from tests.helpers.regional_factories import make_regional_source
+
+    await make_regional_source(session, "kun_uz", enabled=False)
+    await session.commit()
+    out = await dashboard.summary(session, now=NOW)
+    assert "kun_uz" not in {feed.key for feed in out.feeds}
+    assert {feed.key for feed in out.feeds} == {
+        "nvd",
+        "cisa_kev",
+        "urlhaus",
+        "malwarebazaar",
+        "threatfox",
+        "otx",
+        "misp",
+    }
+
+
 # --------------------------------------------------------------------------- timeseries
 
 

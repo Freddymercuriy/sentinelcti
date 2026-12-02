@@ -257,6 +257,16 @@ Must be re-assessed in this DPIA before build. Design commitments (BACKLOG Phase
 - **Human review before escalation**: an alert is created only when a reviewer escalates a hit (DATA_MODEL `leak_hits.review_status`).
 - Short retention for unescalated hits (proposal: 30 days).
 
+Module 8 (Central Asia threat feed), Stage 1 (2026-12-02): under the owner-approved amendment to guardrail 1, this
+module will read threat information already *published* about third parties in Uzbekistan, Kazakhstan, Kyrgyzstan,
+Tajikistan and Turkmenistan, from an admin-approved registry only. Stage 1 adds the registry (a `legal_ref` and an
+approver per source; sources are created disabled), PII and secret masking before storage (`app/core/redact.py`;
+raw text is never persisted), storage of masked items (`regional_items`, 180-day retention, a `regional_watch`
+processing record per run) and a region dictionary. It adds **no collectors**: no regional source can be enabled
+yet, so no personal data is processed. Telegram content is not sent to an external LLM unless an admin records a
+legal reference, and the default is off. The full DPIA update for Module 8 (sources, data subjects in published
+reports, Telegram, images, onion listings, local law questions) lands before Stage 2 goes live; DA-12 stays open.
+
 ---
 
 ## 9. Actions

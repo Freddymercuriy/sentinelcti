@@ -46,3 +46,13 @@ def test_principal_permission_check():
     assert p.has("alerts:read")
     assert not p.has("alerts:write")
     assert p.kind == "user"
+
+
+def test_regional_permissions_follow_the_module_8_matrix():
+    expected = {
+        "regional:read": {Role.admin, Role.analyst, Role.viewer},
+        "regional:review": {Role.admin, Role.analyst},
+        "regional:dictionary": {Role.admin, Role.analyst},
+        "regional:configure": {Role.admin},
+    }
+    assert {perm: set(PERMISSIONS[perm]) for perm in expected} == expected

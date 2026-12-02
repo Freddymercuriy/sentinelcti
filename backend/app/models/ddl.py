@@ -63,6 +63,27 @@ $fn$
     "FOR EACH STATEMENT EXECUTE FUNCTION audit_log_reject_change()",
 ]
 
+# Grants for the restricted application role, re-run by every revision that creates tables (there are no default
+# privileges). Same statements as revision 0001; GRANT/REVOKE are idempotent. Run with op.execute only (not DDL(),
+# which would %-format the %I placeholders).
+GRANTS_SQL = """
+DO $grants$
+DECLARE app_role text := coalesce(current_setting('sentinel.app_role', true), 'sentinel_app');
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = app_role) THEN
+    EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', app_role);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', app_role);
+    EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', app_role);
+    -- append-only audit trail: the application may only insert and read
+    EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM %I', app_role);
+    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_chain_head FROM %I', app_role);
+    EXECUTE format('REVOKE ALL ON alembic_version FROM %I', app_role);
+    EXECUTE format('GRANT SELECT ON alembic_version TO %I', app_role);
+  END IF;
+END
+$grants$
+"""
+
 CHAIN_HEAD_SEED = (
     "INSERT INTO audit_chain_head (id, last_id, last_hash) "
     "VALUES (1, 0, decode(repeat('00', 32), 'hex')) ON CONFLICT (id) DO NOTHING"

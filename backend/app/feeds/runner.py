@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 OutcomeStatus = Literal["success", "partial", "failed", "disabled", "missing_key", "locked", "not_found"]
+# processing_records.check_type per feed_sources.module (Module 8 runs are "regional_watch")
+CHECK_TYPE_BY_MODULE = {"intel": "feed_ingest", "regional": "regional_watch"}
 TRIGGERS = ("schedule", "manual")
 MAX_ERROR_LENGTH = 500
 REDACTED = "[REDACTED]"
@@ -138,7 +140,7 @@ async def _run(
     await _close_abandoned_runs(session, source.id, now)
     record = await open_record(
         session,
-        check_type="feed_ingest",
+        check_type=CHECK_TYPE_BY_MODULE.get(source.module, "feed_ingest"),
         subject_type="feed_source",
         subject_ref=key,
         basis=basis,
@@ -163,7 +165,7 @@ async def _run(
     stream: Any = None
     try:
         base.load_plugins()  # sinks register on import, also for auxiliary (override) runs
-        impl = override if override is not None else _registered_connector(key)
+        impl = override if override is not None else _registered_connector(source.connector)
         ctx = base.FeedContext(
             source_key=key,
             cursor=dict(source.cursor or {}),
@@ -173,6 +175,7 @@ async def _run(
             now=now,
             default_confidence=source.default_confidence,
             run_id=run.id,
+            source_config=dict(source.config or {}),
         )
         stream = impl.fetch(ctx)
         async for batch in stream:
@@ -220,20 +223,17 @@ async def _credentials(session: AsyncSession, source: FeedSource) -> tuple[str |
     return await integrations.get_secret(session, source.integration_name), dict(integ.config or {})
 
 
-def _registered_connector(key: str) -> base.Connector:
-    cls = base.CONNECTORS.get(key)
+def _registered_connector(connector: str) -> base.Connector:
+    cls = base.CONNECTORS.get(connector)
     if cls is None:
-        raise FeedRunError(f"no connector registered for feed source '{key}'")
+        raise FeedRunError(f"no connector registered for feed source connector '{connector}'")
     return cls()
 
 
 async def _apply_batch(ctx: base.SinkContext, batch: base.Batch) -> base.SinkCounts:
     total = base.SinkCounts()
-    kinds: tuple[tuple[base.SinkKind, list[Any]], ...] = (
-        ("indicator", list(batch.indicators)),
-        ("vulnerability", list(batch.vulnerabilities)),
-    )
-    for kind, items in kinds:
+    for kind in base.SINK_ORDER:
+        items = batch.items(kind)
         if not items:
             continue
         sink = base.SINKS.get(kind)

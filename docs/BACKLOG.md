@@ -84,9 +84,25 @@ Every backend item is done test-first. "Done" means merged, CI green, documented
 - ID-04: Governance: explainability, bias review and an appeal path, documented in the DPIA.
 
 ## Phase 5 — Leak and dark-surface monitoring (module 5)
-- LK-01: Approved-source registry. A legal sign-off reference is required per source.
+- LK-01: Approved-source registry. A legal sign-off reference is required per source. (Module 8 built one for its own sources in RG-01; Module 5 can reuse the pattern.)
 - LK-02: Collectors for public paste sites and approved public channels; keyword/domain watch.
 - LK-03: Redaction at capture (secrets and PII masked), a human review queue, and escalation to an alert only by a reviewer.
+
+## Module 8 — Central Asia threat feed (seven stages, one branch and PR each)
+Published threat information about UZ, KZ, KG, TJ and TM, collected only from the admin-approved source registry
+(the owner-approved amendment to guardrail 1, 2026-12-02). It never scans, probes or logs into third-party assets
+and never contacts threat actors. RG-01 delivers the registry that LK-01 asks for (a legal reference per source) for
+this module's sources; LK-02/LK-03 stay open for Module 5.
+
+| ID | Stage | Item | Acceptance criteria | Status |
+|---|---|---|---|---|
+| RG-01 | 1 | Foundation (`feat/regional-1-foundation`) | One connector type serves many feed sources (`feed_sources.connector`, `module`, `config`); `redact_text()` masks PII and secrets before storage; migration 0002 with the regional tables and a drift test; `report` sink (masked, deduplicated items, `regional.item_created`); registry with 29 verified candidates and `legal_ref` per source; region dictionary and matcher; RIPE IP-to-country parser (refresh off); `/regional` API, RBAC and UI pages; no collectors | Done |
+| RG-02 | 2 | Open-web ingest (`feat/regional-2-ingest`) | Connectors `rss` (defusedxml), `html` (selectors, robots.txt), `gdelt`, `ransomwarelive` (internal corroboration until legal review); pipeline normalize → region filter → dedupe (URL, simhash, shared CVE/IOC/victim) → incidents with noisy-OR confidence → classify; LLM behind a budget and cache with a deterministic fallback; global-critical from `vuln.kev_added`; regional feed and incident UI; prompt-injection fixtures | Planned |
+| RG-03 | 3 | Publishing to a Telegram channel and the daily digest (`feat/regional-3-publish`) | Telegram output channel (checks `can_post_messages`); escaped, defanged rendering within 4096 characters; publication policy matrix (reliability × claim × independent `source_family` count); immediate high/critical, 09:00 Asia/Tashkent digest; review queue; nothing written to `alerts`/`notifications`; live smoke only with the owner's consent | Planned |
+| RG-04 | 4 | Reading Telegram (`feat/regional-4-telegram`) | `telegram_web` (t.me/s, no account) by default; optional `telegram_mtproto` with a read-only method allowlist, no joins, invite links only with a recorded approval, session encrypted with Vault Transit; sender and forward data never stored | Planned |
+| RG-05 | 5 | Image analysis (`feat/regional-5-media`) | JPEG/PNG/WebP only (magic bytes, ≤ 5 MB, pixel limit), quarantine with a 7-day TTL, isolated decoding with rlimits, re-encoding without metadata; OCR output masked; personal documents go to review and never to an LLM | Planned |
+| RG-06 | 6 | Onion listings (`feat/regional-6-darkweb`) | Tor-only worker (`OnionTrafficOnly`, remote DNS, no clearnet fallback); registry hosts and listed paths only; text/html ≤ 2 MB, no JavaScript, no downloads; extracts title, date, actor, claimed victim and a masked snippet; NetworkPolicies | Planned |
+| RG-07 | 7 | UI completion, documents and threat model (`feat/regional-7-docs`) | THREAT_MODEL AC-13…AC-20; DPIA §8.2 rewritten and DA-12 closed; LIA Part D; deploy/README; e2e smoke | Planned |
 
 ## Phase 6 — Scale and assurance
 TAXII 2.1 server, SCIM provisioning, HA/DR drills, external penetration test, ASVS L2 verification.

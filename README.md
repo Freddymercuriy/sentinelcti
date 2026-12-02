@@ -4,6 +4,8 @@ Cyber threat intelligence and security monitoring for a SOC defending its own or
 
 Status (2026-12-02): MVP built: modules 1 (threat feeds and vulnerabilities), 2 (breach exposure) and 7 (alerting, notifications, reports), the web UI, the compose dev stack, Kubernetes manifests and CI. 1,512 backend and 102 frontend tests pass; `make up` + `make e2e` (OIDC + TOTP login, RBAC, Vault Transit) pass locally. Live Slack, HIBP, OTX, abuse.ch and MISP need your own keys. Modules 3–6 are planned (docs/BACKLOG.md).
 
+Module 8 (Central Asia threat feed), stage 1 of 7 (foundation) is built: one connector type serving many feed sources, PII masking before storage (`app/core/redact.py`), the admin-approved source registry with 29 verified candidates, the region dictionary and matcher, masked item storage, module settings, the `/regional` API and UI pages, and migration 0002 with a migration drift test. No regional collector runs yet; enabling a regional source answers `409 connector_unavailable` until its connector ships (docs/BACKLOG.md, RG-02…). On the branch, 1,754 backend and 116 frontend tests pass.
+
 ## Documents
 | File | Contents |
 |---|---|
@@ -31,6 +33,7 @@ Open http://localhost:8088 and log in as a demo user (admin, analyst or viewer; 
 - Monitors only verified, organization-owned assets (domains, IP ranges, brands) and accounts covered by policy or consent.
 - No endpoint looks up or profiles individuals by email, phone number or handle.
 - Every check records its lawful basis and purpose; personal data is minimized, encrypted and purged on schedule.
+- Amendment (owner-approved 2026-12-02): Module 8 may collect threat information that is already *published* about third parties (news, advisories, vendor research, public channel posts, leak-site listings), only from an admin-approved source registry. It never scans, probes or logs into third-party assets and never contacts threat actors; personal data is masked before storage. Telegram content is never sent to an external LLM until a lawyer approves it.
 
 ## Repository layout (design target; the actual package tree is in docs/STEP_BY_STEP.md)
 ```

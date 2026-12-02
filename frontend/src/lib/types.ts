@@ -662,3 +662,177 @@ export interface StreamEventMap {
   "exposure.detected": ExposureDetectedEvent;
 }
 export type StreamEventType = keyof StreamEventMap;
+
+// ---------- regional threat feed (Module 8, Central Asia) ----------
+export const REGIONAL_COUNTRIES = ["UZ", "KZ", "KG", "TJ", "TM"] as const;
+export type RegionalCountry = (typeof REGIONAL_COUNTRIES)[number];
+export const REGIONAL_CONNECTORS = ["rss", "html", "gdelt", "ransomwarelive", "telegram_web", "telegram_mtproto", "onion"] as const;
+export type RegionalConnector = (typeof REGIONAL_CONNECTORS)[number];
+export const REGIONAL_SOURCE_TYPES = ["cert", "regulator", "vendor_research", "news", "regional_media", "aggregator", "telegram_channel", "onion_site"] as const;
+export type RegionalSourceType = (typeof REGIONAL_SOURCE_TYPES)[number];
+export const PUBLICATION_POLICIES = ["auto", "auto_labeled", "review", "never"] as const;
+export type PublicationPolicy = (typeof PUBLICATION_POLICIES)[number];
+export const CANDIDATE_STATUSES = ["proposed", "approved", "rejected"] as const;
+export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
+export const TERM_KINDS = ["country", "city", "tld", "org", "actor", "campaign", "keyword"] as const;
+export type TermKind = (typeof TERM_KINDS)[number];
+export const REGIONAL_ITEM_STATUSES = ["new", "filtered_out", "candidate", "classified", "review", "published", "rejected"] as const;
+export type RegionalItemStatus = (typeof REGIONAL_ITEM_STATUSES)[number];
+
+export interface RegionalSourceProfile {
+  source_type: RegionalSourceType;
+  country_focus: RegionalCountry[];
+  language: string | null;
+  publication_policy: PublicationPolicy;
+  legal_ref: string;
+  approved_by: Uuid;
+  approved_at: IsoDateTime;
+  source_family: string;
+  attribution: string | null;
+  notes: string | null;
+}
+/** GET /regional/sources (a regional feed source joined with its registry profile) */
+export interface RegionalSource {
+  key: string;
+  name: string;
+  connector: RegionalConnector;
+  connector_available: boolean;
+  enabled: boolean;
+  status: FeedStatus;
+  reliability: Reliability;
+  interval_seconds: number;
+  config: Record<string, unknown>;
+  lawful_basis: string;
+  purpose: string;
+  lia_ref: string | null;
+  last_run_at: IsoDateTime | null;
+  last_success_at: IsoDateTime | null;
+  consecutive_failures: number;
+  profile: RegionalSourceProfile | null;
+  last_run: FeedRun | null;
+}
+export interface RegionalSourceCreate {
+  key: string;
+  name: string;
+  connector: RegionalConnector;
+  config: Record<string, unknown>;
+  reliability: Reliability;
+  source_type: RegionalSourceType;
+  legal_ref: string;
+  country_focus: RegionalCountry[];
+  language?: string | null;
+  publication_policy?: PublicationPolicy | null;
+  interval_seconds?: number;
+  lia_ref?: string | null;
+  notes?: string | null;
+}
+export interface RegionalCandidate {
+  id: Uuid;
+  key: string;
+  name: string;
+  url: string;
+  connector: RegionalConnector;
+  source_type: RegionalSourceType;
+  country_focus: RegionalCountry[];
+  language: string | null;
+  suggested_reliability: Reliability;
+  evidence_url: string | null;
+  rationale: string | null;
+  status: CandidateStatus;
+  decided_by: Uuid | null;
+  decided_at: IsoDateTime | null;
+  decision_note: string | null;
+  source_key: string | null;
+}
+export interface CandidateApprove {
+  legal_ref: string;
+  reliability?: Reliability;
+  publication_policy?: PublicationPolicy;
+  key?: string;
+}
+export interface DictionaryTerm {
+  id: Uuid;
+  kind: TermKind;
+  value: string;
+  normalized: string;
+  country: RegionalCountry | null;
+  lang: string | null;
+  script: "latn" | "cyrl" | null;
+  weight: number;
+  sector: string | null;
+  aliases: string[];
+  enabled: boolean;
+  source_ref: string | null;
+  created_by: Uuid | null;
+  created_at: IsoDateTime;
+  updated_at: IsoDateTime;
+  seeded: boolean;
+}
+export interface DictionaryTermInput {
+  kind: TermKind;
+  value: string;
+  country: RegionalCountry | null;
+  weight: number;
+  aliases: string[];
+  enabled: boolean;
+  source_ref: string | null;
+  sector?: string | null;
+  lang?: string | null;
+}
+export interface DictionaryMatch {
+  kind: TermKind;
+  term_id: Uuid;
+  value: string;
+  country: RegionalCountry | null;
+  weight: number;
+  span: [number, number];
+  matched: string;
+}
+/** POST /regional/dictionary/test; scores["*"] holds region-wide terms (actors, campaigns) */
+export interface DictionaryTestResult {
+  matches: DictionaryMatch[];
+  scores: Record<string, number>;
+  threshold: number;
+  relevant: boolean;
+}
+/** GET /regional/items: masked fields only */
+export interface RegionalItem {
+  id: Uuid;
+  source_key: string;
+  title: string;
+  snippet: string;
+  canonical_url: string | null;
+  language: string | null;
+  published_at: IsoDateTime | null;
+  fetched_at: IsoDateTime;
+  last_seen_at: IsoDateTime;
+  status: RegionalItemStatus;
+  countries: RegionalCountry[];
+  category: string | null;
+  severity: Severity | null;
+  contains_personal_data: boolean;
+  redaction_counts: Record<string, number>;
+}
+export interface RegionalLlmSettings {
+  enabled: boolean;
+  telegram_content_allowed: boolean;
+  daily_budget_usd: number;
+  telegram_legal_ref?: string | null;
+}
+export interface RegionalSettings {
+  publication_policy_by_reliability: Record<Reliability, PublicationPolicy>;
+  thresholds: { immediate_min_severity: Severity; region_min_score: number };
+  digest: { time: string; timezone: string; enabled: boolean };
+  global_critical_enabled: boolean;
+  llm: RegionalLlmSettings;
+  updated_by: Uuid | null;
+  updated_at: IsoDateTime;
+}
+export interface RegionalSettingsInput {
+  publication_policy_by_reliability: Record<Reliability, PublicationPolicy>;
+  thresholds: { immediate_min_severity: Severity; region_min_score: number };
+  digest: { time: string; timezone: string; enabled: boolean };
+  global_critical_enabled: boolean;
+  llm: { enabled: boolean; telegram_content_allowed: boolean; daily_budget_usd: number };
+  legal_ref?: string | null;
+}

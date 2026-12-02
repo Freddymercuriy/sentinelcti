@@ -22,6 +22,7 @@ export const PERMISSIONS = {
   "alerts:read": ALL, "alerts:write": AN, "rules:read": ANV, "rules:write": AN, "channels:read": AN, "channels:write": AD,
   "reports:read": ANV, "reports:write": AN, "dashboard:read": ANV,
   "audit:read": AD, "audit:verify": AD, "privacy:read": AD, "retention:write": AD, "users:read": AN,
+  "regional:read": ANV, "regional:review": AN, "regional:dictionary": AN, "regional:configure": AD,
 };
 const permsFor = (role) => Object.keys(PERMISSIONS).filter((p) => PERMISSIONS[p].includes(role)).sort();
 
@@ -537,7 +538,7 @@ route("PATCH", `${V}/vulnerabilities/{cve}/matches/{mid}`, "vulns:write", (p, _q
   audit("vuln.match_status", "vuln_match", m.id, { status: b.status });
   return matchOut(m);
 });
-route("GET", `${V}/feeds`, "feeds:read", () => DB.FEEDS.map(feedOut));
+route("GET", `${V}/feeds`, "feeds:read", (_p, q) => (q.module === "regional" ? [] : DB.FEEDS.map(feedOut)));
 route("PATCH", `${V}/feeds/{key}`, "feeds:configure", (p, _q, b) => {
   const f = find(DB.FEEDS, "key", p.key, "Feed");
   ensureKeys(b, ["enabled", "interval_seconds", "reliability", "default_confidence", "default_tlp"]);
@@ -556,6 +557,173 @@ route("POST", `${V}/feeds/{key}/run`, "feeds:run", (p) => {
   return [202, { queued: true }];
 });
 route("GET", `${V}/feeds/{key}/runs`, "feeds:read", (p, q) => { find(DB.FEEDS, "key", p.key, "Feed"); return DB.FEED_RUNS[p.key].slice(0, Number(q.limit ?? 50)); });
+// regional threat feed (Module 8): registry, candidates, dictionary, masked items, settings
+const LEGAL_REF = /^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$/;
+const SOURCE_KEY = /^[a-z0-9][a-z0-9_]{0,47}$/;
+const COUNTRIES5 = ["UZ", "KZ", "KG", "TJ", "TM"];
+const CONNECTORS = ["rss", "html", "gdelt", "ransomwarelive", "telegram_web", "telegram_mtproto", "onion"];
+const requireLegalRef = (b, key = "legal_ref") => {
+  const v = typeof b[key] === "string" ? b[key].trim() : "";
+  if (v.length < 2 || v.length > 64 || !LEGAL_REF.test(v)) v422(["body", key], "String should match the legal reference pattern", "string_pattern_mismatch");
+  return v;
+};
+const checkConfig = (connector, config) => {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) fail(422, "invalid_config", "config must be an object");
+  if (Object.keys(config).some((k) => /(password|secret|token|api[_-]?key|credential|authorization|cookie|session|header)/i.test(k))) fail(422, "invalid_config", "config keys must not hold secrets; use the write-only secret field");
+  if (["rss", "html"].includes(connector) && !/^https:\/\/[^/@\s]+/.test(config.url ?? "")) fail(422, "invalid_config", "url: url must use https");
+  if (connector.startsWith("telegram") && !/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(config.channel ?? "")) fail(422, "invalid_config", "channel: invalid format");
+  if (connector === "onion" && !/^http:\/\/[a-z2-7]{56}\.onion\/?$/.test(config.base_url ?? "")) fail(422, "invalid_config", "base_url: invalid format");
+  return config;
+};
+const regionalSource = (key) => DB.REGIONAL_SOURCES.find((x) => x.key === key) ?? notFound("Regional source");
+function createRegionalSource(b, extra = {}) {
+  if (!SOURCE_KEY.test(b.key ?? "")) v422(["body", "key"], "String should match pattern", "string_pattern_mismatch");
+  if (DB.REGIONAL_SOURCES.some((x) => x.key === b.key) || DB.FEEDS.some((x) => x.key === b.key)) fail(409, "conflict", "A feed source with this key already exists");
+  if (!CONNECTORS.includes(b.connector)) v422(["body", "connector"], "Input should be a regional connector", "enum");
+  const legal_ref = requireLegalRef(b);
+  const reliability = b.reliability ?? "C";
+  const source = {
+    key: b.key, name: b.name, connector: b.connector, connector_available: false, enabled: false, status: "disabled", reliability,
+    interval_seconds: b.interval_seconds ?? 3600, config: checkConfig(b.connector, b.config ?? {}), lawful_basis: "legitimate_interests",
+    purpose: "Network and information security: regional threat intelligence from published sources", lia_ref: b.lia_ref ?? "LIA-SENTINEL-001",
+    last_run_at: null, last_success_at: null, consecutive_failures: 0, last_run: null,
+    profile: {
+      source_type: b.source_type, country_focus: b.country_focus ?? [], language: b.language ?? null,
+      publication_policy: b.publication_policy ?? DB.REGIONAL_SETTINGS.publication_policy_by_reliability[reliability], legal_ref,
+      approved_by: ME().user.id, approved_at: new Date().toISOString(), source_family: b.key, attribution: null, notes: b.notes ?? null,
+    },
+    ...extra,
+  };
+  DB.REGIONAL_SOURCES.push(source);
+  audit("regional.source.create", "feed_source", source.key, { connector: source.connector, legal_ref });
+  return source;
+}
+route("GET", `${V}/regional/sources`, "regional:read", () => [...DB.REGIONAL_SOURCES].sort((a, b) => a.name.localeCompare(b.name)));
+route("POST", `${V}/regional/sources`, "regional:configure", (_p, _q, b) => {
+  ensureKeys(b, ["key", "name", "connector", "config", "reliability", "source_type", "legal_ref", "country_focus", "language", "publication_policy", "interval_seconds", "lia_ref", "source_family", "attribution", "notes"]);
+  requireStr(b, "name", 1, 200);
+  return [201, createRegionalSource(b)];
+});
+route("PATCH", `${V}/regional/sources/{key}`, "regional:configure", (p, _q, b) => {
+  const src = regionalSource(p.key);
+  ensureKeys(b, ["name", "config", "reliability", "source_type", "legal_ref", "country_focus", "language", "publication_policy", "interval_seconds", "lia_ref", "source_family", "attribution", "notes"]);
+  if (b.config !== undefined) src.config = checkConfig(src.connector, b.config);
+  for (const k of ["name", "reliability", "interval_seconds", "lia_ref"]) if (b[k] != null) src[k] = b[k];
+  for (const k of ["source_type", "legal_ref", "country_focus", "language", "publication_policy", "source_family", "attribution", "notes"]) if (b[k] !== undefined) src.profile[k] = b[k];
+  audit("regional.source.update", "feed_source", src.key, { fields: Object.keys(b) });
+  return src;
+});
+for (const action of ["enable", "disable"]) {
+  route("POST", `${V}/regional/sources/{key}/${action}`, "regional:configure", (p) => {
+    const src = regionalSource(p.key);
+    if (action === "enable" && !src.connector_available) fail(409, "connector_unavailable", "This source's connector is not available in this release");
+    src.enabled = action === "enable";
+    src.status = src.enabled ? "never_run" : "disabled";
+    audit(`regional.source.${action}`, "feed_source", src.key);
+    return src;
+  });
+}
+route("GET", `${V}/regional/candidates`, "regional:read", (_p, q) => {
+  if (q.status && !["proposed", "approved", "rejected"].includes(q.status)) v422(["query", "status"], "Input should be 'proposed', 'approved' or 'rejected'", "enum");
+  return DB.REGIONAL_CANDIDATES.filter((c) => !q.status || c.status === q.status);
+});
+route("POST", `${V}/regional/candidates/{id}/approve`, "regional:configure", (p, _q, b) => {
+  const c = find(DB.REGIONAL_CANDIDATES, "id", p.id, "Candidate");
+  ensureKeys(b, ["legal_ref", "reliability", "publication_policy", "key", "name", "config", "interval_seconds", "lia_ref"]);
+  if (c.status !== "proposed") fail(409, "conflict", `This candidate was already ${c.status}`);
+  const config = b.config ?? (["rss", "html"].includes(c.connector) ? { url: c.url } : c.connector === "gdelt" ? { query: "(cyberattack OR ransomware)", countries: ["UZ", "KZ", "KG", "TI", "TX"] } : { countries: c.country_focus.length ? c.country_focus : COUNTRIES5 });
+  const src = createRegionalSource({ key: b.key ?? c.key, name: b.name ?? c.name, connector: c.connector, config, reliability: b.reliability ?? c.suggested_reliability, source_type: c.source_type, legal_ref: b.legal_ref, country_focus: c.country_focus, language: c.language, publication_policy: b.publication_policy ?? null });
+  Object.assign(c, { status: "approved", source_key: src.key, decided_by: ME().user.id, decided_at: new Date().toISOString() });
+  audit("regional.candidate.approve", "regional_candidate", c.id, { source_key: src.key });
+  return c;
+});
+route("POST", `${V}/regional/candidates/{id}/reject`, "regional:configure", (p, _q, b) => {
+  const c = find(DB.REGIONAL_CANDIDATES, "id", p.id, "Candidate");
+  ensureKeys(b, ["note"]);
+  const note = requireStr(b, "note", 1, 500);
+  if (c.status !== "proposed") fail(409, "conflict", `This candidate was already ${c.status}`);
+  Object.assign(c, { status: "rejected", decision_note: note, decided_by: ME().user.id, decided_at: new Date().toISOString() });
+  audit("regional.candidate.reject", "regional_candidate", c.id, { note });
+  return c;
+});
+route("GET", `${V}/regional/dictionary`, "regional:read", (_p, q) => {
+  const s = (q.q ?? "").toLowerCase();
+  let l = [...DB.REGIONAL_TERMS].sort((a, b) => (a.kind + a.normalized).localeCompare(b.kind + b.normalized));
+  if (q.kind) l = l.filter((t) => t.kind === q.kind);
+  if (q.country) l = l.filter((t) => t.country === q.country);
+  if (q.enabled !== undefined) l = l.filter((t) => t.enabled === bool(q.enabled));
+  if (s) l = l.filter((t) => [t.value, t.normalized, ...t.aliases].some((v) => v.toLowerCase().includes(s)));
+  return paginate(l, q);
+});
+const TERM_KEYS = ["kind", "value", "country", "lang", "script", "weight", "sector", "aliases", "enabled", "source_ref"];
+route("POST", `${V}/regional/dictionary`, "regional:dictionary", (_p, _q, b) => {
+  ensureKeys(b, TERM_KEYS);
+  const value = requireStr(b, "value", 1, 200);
+  if (["actor", "campaign"].includes(b.kind) && !b.source_ref) v422(["body"], "actor and campaign terms need a source_ref (the published report that names them)");
+  const normalized = value.toLowerCase();
+  if (DB.REGIONAL_TERMS.some((t) => t.kind === b.kind && t.normalized === normalized && t.country === (b.country ?? null))) fail(409, "conflict", "This term already exists for that kind and country");
+  const now = new Date().toISOString();
+  const t = { id: uuid(`regional-term-${Date.now()}-${value}`), kind: b.kind, value, normalized, country: b.country ?? null, lang: b.lang ?? null, script: /[Ѐ-ӿ]/.test(value) ? "cyrl" : "latn", weight: b.weight ?? 50, sector: b.sector ?? null, aliases: b.aliases ?? [], enabled: b.enabled ?? true, source_ref: b.source_ref ?? null, created_by: ME().user.id, created_at: now, updated_at: now, seeded: false };
+  DB.REGIONAL_TERMS.push(t);
+  audit("regional.dictionary.create", "regional_dictionary_term", t.id, { kind: t.kind, value });
+  return [201, t];
+});
+route("PATCH", `${V}/regional/dictionary/{id}`, "regional:dictionary", (p, _q, b) => {
+  const t = find(DB.REGIONAL_TERMS, "id", p.id, "Dictionary term");
+  ensureKeys(b, TERM_KEYS.filter((k) => k !== "kind"));
+  for (const [k, v] of Object.entries(b)) t[k] = v;
+  if (b.value) t.normalized = b.value.toLowerCase();
+  t.updated_at = new Date().toISOString();
+  audit("regional.dictionary.update", "regional_dictionary_term", t.id, { fields: Object.keys(b) });
+  return t;
+});
+route("DELETE", `${V}/regional/dictionary/{id}`, "regional:dictionary", (p) => {
+  const t = find(DB.REGIONAL_TERMS, "id", p.id, "Dictionary term");
+  if (t.seeded) fail(409, "seeded_term", "Seeded terms come back on the next seed run; disable this term instead");
+  DB.REGIONAL_TERMS.splice(DB.REGIONAL_TERMS.indexOf(t), 1);
+  audit("regional.dictionary.delete", "regional_dictionary_term", t.id);
+  return [204];
+});
+route("POST", `${V}/regional/dictionary/test`, "regional:read", (_p, _q, b) => {
+  ensureKeys(b, ["text"]);
+  const text = requireStr(b, "text", 1, 5000);
+  const lower = text.toLowerCase();
+  const matches = [];
+  for (const t of DB.REGIONAL_TERMS.filter((x) => x.enabled)) {
+    for (const form of [t.value, ...t.aliases]) {
+      const at = lower.indexOf(form.toLowerCase());
+      if (at >= 0) {
+        matches.push({ kind: t.kind, term_id: t.id, value: t.value, country: t.country, weight: t.weight, span: [at, at + form.length], matched: text.slice(at, at + form.length) });
+        break;
+      }
+    }
+  }
+  const scores = {};
+  for (const m of matches) scores[m.country ?? "*"] = Math.min(100, (scores[m.country ?? "*"] ?? 0) + m.weight);
+  const threshold = DB.REGIONAL_SETTINGS.thresholds.region_min_score;
+  return { matches, scores, threshold, relevant: Object.values(scores).some((v) => v >= threshold) };
+});
+route("GET", `${V}/regional/items`, "regional:read", (_p, q) => {
+  if (q.country && !COUNTRIES5.includes(q.country)) v422(["query", "country"], "Input should be one of UZ, KZ, KG, TJ, TM", "enum");
+  let l = sortCreatedDesc(DB.REGIONAL_ITEMS, "fetched_at");
+  if (q.status) l = l.filter((i) => i.status === q.status);
+  if (q.source) l = l.filter((i) => i.source_key === q.source);
+  if (q.country) l = l.filter((i) => i.countries.includes(q.country));
+  if (q.since) l = l.filter((i) => i.fetched_at >= q.since);
+  return paginate(l, q);
+});
+route("GET", `${V}/regional/settings`, "regional:read", () => DB.REGIONAL_SETTINGS);
+route("PUT", `${V}/regional/settings`, "regional:configure", (_p, _q, b) => {
+  ensureKeys(b, ["publication_policy_by_reliability", "thresholds", "digest", "global_critical_enabled", "llm", "legal_ref"]);
+  const was = DB.REGIONAL_SETTINGS.llm.telegram_content_allowed;
+  const allowed = !!b.llm?.telegram_content_allowed;
+  if (allowed && !was && !b.legal_ref) fail(422, "legal_ref_required", "Allowing Telegram content to reach an LLM needs the legal reference that approves it (legal_ref)");
+  const llm = { enabled: !!b.llm?.enabled, telegram_content_allowed: allowed, daily_budget_usd: Number(b.llm?.daily_budget_usd ?? 0), telegram_legal_ref: allowed ? (b.legal_ref ? requireLegalRef(b) : DB.REGIONAL_SETTINGS.llm.telegram_legal_ref) : null };
+  Object.assign(DB.REGIONAL_SETTINGS, { publication_policy_by_reliability: b.publication_policy_by_reliability, thresholds: b.thresholds, digest: b.digest, global_critical_enabled: !!b.global_critical_enabled, llm, updated_by: ME().user.id, updated_at: new Date().toISOString() });
+  audit("regional.settings.update", "regional_settings", "1", { fields: Object.keys(b) });
+  if (allowed !== was) audit("regional.settings.telegram_content_allowed", "regional_settings", "1", { allowed, legal_ref: llm.telegram_legal_ref });
+  return DB.REGIONAL_SETTINGS;
+});
 route("GET", `${V}/attack/techniques`, "attack:read", (_p, q) => {
   const s = (q.q ?? "").toLowerCase();
   return DB.TECHNIQUES.filter((t) => !s || t.id.toLowerCase().startsWith(s) || t.name.toLowerCase().includes(s)).slice(0, Number(q.limit ?? 50));
