@@ -123,3 +123,28 @@ async def test_ip_ranges_take_cidr_and_answer_containment(session):
     found = await session.scalar(text("SELECT country FROM ip_country_ranges WHERE cidr >>= inet '84.54.70.1'"))
     assert found == "UZ"
     await _rejected(session, IpCountryRange(cidr="1.0.0.0/24", country="CN", source_date=dt.date(2026, 12, 1)))
+
+
+async def test_seeds_load_candidates_and_dictionary_idempotently(session, engine):
+    from sqlalchemy import func, select
+
+    from app.models import RegionalDictionaryTerm, RegionalSourceCandidate
+    from app.regional import seeds
+
+    candidates = await session.scalar(select(func.count()).select_from(RegionalSourceCandidate))
+    terms = await session.scalar(select(func.count()).select_from(RegionalDictionaryTerm))
+    assert candidates == len(seeds.CANDIDATE_SEEDS) == 29
+    assert terms == len(seeds.seed_term_specs())
+    statuses = set((await session.execute(select(RegionalSourceCandidate.status))).scalars())
+    assert statuses == {"proposed"}
+
+    uzcert = await session.scalar(select(RegionalSourceCandidate).where(RegionalSourceCandidate.key == "uzcert_rss"))
+    uzcert.name = "UZCERT (edited)"
+    uzcert_id = uzcert.id
+    await session.commit()
+    async with engine.begin() as conn:
+        await seeds.apply(conn)
+    session.expire_all()
+    assert await session.scalar(select(func.count()).select_from(RegionalSourceCandidate)) == 29
+    assert await session.scalar(select(func.count()).select_from(RegionalDictionaryTerm)) == terms
+    assert (await session.get(RegionalSourceCandidate, uzcert_id)).name == "UZCERT (edited)"

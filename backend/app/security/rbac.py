@@ -34,6 +34,11 @@ PERMISSIONS: dict[str, frozenset[Role]] = {
     "feeds:run": frozenset({_A, _N}),
     "feeds:configure": frozenset({_A}),
     "attack:read": frozenset({_A, _N, _V}),
+    # regional threat feed (Module 8, Central Asia)
+    "regional:read": frozenset({_A, _N, _V}),
+    "regional:review": frozenset({_A, _N}),
+    "regional:dictionary": frozenset({_A, _N}),
+    "regional:configure": frozenset({_A}),
     # assets & integrations
     "assets:read": frozenset({_A, _N, _V}),
     "assets:write": frozenset({_A}),
