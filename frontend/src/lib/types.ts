@@ -993,6 +993,13 @@ export interface RegionalPublishing {
   enabled: boolean;
   /** When publishing was last switched on: only incidents seen from then on are posted. */
   enabled_at: IsoDateTime | null;
+  /** Admin opt-in (default off): posts no analyst approved may carry the LLM summary instead of the template. */
+  auto_llm_summary: boolean;
+}
+/** PUT /regional/settings/publishing; `auto_llm_summary` omitted or null keeps the current value. */
+export interface RegionalPublishingInput {
+  enabled: boolean;
+  auto_llm_summary?: boolean | null;
 }
 export const PUBLISH_DECISIONS = ["auto", "auto_labeled", "review", "never"] as const;
 export type PublishDecision = (typeof PUBLISH_DECISIONS)[number];

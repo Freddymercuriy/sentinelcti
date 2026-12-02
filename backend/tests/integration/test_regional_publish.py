@@ -15,10 +15,11 @@ import respx
 from sqlalchemy import func, select
 
 from app.core.privacy import purge_expired
-from app.models import Alert, Notification, RegionalIncident
+from app.models import Alert, Notification, RegionalIncident, RegionalSettings
 from app.models.regional import RegionalPublication
 from app.outputs.channels.telegram import API_BASE
 from app.outputs.delivery import MAX_ATTEMPTS
+from app.regional.pipeline.summary import template_summary
 from app.regional.publish import digest, sender
 from tests.helpers.regional_publish_factories import (
     CHAT,
@@ -64,6 +65,28 @@ async def fresh(session, incident_id) -> RegionalIncident:
 
 async def run(now=NOW):
     return await sender.publish_due(now=now, sleep=no_sleep)
+
+
+def sent_texts(route: respx.Route) -> list[str]:
+    return [json.loads(call.request.content)["text"] for call in route.calls]
+
+
+def template_for(incident: RegionalIncident) -> str:
+    return template_summary(
+        category=incident.category,
+        severity=incident.severity,
+        countries=incident.countries,
+        cves=incident.cves,
+        is_claim=incident.is_claim,
+        sources=incident.source_count,
+        global_critical=incident.global_critical,
+    )
+
+
+async def opt_in_llm_summaries(session) -> None:
+    row = await session.get(RegionalSettings, 1)
+    row.publishing = {**row.publishing, "auto_llm_summary": True}
+    await session.flush()
 
 
 async def publications(session) -> list[RegionalPublication]:
@@ -194,6 +217,35 @@ async def test_backlog_before_enabling_and_alert_only_channels_are_skipped(sessi
     await session.commit()
     await run()
     assert route.call_count == 1
+
+
+# --------------------------------------------------------------------------- summaries
+
+
+@respx.mock
+async def test_unreviewed_posts_use_the_template_unless_approved_written_by_an_analyst_or_opted_in(session):
+    token = random_token()
+    await make_channel(session, token)
+    unreviewed = await make_incident(session, summary_uz="LLM matni: tekshirilmagan xulosa.", summary_source="llm")
+    await make_incident(session, summary_uz="Tahlilchi matni: tekshirilgan xulosa.", summary_source="analyst")
+    await make_incident(
+        session, summary_uz="LLM matni: tasdiqlangan xulosa.", summary_source="llm", publish_review="approved"
+    )
+    await set_publishing(session, True)
+    await session.commit()
+    route = mock_send(respx.mock, token)
+    await run()
+    texts = "\n".join(sent_texts(route))
+    assert route.call_count == 3
+    assert "tekshirilmagan xulosa" not in texts and template_for(unreviewed) in texts  # unreviewed: the template
+    assert "Tahlilchi matni: tekshirilgan xulosa." in texts  # an analyst's text: always
+    assert "LLM matni: tasdiqlangan xulosa." in texts  # approved by an analyst
+
+    await opt_in_llm_summaries(session)  # the admin opt-in: unreviewed posts may carry the LLM summary
+    await make_incident(session, summary_uz="LLM matni: avtomatik xulosa.", summary_source="llm")
+    await session.commit()
+    await run()
+    assert route.call_count == 4 and "LLM matni: avtomatik xulosa." in sent_texts(route)[-1]
 
 
 # --------------------------------------------------------------------------- retries
@@ -402,6 +454,33 @@ async def test_digest_counts_an_approval_as_activity_within_the_window(session):
     assert result["incidents"] == 1 and route.call_count == 1
     [row] = [r for r in await publications(session) if r.kind == "digest"]
     assert row.snapshot == {"incident_ids": [str(approved.id)]}
+
+
+@pytest.mark.parametrize(
+    ("mode", "llm_text_expected"), [("unreviewed", False), ("opt_in", True), ("approved", True), ("analyst", True)]
+)
+@respx.mock
+async def test_digest_summaries_follow_the_post_rule(session, mode, llm_text_expected):
+    token = random_token()
+    await make_channel(session, token)
+    extra = {"publish_review": "approved", "publish_reviewed_at": NOW - dt.timedelta(hours=4)}
+    incident = await make_incident(
+        session,
+        severity="medium",
+        last_seen=NOW - dt.timedelta(hours=3),
+        summary_uz="Kunlik xulosa matni.",
+        summary_source="analyst" if mode == "analyst" else "llm",
+        **(extra if mode == "approved" else {}),
+    )
+    await set_publishing(session, True)
+    if mode == "opt_in":
+        await opt_in_llm_summaries(session)
+    await session.commit()
+    route = mock_send(respx.mock, token)
+    assert (await digest.run_digest(now=NOW, sleep=no_sleep))["incidents"] == 1
+    [text] = sent_texts(route)
+    assert ("Kunlik xulosa matni." in text) is llm_text_expected
+    assert (template_for(incident)[:60] in text) is not llm_text_expected
 
 
 async def test_digest_does_nothing_while_publishing_is_off_or_empty(session):

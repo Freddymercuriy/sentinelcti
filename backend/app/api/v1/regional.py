@@ -849,8 +849,14 @@ async def _publish_state(session: AsyncSession, incident: RegionalIncident) -> t
     return publisher.decision_for(incident, facts, dict(row.publication_policy_by_reliability or {})), facts
 
 
-def _preview(incident: RegionalIncident, facts: publisher.IncidentFacts, decision: str, *, update: bool) -> str:
-    view = publisher.build_view(incident, facts, decision, update_post=update)
+def _preview(
+    incident: RegionalIncident, facts: publisher.IncidentFacts, decision: str, *, update: bool, auto_llm_summary: bool
+) -> str:
+    """The post an approval would publish (``as_approved``: an approved incident may carry its LLM summary, so the
+    analyst sees, and consents to, the exact text; they can replace it with ``edit-summary`` first)."""
+    view = publisher.build_view(
+        incident, facts, decision, auto_llm_summary=auto_llm_summary, update_post=update, as_approved=True
+    )
     return publish_render.visible_text(publish_render.render_post(view))
 
 
@@ -887,6 +893,7 @@ async def review_queue(
     ids = [r.id for r in rows]
     facts = await publisher.incident_facts(session, ids)
     telegram = await _telegram_incidents(session, ids)
+    auto_llm_summary = publisher.auto_llm_summary(await registry.get_settings_row(session))
     posted = set(
         (
             await session.execute(
@@ -913,7 +920,9 @@ async def review_queue(
                 victim_may_be_named=publish_policy.victim_may_be_named(
                     victim_disclosure="named", grades=grades, independent_families=incident.independent_source_count
                 ),
-                preview=_preview(incident, f, "review", update=incident.id in posted),
+                preview=_preview(
+                    incident, f, "review", update=incident.id in posted, auto_llm_summary=auto_llm_summary
+                ),
             )
         )
     return Page[ReviewItemOut](items=items, next_cursor=next_cursor)
@@ -1214,7 +1223,11 @@ def _settings_out(row: Any) -> SettingsOut:
             model=llm.get("model"),
             max_daily_calls=int(llm.get("max_daily_calls") or 500),
         ),
-        publishing=PublishingOut(enabled=publisher.enabled_since(row) is not None, enabled_at=_enabled_at(row)),
+        publishing=PublishingOut(
+            enabled=publisher.enabled_since(row) is not None,
+            enabled_at=_enabled_at(row),
+            auto_llm_summary=publisher.auto_llm_summary(row),
+        ),
         updated_by=row.updated_by,
         updated_at=row.updated_at,
     )
@@ -1297,16 +1310,24 @@ async def put_publishing(
     principal: Principal = Depends(require("regional:configure")),
 ) -> SettingsOut:
     """Turn publishing to the Telegram channel on or off (off by default). Switching it on records ``enabled_at``:
-    only incidents seen from then on are posted, so the backlog never floods the channel."""
+    only incidents seen from then on are posted, so the backlog never floods the channel. ``auto_llm_summary`` (off
+    by default; omitted or null keeps it) lets posts no analyst approved carry the LLM summary instead of the
+    template. Audited when either value changes."""
     row = await registry.get_settings_row(session)
     was = publisher.enabled_since(row) is not None
-    if body.enabled != was:
+    was_llm = publisher.auto_llm_summary(row)
+    llm = was_llm if body.auto_llm_summary is None else body.auto_llm_summary
+    pairs = (("enabled", was, body.enabled), ("auto_llm_summary", was_llm, llm))
+    changed = [name for name, old, new in pairs if old != new]
+    if changed:
         now = utcnow()
         current = publisher.publishing_settings(row)
         row.publishing = {
             **current,
             "enabled": body.enabled,
-            "enabled_at": now.isoformat() if body.enabled else current.get("enabled_at"),
+            # enabled_at moves only when publishing is switched on, not when the summary opt-in changes
+            "enabled_at": now.isoformat() if body.enabled and not was else current.get("enabled_at"),
+            "auto_llm_summary": llm,
         }
         row.updated_by = principal.user_id
         row.updated_at = now
@@ -1317,7 +1338,12 @@ async def put_publishing(
             actor=principal,
             target_type="regional_settings",
             target_id="1",
-            details={"enabled": body.enabled, "feed_channels": len(channels)},
+            details={
+                "enabled": body.enabled,
+                "auto_llm_summary": llm,
+                "changed": changed,
+                "feed_channels": len(channels),
+            },
         )
         await session.commit()
         await session.refresh(row)

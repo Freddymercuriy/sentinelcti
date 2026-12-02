@@ -331,17 +331,22 @@ daily digest. This is a **disclosure** of processed information to the public, s
 - **Victim disclosure.** A post never carries the incident title (it may contain the masked victim). It names the
   organisation only when **all** hold: `victim_disclosure = named` (only an analyst with `regional:review` can set
   it), and the incident has a reliability A–B source or at least two independent `source_family` values; otherwise
-  it says sector + country. An LLM summary that contains the claimed victim falls back to the template summary
-  when the victim may not be named. Residual risk: a summary could name an organisation that was not captured as
-  `claimed_victim`; summaries are masked text, analysts can replace them (`edit-summary`), and the native-speaker
-  review of the template wording is open.
+  it says sector + country. Any summary that contains the claimed victim falls back to the template summary when
+  the victim may not be named.
+- **No unreviewed LLM text (names, false claims).** A model summary of published text could name an organisation
+  that was not captured as `claimed_victim`, repeat a person's name, or present an attacker's claim as fact. So a
+  post or digest line that no analyst has approved carries the **template summary**, built only from structured
+  fields (category, severity, countries, CVE ids, claim flag, source count) and naming no one. The LLM summary is
+  used only after an analyst approves the publication (the review queue shows the exact text first, and the
+  analyst can replace it with `edit-summary`), when an analyst wrote the summary, or when an admin opts in with
+  `publishing.auto_llm_summary` (default **off**, audited `regional.settings.publishing`). Tested in
+  `test_regional_publish.py`.
 - **No personal data in posts.** Posts are built from masked incident fields only (`summary_uz`, category, sector,
   country, CVE ids, confidence, source counts) and at most one link: the stored source URL of the best-graded
   source (never an onion, ransomware.live or download URL, never a URL with credentials). URLs, IP addresses and
   domain names in the text are defanged. Contact data and identifiers are masked before storage, so they cannot
-  reach a post. Person names are not extracted, and the template summary names no one, but an LLM summary of
-  published text could repeat a public figure's name: a residual risk, mitigated by the post-validation of LLM
-  output and by analysts, who can replace any summary. Attacker claims are labelled as unverified claims.
+  reach a post. Person names are not extracted and the template summary names no one; an LLM summary reaches the
+  channel only as described above. Attacker claims are labelled as unverified claims.
 - **Human review where the risk is higher.** Telegram-sourced incidents are published only after an analyst
   approves them (never automatically, whatever the settings); attacker claims without corroboration and weakly
   graded sources need review; ransomware.live and onion sources are never published. Every approve, reject and
@@ -350,8 +355,8 @@ daily digest. This is a **disclosure** of processed information to the public, s
   what was disclosed and when); nothing is written to `alerts` or `notifications`.
 - **Secrets.** The bot token is a Vault-encrypted channel secret, loaded with `make load-secrets`; it is never
   returned, logged or audited, and it is masked in URLs and errors (`redact_url`, `sanitize_error`; tested).
-- Still open: DA-12, the native-speaker review of the Uzbek wording, and a DPO view on publishing claims about
-  named organisations (the default is sector + country).
+- Still open: DA-12, the native-speaker review of the Uzbek wording, a DPO view on publishing claims about named
+  organisations (the default is sector + country), and on whether `auto_llm_summary` may ever be switched on.
 
 ---
 

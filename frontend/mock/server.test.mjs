@@ -255,7 +255,13 @@ describe("mock API", () => {
       expect(on.publishing.enabled).toBe(true);
       expect(on.publishing.enabled_at).toBeTruthy();
       const off = await switchTo({ enabled: false }).then((r) => r.json());
-      expect(off.publishing).toEqual({ enabled: false, enabled_at: on.publishing.enabled_at });
+      expect(off.publishing).toEqual({ enabled: false, enabled_at: on.publishing.enabled_at, auto_llm_summary: false });
+      expect((await switchTo({ enabled: false, auto_llm_summary: "yes" })).status).toBe(422);
+      const llm = await switchTo({ enabled: false, auto_llm_summary: true }).then((r) => r.json());
+      expect(llm.publishing).toEqual({ enabled: false, enabled_at: on.publishing.enabled_at, auto_llm_summary: true });
+      const kept = await switchTo({ enabled: false }).then((r) => r.json());
+      expect(kept.publishing.auto_llm_summary).toBe(true);
+      await switchTo({ enabled: false, auto_llm_summary: false });
 
       const channel = (b) => post("/api/v1/channels", { type: "telegram", name: "Example feed", enabled: false, min_severity: "high", ...b }, token);
       expect((await channel({ config: { chat_id: "example", regional_feed: true }, secret: "123456789:AAbbCCddEEffGGhhIIjjKKllMMnn" })).status).toBe(422);

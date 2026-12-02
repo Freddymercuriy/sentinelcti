@@ -547,7 +547,8 @@ counters (CHECK ≥ 0), incremented by upsert. The daily cap counts `calls` of t
   is a channel `@username` or its `-100…` id; `regional_feed: true` marks the channel that receives Module 8 posts
   and digests (an alert-only Telegram channel leaves it false). The bot token is the Vault-encrypted channel secret.
 - `regional_settings.publishing` jsonb, default `{"enabled": false}`; switching it on (only through
-  `PUT /regional/settings/publishing`) records `enabled_at`, and only incidents seen from then on are posted.
+  `PUT /regional/settings/publishing`) records `enabled_at`, and only incidents seen from then on are posted. The
+  same endpoint sets `auto_llm_summary` (a missing key means false): LLM summaries in posts no analyst approved.
 - `regional_incidents` gains `publish_decision` (NULL until evaluated, then `auto`, `auto_labeled`, `review` or
   `never`, recomputed every minute for incidents seen in the last 72 h), `publish_review` (NULL, `approved`,
   `rejected`), `publish_review_note` ≤ 500, `publish_reviewed_by` (FK users SET NULL), `publish_reviewed_at`, and
@@ -593,7 +594,7 @@ E/F `review`), `thresholds` jsonb (`immediate_min_severity` `high`, `region_min_
 false, `daily_budget_usd` 0, `telegram_legal_ref` once allowed), `updated_by`, `updated_at`. Stage 2 adds
 `thresholds.region_borderline_score` (default half of `region_min_score`) and `llm.provider` (`ollama`),
 `llm.model` (NULL = `SENTINEL_REGIONAL_LLM_MODEL`) and `llm.max_daily_calls` (default 500, 1-20000). Stage 3 adds
-`publishing` (`enabled` false by default, `enabled_at` when last switched on).
+`publishing` (`enabled` false by default, `enabled_at` when last switched on, `auto_llm_summary` false by default).
 
 ### ip_country_ranges — P
 RIPE NCC delegated-extended ranges for the five countries only. `cidr` cidr PK, `country` CHECK, `source_date`

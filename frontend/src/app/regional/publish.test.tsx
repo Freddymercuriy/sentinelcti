@@ -32,7 +32,7 @@ const settings: RegionalSettings = {
   digest: { time: "09:00", timezone: "Asia/Tashkent", enabled: true },
   global_critical_enabled: true,
   llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null, provider: "ollama", model: null, max_daily_calls: 500 },
-  publishing: { enabled: false, enabled_at: null },
+  publishing: { enabled: false, enabled_at: null, auto_llm_summary: false },
   updated_by: null,
   updated_at: "2026-12-02T09:00:00+00:00",
 };
@@ -167,7 +167,7 @@ describe("publication review page", () => {
     const result = { incident_id: "inc-1", publish_decision: "review", publish_review: "rejected", victim_disclosure: "sector_only", summary_uz: "x", summary_source: "analyst", publishing_enabled: true, scheduled: "none" };
     const { wrap, fetchImpl } = setup(analyst, {
       "GET /regional/review": page([reviewItem]),
-      "GET /regional/settings": { ...settings, publishing: { enabled: true, enabled_at: "2026-12-02T09:00:00+00:00" } },
+      "GET /regional/settings": { ...settings, publishing: { enabled: true, enabled_at: "2026-12-02T09:00:00+00:00", auto_llm_summary: false } },
       "POST /regional/incidents/inc-1/reject": result,
       "POST /regional/incidents/inc-1/edit-summary": result,
     });
@@ -205,7 +205,7 @@ describe("publications page", () => {
 describe("settings publishing switch", () => {
   it("is off by default and turns on after confirmation", async () => {
     const user = userEvent.setup();
-    const on = { ...settings, publishing: { enabled: true, enabled_at: "2026-12-02T10:00:00+00:00" } };
+    const on = { ...settings, publishing: { enabled: true, enabled_at: "2026-12-02T10:00:00+00:00", auto_llm_summary: false } };
     const { wrap, fetchImpl } = setup(admin, {
       "GET /regional/settings": settings,
       "PUT /regional/settings/publishing": on,
@@ -218,6 +218,32 @@ describe("settings publishing switch", () => {
     await user.click(within(dialog).getByRole("button", { name: "Turn on" }));
     await waitFor(() => expect(callsTo(fetchImpl, "PUT", "/regional/settings/publishing")).toEqual([{ enabled: true }]));
     expect(await within(card).findByText("on")).toBeInTheDocument();
+  });
+
+  it("allows LLM summaries in automatic posts only after confirmation, and keeps unsaved settings edits", async () => {
+    const user = userEvent.setup();
+    const llmOn = { ...settings, publishing: { ...settings.publishing, auto_llm_summary: true } };
+    const { wrap, fetchImpl } = setup(admin, { "GET /regional/settings": settings, "PUT /regional/settings/publishing": llmOn });
+    wrap(<RegionalSettingsPage />);
+    const card = await screen.findByLabelText("Publishing");
+    const time = screen.getByLabelText("Digest time");
+    await user.clear(time);
+    await user.type(time, "10:30");
+    const box = within(card).getByRole("checkbox", { name: /Use LLM summaries in automatic posts \(off: template summary until an analyst approves\)/ });
+    expect(box).not.toBeChecked();
+    await user.click(box);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Use LLM summaries" }));
+    await waitFor(() => expect(callsTo(fetchImpl, "PUT", "/regional/settings/publishing")).toEqual([{ enabled: false, auto_llm_summary: true }]));
+    await waitFor(() => expect(box).toBeChecked());
+    expect(screen.getByLabelText("Digest time")).toHaveValue("10:30"); // the form below was not reset
+  });
+
+  it("is not shown without regional:configure", () => {
+    const { wrap } = setup(analyst, { "GET /regional/settings": settings });
+    wrap(<RegionalSettingsPage />);
+    expect(screen.queryByRole("checkbox", { name: /Use LLM summaries/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/not permitted/i)).toBeInTheDocument();
   });
 });
 

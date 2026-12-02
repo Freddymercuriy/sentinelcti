@@ -47,7 +47,14 @@ async def audit_rows(session, action: str) -> list[AuditLog]:
 
 
 async def test_review_queue_lists_only_review_decisions_with_a_preview(make_client, session):
-    queued = await seen_incident(session, connector="telegram_web", policy="auto", claimed_victim="Example Bank")
+    queued = await seen_incident(
+        session,
+        connector="telegram_web",
+        policy="auto",
+        claimed_victim="Example Bank",
+        summary_uz="LLM matni: navbatdagi xulosa.",
+        summary_source="llm",
+    )
     await seen_incident(session)  # auto: not in the queue
     await seen_incident(session, connector="ransomwarelive", policy="never")  # never: not in the queue
     await session.commit()
@@ -63,6 +70,8 @@ async def test_review_queue_lists_only_review_decisions_with_a_preview(make_clie
     assert item["pending_kind"] == "post" and item["claimed_victim"] == "Example Bank"
     assert "#UZ #ransomware" in item["preview"] and "Example Bank" not in item["preview"]
     assert "<b>" not in item["preview"]
+    # the preview is what an approval publishes: an approved incident may carry its LLM summary
+    assert "LLM matni: navbatdagi xulosa." in item["preview"]
 
 
 async def test_approve_reject_and_never(make_client, session):
@@ -171,7 +180,7 @@ async def test_publication_log(make_client, session):
 async def test_publishing_switch_is_off_by_default_admin_only_and_audited(make_client, session):
     analyst = await make_client("analyst")
     settings = (await analyst.get("/api/v1/regional/settings")).json()
-    assert settings["publishing"] == {"enabled": False, "enabled_at": None}
+    assert settings["publishing"] == {"enabled": False, "enabled_at": None, "auto_llm_summary": False}
     assert (await analyst.put("/api/v1/regional/settings/publishing", json={"enabled": True})).status_code == 403
     admin = await make_client("admin")
     assert (await admin.put("/api/v1/regional/settings/publishing", json={"enabled": "maybe"})).status_code == 422
@@ -183,6 +192,28 @@ async def test_publishing_switch_is_off_by_default_admin_only_and_audited(make_c
     assert resp.json()["publishing"]["enabled"] is False
     rows = await audit_rows(session, "regional.settings.publishing")
     assert [r.details["enabled"] for r in rows] == [True, False]
+
+    # the LLM-summary opt-in: off by default, admin only, kept when omitted, audited, never moves enabled_at
+    url = "/api/v1/regional/settings/publishing"
+    assert (await analyst.put(url, json={"enabled": False, "auto_llm_summary": True})).status_code == 403
+    assert (await admin.put(url, json={"enabled": False, "auto_llm_summary": "maybe"})).status_code == 422
+    enabled_at = (await admin.get("/api/v1/regional/settings")).json()["publishing"]["enabled_at"]
+    resp = await admin.put(url, json={"enabled": False, "auto_llm_summary": True})
+    assert resp.json()["publishing"] == {"enabled": False, "enabled_at": enabled_at, "auto_llm_summary": True}
+    resp = await admin.put(url, json={"enabled": True})
+    assert resp.json()["publishing"]["auto_llm_summary"] is True
+    enabled_at = resp.json()["publishing"]["enabled_at"]
+    resp = await admin.put(url, json={"enabled": True, "auto_llm_summary": None})  # null keeps it: no change
+    assert resp.json()["publishing"]["auto_llm_summary"] is True
+    resp = await admin.put(url, json={"enabled": True, "auto_llm_summary": False})
+    assert resp.json()["publishing"] == {"enabled": True, "enabled_at": enabled_at, "auto_llm_summary": False}
+    assert (await analyst.get("/api/v1/regional/settings")).json()["publishing"]["auto_llm_summary"] is False
+    rows = await audit_rows(session, "regional.settings.publishing")
+    assert [(r.details["changed"], r.details["auto_llm_summary"]) for r in rows[2:]] == [
+        (["auto_llm_summary"], True),
+        (["enabled"], True),
+        (["auto_llm_summary"], False),
+    ]
     # the full settings PUT never touches the switch
     body = {k: v for k, v in (await admin.get("/api/v1/regional/settings")).json().items()
             if k not in ("updated_by", "updated_at", "publishing")}  # fmt: skip

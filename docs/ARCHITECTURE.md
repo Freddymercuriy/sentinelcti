@@ -115,14 +115,16 @@ nothing is planned or sent. Nothing is written to `alerts` or `notifications`: t
 
 **Rendering.** Bot API HTML with `<b>`, `<i>` and `<a href>` only; all text is escaped (`&lt; &gt; &amp; &quot;`) and
 URLs, IPs and domains in it are defanged. A post has: severity emoji and category in Uzbek, countries, the Uzbek
-summary (`summary_uz`), "Tashkilot: <name>" only when the victim may be named (else sector + country), CVE ids,
+summary (`policy.use_stored_summary`: an analyst's summary always; the LLM summary only once an analyst approved the
+publication, or with the admin opt-in `publishing.auto_llm_summary`, default off; otherwise the template summary
+built from the structured fields, which names no one), "Tashkilot: <name>" only when the victim may be named (else sector + country), CVE ids,
 confidence and source counts, the claim / unverified labels, at most one link (the best-graded stored source URL,
 never onion, ransomware.live or download URLs) and hashtags (`#UZ #ransomware`, `#KEV`). The incident title is never
 posted. The 4096-character limit is checked on the visible text after entity parsing, counted in UTF-16 code units
 (conservative); the summary is shortened to fit. Uzbek wording awaits a native speaker's review.
 
 **Victim name.** Only when `victim_disclosure = named` (set by `regional:review`) **and** the incident has a
-reliability A-B source or ≥ 2 independent source families. An LLM summary that contains the claimed victim is
+reliability A-B source or ≥ 2 independent source families. Any summary that contains the claimed victim is
 replaced by the template summary when the name may not be shown.
 
 **Bot.** `TelegramChannel` checks the bot on save and on the channel test (`getMe`, `getChat` must be a channel, `getChatMember` must be

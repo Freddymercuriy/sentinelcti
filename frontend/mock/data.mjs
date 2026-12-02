@@ -636,7 +636,7 @@ export const REGIONAL_SETTINGS = {
   global_critical_enabled: true,
   llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null, provider: "ollama", model: null, max_daily_calls: 500 },
   // stage 3: nothing is published until an admin turns this on
-  publishing: { enabled: false, enabled_at: null },
+  publishing: { enabled: false, enabled_at: null, auto_llm_summary: false },
   updated_by: null,
   updated_at: iso(10 * D),
 };

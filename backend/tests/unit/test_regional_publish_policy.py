@@ -1,5 +1,6 @@
 """Publication policy (pure functions): the full reliability x claim x independent-sources matrix, the source rules
-(registry policy, settings matrix, Telegram cap, ransomware.live and onion lock) and the victim-naming rule."""
+(registry policy, settings matrix, Telegram cap, ransomware.live and onion lock), the victim-naming rule and which
+stored summary a post may carry."""
 
 from __future__ import annotations
 
@@ -127,3 +128,19 @@ def test_victim_is_named_only_with_named_disclosure_and_strong_evidence(disclosu
         policy.victim_may_be_named(victim_disclosure=disclosure, grades=grades, independent_families=families)
         is expected
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "approved", "opt_in", "expected"),
+    [
+        ("analyst", False, False, True),  # a person wrote it
+        ("llm", False, False, False),  # unreviewed: the template, by default
+        ("llm", True, False, True),  # an analyst approved the publication
+        ("llm", False, True, True),  # the admin opt-in
+        ("template", True, True, False),  # rebuilt from the structured fields
+        (None, True, True, False),
+        ("unknown", True, True, False),
+    ],
+)
+def test_llm_summaries_need_a_review_or_the_opt_in(source, approved, opt_in, expected):
+    assert policy.use_stored_summary(source, approved=approved, auto_llm_summary=opt_in) is expected

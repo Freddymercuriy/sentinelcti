@@ -146,9 +146,10 @@ async def plan_digest(session: AsyncSession, now: dt.datetime) -> dict[str, Any]
 
 
 async def render_digest_for(
-    session: AsyncSession, pub: RegionalPublication, by_reliability: dict[str, str]
+    session: AsyncSession, pub: RegionalPublication, by_reliability: dict[str, str], *, auto_llm_summary: bool
 ) -> str | None:
-    """Digest text from the incidents recorded in the row (still publishable ones only; ``None`` if none left)."""
+    """Digest text from the incidents recorded in the row (still publishable ones only; ``None`` if none left). The
+    summaries follow the post rule (``policy.use_stored_summary``): an unreviewed LLM summary only with the opt-in."""
     ids = []
     for raw in (pub.snapshot or {}).get("incident_ids") or []:
         try:
@@ -172,7 +173,7 @@ async def render_digest_for(
         decision = sender.decision_for(incident, facts[incident.id], by_reliability)
         if not sender.publishable(incident, facts[incident.id], decision):
             continue
-        view = sender.build_view(incident, facts[incident.id], decision)
+        view = sender.build_view(incident, facts[incident.id], decision, auto_llm_summary=auto_llm_summary)
         entries.append(
             render.DigestEntry(
                 severity=incident.severity,

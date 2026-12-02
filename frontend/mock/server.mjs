@@ -877,12 +877,16 @@ route("GET", `${V}/regional/publications`, "regional:read", (_p, q) => {
   return paginate(l, q);
 });
 route("PUT", `${V}/regional/settings/publishing`, "regional:configure", (_p, _q, b) => {
-  ensureKeys(b, ["enabled"]);
+  ensureKeys(b, ["enabled", "auto_llm_summary"]);
   if (typeof b.enabled !== "boolean") v422(["body", "enabled"], "Input should be a valid boolean", "bool_type");
+  if (b.auto_llm_summary != null && typeof b.auto_llm_summary !== "boolean") v422(["body", "auto_llm_summary"], "Input should be a valid boolean", "bool_type");
   const cur = DB.REGIONAL_SETTINGS.publishing;
-  if (b.enabled !== cur.enabled) {
-    DB.REGIONAL_SETTINGS.publishing = { enabled: b.enabled, enabled_at: b.enabled ? new Date().toISOString() : cur.enabled_at };
-    audit("regional.settings.publishing", "regional_settings", "1", { enabled: b.enabled });
+  const llm = b.auto_llm_summary ?? cur.auto_llm_summary;
+  const changed = [b.enabled !== cur.enabled ? "enabled" : null, llm !== cur.auto_llm_summary ? "auto_llm_summary" : null].filter(Boolean);
+  if (changed.length) {
+    // enabled_at moves only when publishing is switched on
+    DB.REGIONAL_SETTINGS.publishing = { enabled: b.enabled, enabled_at: b.enabled && !cur.enabled ? new Date().toISOString() : cur.enabled_at, auto_llm_summary: llm };
+    audit("regional.settings.publishing", "regional_settings", "1", { enabled: b.enabled, auto_llm_summary: llm, changed });
   }
   return DB.REGIONAL_SETTINGS;
 });

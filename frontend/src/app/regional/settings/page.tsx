@@ -20,6 +20,8 @@ import {
   type PublicationPolicy,
   type RegionalLlmProvider,
   type RegionalLlmStatus,
+  type RegionalPublishing,
+  type RegionalPublishingInput,
   type RegionalSettings,
   type RegionalSettingsInput,
   type RegionalTelegramStatus,
@@ -133,11 +135,29 @@ function TelegramStatusCard({ status, error, onRefresh, loading }: { status: Reg
   );
 }
 
-function PublishingCard({ settings, onSaved }: { settings: RegionalSettings; onSaved: (s: RegionalSettings) => void }) {
+// Keeps its own state: saving here must not reset unsaved edits in the settings form below.
+function PublishingCard({ initial }: { initial: RegionalPublishing }) {
   const { client } = useAuth();
   const { attempt, busy } = useAction();
   const confirm = useConfirm();
-  const enabled = settings.publishing?.enabled ?? false;
+  const [publishing, setPublishing] = useState<RegionalPublishing>(initial);
+  const enabled = publishing.enabled;
+  const save = async (key: string, body: RegionalPublishingInput, message: string) => {
+    const saved = await attempt(key, () => client.put<RegionalSettings>("/regional/settings/publishing", body), message);
+    if (saved) setPublishing(saved.publishing);
+  };
+  const setLlmSummaries = async (on: boolean) => {
+    if (on) {
+      const ok = await confirm({
+        title: "Use LLM summaries in automatic posts?",
+        body: "Posts that no analyst approved will carry the local LLM's summary instead of the template. A model summary of published text can repeat a name or overstate a claim; with this off, analysts see and approve it first.",
+        confirmLabel: "Use LLM summaries",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    await save("llm", { enabled, auto_llm_summary: on }, on ? "LLM summaries allowed in automatic posts" : "Automatic posts use the template summary");
+  };
   const toggle = async () => {
     const ok = await confirm(
       enabled
@@ -150,8 +170,7 @@ function PublishingCard({ settings, onSaved }: { settings: RegionalSettings; onS
           },
     );
     if (!ok) return;
-    const saved = await attempt("publishing", () => client.put<RegionalSettings>("/regional/settings/publishing", { enabled: !enabled }), enabled ? "Publishing turned off" : "Publishing turned on");
-    if (saved) onSaved(saved);
+    await save("publishing", { enabled: !enabled }, enabled ? "Publishing turned off" : "Publishing turned on");
   };
   return (
     <Section title="Publishing to Telegram">
@@ -160,13 +179,17 @@ function PublishingCard({ settings, onSaved }: { settings: RegionalSettings; onS
           <Badge className={enabled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-line text-muted"}>{enabled ? "on" : "off"}</Badge>
           <span className="text-sm">
             {enabled
-              ? `Publishing since ${settings.publishing.enabled_at ? formatDateTime(settings.publishing.enabled_at) : "—"}`
+              ? `Publishing since ${publishing.enabled_at ? formatDateTime(publishing.enabled_at) : "—"}`
               : "Nothing is published. The policy is still computed and the review queue works."}
           </span>
-          <Button className="ml-auto" variant={enabled ? "secondary" : "primary"} busy={busy === "publishing"} onClick={() => void toggle()}>
+          <Button className="ml-auto" variant={enabled ? "secondary" : "primary"} busy={busy === "publishing"} disabled={busy !== null} onClick={() => void toggle()}>
             {enabled ? "Turn publishing off" : "Turn publishing on"}
           </Button>
         </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={publishing.auto_llm_summary ?? false} disabled={busy !== null} onChange={(e) => void setLlmSummaries(e.target.checked)} />
+          Use LLM summaries in automatic posts (off: template summary until an analyst approves)
+        </label>
         <p className="text-xs text-muted">
           Posts go to enabled <code>telegram</code> channels marked as the regional feed (Channels page). Set the bot up with{" "}
           <code>make load-secrets</code>, enable the channel, and run <code>make regional-smoke CONFIRM=yes</code> before turning this on.
@@ -209,7 +232,7 @@ export default function RegionalSettingsPage() {
   return (
     <div className="space-y-4">
       <PageHeader title="Regional settings" description={`Last changed ${formatDateTime(settings.data.updated_at)}`} />
-      <PublishingCard settings={settings.data} onSaved={(saved) => settings.setData(saved)} />
+      <PublishingCard initial={settings.data.publishing} />
       <Section title="Publication policy by source reliability">
         <div className="grid grid-cols-3 gap-3 md:grid-cols-6">
           {RELIABILITIES.map((r) => (

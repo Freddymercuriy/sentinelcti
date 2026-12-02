@@ -561,12 +561,15 @@ class LlmSettingsOut(BaseModel):
 class PublishingOut(BaseModel):
     enabled: bool
     enabled_at: dt.datetime | None = None
+    auto_llm_summary: bool = False
 
 
 class PublishingIn(_Body):
-    """``PUT /regional/settings/publishing``: the publishing switch (off by default; audited)."""
+    """``PUT /regional/settings/publishing``: the publishing switch (off by default; audited) and the opt-in for LLM
+    summaries in posts no analyst approved (``auto_llm_summary``, off by default; ``None`` keeps the current value)."""
 
     enabled: bool
+    auto_llm_summary: bool | None = None
 
 
 class SettingsOut(BaseModel):

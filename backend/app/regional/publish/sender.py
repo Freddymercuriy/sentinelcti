@@ -100,6 +100,11 @@ def activity_at(incident: RegionalIncident) -> dt.datetime:
     return last
 
 
+def auto_llm_summary(row: Any) -> bool:
+    """Admin opt-in ``publishing.auto_llm_summary`` (missing = off): LLM summaries in posts no analyst approved."""
+    return publishing_settings(row).get("auto_llm_summary") is True
+
+
 def immediate_floor(row: Any) -> int:
     value = (row.thresholds or {}).get("immediate_min_severity") or "high"
     return SEVERITY_RANK.get(str(value), SEVERITY_RANK["high"])
@@ -217,8 +222,16 @@ def source_url(facts: IncidentFacts) -> str | None:
 
 
 def build_view(
-    incident: RegionalIncident, facts: IncidentFacts, decision: str, *, update_post: bool = False
+    incident: RegionalIncident,
+    facts: IncidentFacts,
+    decision: str,
+    *,
+    auto_llm_summary: bool,
+    update_post: bool = False,
+    as_approved: bool = False,
 ) -> render.PostView:
+    """The post's content. ``auto_llm_summary`` is the admin opt-in from the settings (every caller passes it);
+    ``as_approved`` renders what an analyst's approval would publish (the review-queue preview)."""
     grades = [s.reliability for s in facts.sources.values()]
     if incident.global_critical:
         grades.append("A")  # CISA KEV
@@ -228,7 +241,10 @@ def build_view(
         independent_families=incident.independent_source_count,
     )
     victim = incident.claimed_victim if named and incident.claimed_victim else None
-    summary = incident.summary_uz
+    use_summary = policy.use_stored_summary(
+        incident.summary_source, approved=as_approved or approved(incident), auto_llm_summary=auto_llm_summary
+    )
+    summary = incident.summary_uz if use_summary else None  # None: the template summary
     if not victim and incident.claimed_victim and summary and incident.claimed_victim.casefold() in summary.casefold():
         summary = None  # the summary names a victim that may not be named: fall back to the template
     return render.PostView(
@@ -445,7 +461,7 @@ async def _render(session: AsyncSession, pub: RegionalPublication, settings_row:
     if pub.kind == "digest":
         from app.regional.publish.digest import render_digest_for
 
-        return await render_digest_for(session, pub, by_reliability)
+        return await render_digest_for(session, pub, by_reliability, auto_llm_summary=auto_llm_summary(settings_row))
     if pub.incident_id is None:
         return None
     incident = await session.get(RegionalIncident, pub.incident_id)
@@ -457,7 +473,10 @@ async def _render(session: AsyncSession, pub: RegionalPublication, settings_row:
         return None
     pub.decision = decision
     pub.snapshot = snapshot(incident)
-    return render.render_post(build_view(incident, facts, decision, update_post=pub.kind == "update"))
+    view = build_view(
+        incident, facts, decision, auto_llm_summary=auto_llm_summary(settings_row), update_post=pub.kind == "update"
+    )
+    return render.render_post(view)
 
 
 async def deliver(

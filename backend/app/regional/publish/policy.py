@@ -118,3 +118,20 @@ def victim_may_be_named(*, victim_disclosure: str, grades: Iterable[str | None],
     if victim_disclosure != "named":
         return False
     return any(g in ("A", "B") for g in grades) or independent_families >= 2
+
+
+def use_stored_summary(summary_source: str | None, *, approved: bool, auto_llm_summary: bool) -> bool:
+    """Whether a post may carry the incident's stored ``summary_uz``; otherwise it gets the template summary, rebuilt
+    from the structured fields (category, severity, countries, CVEs, claim flag, source count), which names no one.
+
+    * ``analyst``: always (a person wrote or edited it).
+    * ``llm``: only after an analyst approved the publication, or with the admin opt-in
+      ``regional_settings.publishing.auto_llm_summary`` (default off). An LLM summary of published text may repeat an
+      organisation's or a person's name or overstate an attacker's claim, so no unreviewed post carries one by default.
+    * ``template``, unknown or none: the template, rebuilt (the stored copy may be stale).
+    """
+    if summary_source == "analyst":
+        return True
+    if summary_source == "llm":
+        return approved or auto_llm_summary
+    return False

@@ -1788,9 +1788,16 @@ want. This is the only command that posts by hand; the tests never contact Teleg
 backlog is never flooded into the channel. Turning it off stops all sending at once; queued posts wait and are
 dropped if not sent within 24 hours of being planned.
 
+Below the switch, "Use LLM summaries in automatic posts" stays **off** by default: a post or digest line that no
+analyst approved carries the template summary (category, severity, countries, CVEs, claim flag, source count),
+never the local LLM's text, which could repeat a name or overstate a claim. Approved incidents and summaries an
+analyst wrote are posted as reviewed. Turning the option on (with a confirmation; audited) lets automatic posts
+carry the LLM summary; leave it off unless the owner decides otherwise (DPIA §8).
+
 **Daily work.**
 - Regional → Publication review (`regional:review`): incidents that need a decision (Telegram sources, uncorroborated
-  claims, weak sources), with a plain-text preview of the post. Approve (optionally name the victim, offered only
+  claims, weak sources), with a plain-text preview of the post as it will go out once approved (including the LLM
+  summary, which approval allows). Approve (optionally name the victim, offered only
   when the sources allow it), Reject, or Edit summary (the Uzbek text is masked and kept as the analyst's).
 - Regional → Publications (`regional:read`): every post, update (a reply to the original post) and digest, with
   status, attempts, Telegram message ids and sanitized errors. `dead` means it failed `MAX_ATTEMPTS` times.
