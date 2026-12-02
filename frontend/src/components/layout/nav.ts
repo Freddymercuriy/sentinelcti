@@ -1,0 +1,53 @@
+import type { Permission } from "@/lib/permissions";
+
+export interface NavItem {
+  href: string;
+  label: string;
+  perm: Permission;
+  icon: string;
+}
+export interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+export const NAV: NavGroup[] = [
+  {
+    label: "Overview",
+    items: [
+      { href: "/", label: "Dashboard", perm: "dashboard:read", icon: "▦" },
+      { href: "/alerts", label: "Alerts", perm: "alerts:read", icon: "◆" },
+    ],
+  },
+  {
+    label: "Intelligence",
+    items: [
+      { href: "/iocs", label: "IOCs", perm: "iocs:read", icon: "◎" },
+      { href: "/vulnerabilities", label: "Vulnerabilities", perm: "vulns:read", icon: "⚑" },
+      { href: "/feeds", label: "Feeds", perm: "feeds:read", icon: "≋" },
+    ],
+  },
+  { label: "Exposure", items: [{ href: "/exposures", label: "Exposures", perm: "exposures:read", icon: "⚠" }] },
+  {
+    label: "Automation",
+    items: [
+      { href: "/rules", label: "Rules", perm: "rules:read", icon: "⚙" },
+      { href: "/channels", label: "Channels", perm: "channels:read", icon: "➶" },
+      { href: "/reports", label: "Reports", perm: "reports:read", icon: "▤" },
+    ],
+  },
+  { label: "Inventory", items: [{ href: "/assets", label: "Assets", perm: "assets:read", icon: "▣" }] },
+  {
+    label: "Admin",
+    items: [
+      { href: "/admin/integrations", label: "Integrations", perm: "integrations:read", icon: "⌘" },
+      { href: "/admin/audit", label: "Audit log", perm: "audit:read", icon: "☰" },
+      { href: "/admin/privacy", label: "Privacy", perm: "privacy:read", icon: "⚖" },
+      { href: "/admin/users", label: "Users", perm: "users:read", icon: "☺" },
+    ],
+  },
+];
+
+export function isActive(pathname: string, href: string): boolean {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}

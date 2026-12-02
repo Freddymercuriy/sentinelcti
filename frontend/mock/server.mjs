@@ -1,0 +1,993 @@
+// SentinelCTI mock API: dependency-free Node HTTP server implementing every endpoint in docs/API.md.
+//   MOCK_ROLE=admin|analyst|viewer (default admin) drives /api/auth/me permissions and 403s.
+//   Unsafe methods require X-CSRF-Token (403 csrf_failed). Lists use opaque keyset-style cursors.
+//   GET /api/v1/stream emits a synthetic alert every few seconds.
+import http from "node:http";
+import { createHash, randomBytes } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import * as DB from "./data.mjs";
+
+const { NOW, iso, D, H, uuid, sevFromScore } = DB;
+
+const ALL = ["admin", "analyst", "viewer", "service_reader"];
+const AN = ["admin", "analyst"];
+const ANV = ["admin", "analyst", "viewer"];
+const AD = ["admin"];
+export const PERMISSIONS = {
+  "iocs:read": ALL, "iocs:write": AN, "iocs:export": ["admin", "analyst", "service_reader"], "allowlist:write": AN,
+  "vulns:read": ANV, "vulns:write": AN, "feeds:read": ANV, "feeds:run": AN, "feeds:configure": AD, "attack:read": ANV,
+  "assets:read": ANV, "assets:write": AD, "integrations:read": AD, "integrations:write": AD,
+  "exposures:read": ANV, "exposures:read_pii": AN, "exposures:read_sensitive": AD, "exposures:workflow": AN,
+  "exposures:reset": AN, "exposures:reset_bulk": AD, "exposures:accept_risk": AD, "exposures:check": AN,
+  "alerts:read": ALL, "alerts:write": AN, "rules:read": ANV, "rules:write": AN, "channels:read": AN, "channels:write": AD,
+  "reports:read": ANV, "reports:write": AN, "dashboard:read": ANV,
+  "audit:read": AD, "audit:verify": AD, "privacy:read": AD, "retention:write": AD, "users:read": AN,
+};
+const permsFor = (role) => Object.keys(PERMISSIONS).filter((p) => PERMISSIONS[p].includes(role)).sort();
+
+class HttpError extends Error {
+  constructor(status, code, message, details, headers) {
+    super(message);
+    Object.assign(this, { status, code, details, headers });
+  }
+}
+const fail = (status, code, message, details, headers) => {
+  throw new HttpError(status, code, message, details, headers);
+};
+const notFound = (what = "Resource") => fail(404, "not_found", `${what} not found`);
+const v422 = (loc, msg, type = "value_error") => fail(422, "validation_error", "Request validation failed", [{ loc, msg, type }]);
+
+// ---------- helpers ----------
+function paginate(list, q) {
+  const limit = q.limit === undefined ? 50 : Number(q.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) v422(["query", "limit"], "Input should be between 1 and 200", "less_than_equal");
+  let offset = 0;
+  if (q.cursor) {
+    try {
+      offset = JSON.parse(Buffer.from(q.cursor, "base64url").toString()).o;
+      if (!Number.isInteger(offset) || offset < 0) throw new Error();
+    } catch {
+      fail(422, "invalid_cursor", "Invalid pagination cursor");
+    }
+  }
+  const items = list.slice(offset, offset + limit);
+  const next = offset + limit < list.length ? Buffer.from(JSON.stringify({ o: offset + limit })).toString("base64url") : null;
+  return { items, next_cursor: next };
+}
+const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith("_")));
+const pickKeys = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+const byDesc = (k) => (a, b) => (a[k] < b[k] ? 1 : a[k] > b[k] ? -1 : 0);
+const bool = (v) => (v === undefined ? undefined : ["true", "1", "yes", "on"].includes(String(v).toLowerCase()));
+const ensureKeys = (body, allowed, base = ["body"]) => {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) v422(base, "Input should be an object", "model_type");
+  for (const k of Object.keys(body)) if (!allowed.includes(k)) v422([...base, k], "Extra inputs are not permitted", "extra_forbidden");
+};
+const requireStr = (body, key, min = 1, max = 1000) => {
+  const v = body[key];
+  if (typeof v !== "string" || v.trim().length < min || v.length > max) v422(["body", key], `String should have between ${min} and ${max} characters`, "string_too_short");
+  return v.trim();
+};
+
+// ---------- state ----------
+const S = {
+  role: process.env.MOCK_ROLE && ALL.includes(process.env.MOCK_ROLE) ? process.env.MOCK_ROLE : "admin",
+  csrf: randomBytes(18).toString("base64url"),
+  loggedIn: true,
+  sessionStart: Date.now(),
+};
+const ME = () => {
+  const u = { admin: DB.USERS[0], analyst: DB.USERS[1], viewer: DB.USERS[3], service_reader: DB.USERS[3] }[S.role];
+  return {
+    user: { id: u.id, kind: "user", display_name: u.display_name, email: u.email },
+    roles: [S.role],
+    permissions: permsFor(S.role),
+    csrf_token: S.csrf,
+    session_expires_at: new Date(S.sessionStart + 8 * H).toISOString().replace(/\.\d{3}Z$/, "+00:00"),
+    idle_timeout_seconds: 1800,
+  };
+};
+const can = (p) => PERMISSIONS[p]?.includes(S.role);
+let auditSeq = DB.AUDIT.length;
+function audit(action, target_type, target_id, details = {}, outcome = "success") {
+  const prev = DB.AUDIT[DB.AUDIT.length - 1]?.hash ?? "0".repeat(64);
+  const u = ME().user;
+  const row = { id: ++auditSeq, ts: new Date().toISOString(), actor_type: "user", actor_id: u.id, actor_display: u.display_name, action, target_type, target_id, outcome, ip: "192.0.2.150", user_agent: "mock", request_id: randomBytes(8).toString("hex"), details };
+  const full = { ...row, hash: createHash("sha256").update(prev + JSON.stringify(row)).digest("hex"), prev_hash: prev };
+  DB.AUDIT.push(full);
+  return full;
+}
+
+// ---------- shapes ----------
+const ALERT_SUMMARY_KEYS = ["id", "title", "severity", "risk_score", "status", "event_type", "rule", "asset", "attack_techniques", "tags", "occurrences", "first_seen_at", "last_seen_at", "assignee", "created_at"];
+const alertSummary = (a) => pickKeys(a, ALERT_SUMMARY_KEYS);
+const IOC_SUMMARY_KEYS = ["id", "type", "value", "status", "confidence", "tlp", "first_seen", "last_seen", "expires_at", "sources", "source_count", "tags", "threat_types", "malware_families", "attack_techniques"];
+const iocDetail = (i) => ({ ...pickKeys(i, IOC_SUMMARY_KEYS), base_confidence: i.base_confidence, ttl_seconds: i.ttl_seconds, attributes: Object.fromEntries(Object.entries(i.attributes).filter(([, v]) => v !== undefined)), stix: DB.stixFor(i), sightings: DB.sightingsFor(i) });
+const VULN_SUMMARY_KEYS = ["cve_id", "description", "cvss_score", "cvss_severity", "cvss_version", "kev", "kev_date_added", "kev_due_date", "kev_ransomware", "published", "last_modified"];
+const openMatches = (cve) => DB.MATCHES.filter((m) => m.cve_id === cve && m.status === "open").length;
+const vulnSummary = (v) => ({ ...pickKeys(v, VULN_SUMMARY_KEYS), description: v.description && v.description.length > 300 ? v.description.slice(0, 299) + "…" : v.description, open_matches: openMatches(v.cve_id) });
+const matchOut = (m) => { const { cve_id: _c, ...rest } = m; return rest; };
+const RESTRICTED = { name: "restricted", title: "Sensitive breach (restricted)", domain: null, breach_date: null, added_date: null, pwn_count: 0, data_classes: [], is_verified: false, is_sensitive: true, is_stealer_log: false, description: null };
+const breachFor = (name) => {
+  const b = DB.BREACHES.find((x) => x.name === name);
+  return b.is_sensitive && !can("exposures:read_sensitive") ? RESTRICTED : b;
+};
+const exposureOut = (e) => ({
+  id: e.id, email: can("exposures:read_pii") ? e.email : e.email_masked, email_masked: e.email_masked, asset: e.asset, breach: breachFor(e.breach_name),
+  status: e.status, severity: e.severity, risk_score: e.risk_score, first_detected_at: e.first_detected_at, assignee_id: e.assignee_id,
+  reset_provider: e.reset_provider, reset_ref: e.reset_ref, reset_requested_at: e.reset_requested_at, reset_completed_at: e.reset_completed_at,
+  accepted_until: e.accepted_until, closed_at: e.closed_at,
+});
+function feedOut(f) {
+  const runs = DB.FEED_RUNS[f.key];
+  const last = runs[0] ?? null;
+  const lastSuccess = runs.find((r) => r.status === "success" || r.status === "partial");
+  const status = !f.enabled ? "disabled" : f.requires_key && !f.has_key ? "missing_key" : !last ? "never_run" : f.consecutive_failures > 0 ? "failing" : "ok";
+  return { ...f, last_run_at: last?.started_at ?? null, last_success_at: lastSuccess?.finished_at ?? null, status, last_run: last };
+}
+
+// ---------- rules: schema + evaluation ----------
+const ENUMS = { IocType: ["ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256"], Tlp: ["clear", "green", "amber", "amber+strict", "red"], Env: ["prod", "staging", "dev", "corp"], AssetType: ["domain", "hostname", "ipv4", "ipv6", "cidr", "application", "brand"], Feed: ["nvd", "cisa_kev", "urlhaus", "malwarebazaar", "threatfox", "otx", "misp"] };
+const F = (name, type, label, e) => ({ name, type, label, ...(e ? { enum: e } : {}) });
+const G = {
+  IOC: [F("ioc.type", "enum", "Indicator type", ENUMS.IocType), F("ioc.value", "string", "Indicator value"), F("ioc.confidence", "number", "Confidence (0-100)"), F("ioc.sources", "string_list", "Reporting feeds"), F("ioc.tags", "string_list", "Tags"), F("ioc.threat_types", "string_list", "Threat types"), F("ioc.malware_families", "string_list", "Malware families"), F("ioc.tlp", "enum", "TLP", ENUMS.Tlp), F("ioc.attack_techniques", "string_list", "ATT&CK techniques")],
+  VULN: [F("cve.id", "string", "CVE id"), F("cve.cvss", "number", "CVSS base score (0-10)"), F("cve.severity", "enum", "CVSS severity", ["none", "low", "medium", "high", "critical"]), F("cve.kev", "boolean", "Listed in CISA KEV"), F("cve.ransomware", "boolean", "Known ransomware campaign use (KEV)"), F("cve.vendor", "string_list", "Vendors"), F("cve.product", "string_list", "Products"), F("cve.cwe", "string_list", "CWE ids")],
+  KEV: [F("cve.kev_name", "string", "KEV vulnerability name")],
+  VULN_MATCH: [F("match.type", "enum", "Asset match type", ["cpe", "vendor_product", "manual"])],
+  EXPOSURE: [F("breach.name", "string", "Breach name"), F("breach.data_classes", "string_list", "Compromised data classes"), F("breach.is_sensitive", "boolean", "Sensitive breach"), F("breach.is_verified", "boolean", "Verified breach"), F("breach.is_stealer_log", "boolean", "Stealer-log breach"), F("breach.added_days_ago", "number", "Days since the breach was added")],
+  FEED: [F("feed.source_key", "enum", "Feed", ENUMS.Feed), F("feed.consecutive_failures", "number", "Consecutive failures"), F("feed.error", "string", "Last error")],
+  ASSET: [F("asset.criticality", "number", "Asset criticality (1-5)"), F("asset.internet_facing", "boolean", "Internet-facing asset"), F("asset.environment", "enum", "Asset environment", ENUMS.Env), F("asset.type", "enum", "Asset type", ENUMS.AssetType), F("asset.tags", "string_list", "Asset tags")],
+  RISK: [F("risk_score", "number", "Risk score (0-100)"), F("severity", "enum", "Severity", ["info", "low", "medium", "high", "critical"])],
+};
+export const RULE_SCHEMA = {
+  event_types: [
+    ["ioc.created", "New indicator ingested"], ["ioc.asset_match", "Indicator matches an organization asset"], ["vuln.created", "New vulnerability published"],
+    ["vuln.kev_added", "Vulnerability added to the CISA KEV catalog"], ["vuln.asset_match", "Vulnerability affects an organization asset"],
+    ["exposure.detected", "Credential exposure detected"], ["feed.failed", "Feed run failed"],
+  ].map(([id, label]) => ({ id, label })),
+  fields: {
+    "ioc.created": [...G.IOC, ...G.RISK], "ioc.asset_match": [...G.IOC, ...G.ASSET, ...G.RISK], "vuln.created": [...G.VULN, ...G.RISK],
+    "vuln.kev_added": [...G.VULN, ...G.KEV, ...G.RISK], "vuln.asset_match": [...G.VULN, ...G.VULN_MATCH, ...G.ASSET, ...G.RISK],
+    "exposure.detected": [...G.EXPOSURE, ...G.ASSET, ...G.RISK], "feed.failed": [...G.FEED, ...G.RISK],
+  },
+  operators: { number: ["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "exists"], string: ["eq", "ne", "in", "not_in", "contains", "starts_with", "exists"], boolean: ["eq", "ne", "exists"], string_list: ["contains", "in", "not_in", "starts_with", "exists"], enum: ["eq", "ne", "in", "not_in", "exists"] },
+};
+const PAYLOAD_MAP = {
+  "ioc.type": "type", "ioc.value": "value", "ioc.confidence": "confidence", "ioc.sources": "sources", "ioc.tags": "tags", "ioc.threat_types": "threat_types", "ioc.malware_families": "malware_families", "ioc.tlp": "tlp", "ioc.attack_techniques": "attack_techniques",
+  "cve.id": "cve_id", "cve.cvss": "cvss_score", "cve.severity": "cvss_severity", "cve.kev": "kev", "cve.vendor": "vendors", "cve.product": "products", "cve.cwe": "cwe_ids", "cve.kev_name": "kev_name", "match.type": "match_type",
+  "breach.name": "breach_name", "breach.data_classes": "data_classes", "breach.is_sensitive": "is_sensitive", "breach.is_verified": "is_verified", "breach.is_stealer_log": "is_stealer_log", "breach.added_days_ago": "breach_added_days_ago",
+  "feed.source_key": "source_key", "feed.consecutive_failures": "consecutive_failures", "feed.error": "error",
+};
+function validateConditions(c, fields, path = "$", loc = ["body", "conditions"], depth = 1, errs = []) {
+  const push = (msg, type) => errs.push({ loc, msg, type, path });
+  if (depth > 5) { push("conditions nested too deeply", "max_depth"); return errs; }
+  if (!c || typeof c !== "object" || Array.isArray(c)) { push("invalid condition", "invalid_shape"); return errs; }
+  if (Object.keys(c).length === 0) { if (depth > 1) push("empty condition", "empty_condition"); return errs; }
+  for (const g of ["all", "any"]) if (g in c) {
+    if (!Array.isArray(c[g]) || c[g].length === 0) push("group must not be empty", "empty_group");
+    else c[g].forEach((x, i) => validateConditions(x, fields, `${path}.${g}[${i}]`, [...loc, g, i], depth + 1, errs));
+    return errs;
+  }
+  if ("not" in c) return validateConditions(c.not, fields, `${path}.not`, [...loc, "not"], depth + 1, errs);
+  const f = fields.find((x) => x.name === c.field);
+  if (!f) { push(`unknown field ${c.field}`, "unknown_field"); return errs; }
+  if (!RULE_SCHEMA.operators[f.type].includes(c.op)) { push(`operator ${c.op} not allowed for ${f.type}`, "operator_not_allowed"); return errs; }
+  if (["in", "not_in"].includes(c.op) && (!Array.isArray(c.value) || c.value.length === 0)) push("list must not be empty", "empty_list");
+  if (f.type === "enum" && c.op !== "exists") for (const v of [].concat(c.value)) if (!f.enum.includes(v)) push(`invalid value ${v}`, "invalid_enum_value");
+  return errs;
+}
+function evaluate(c, ctx, reasons) {
+  if (!c || Object.keys(c).length === 0) return true;
+  if (c.all) return c.all.map((x) => evaluate(x, ctx, reasons)).every(Boolean);
+  if (c.any) return c.any.map((x) => evaluate(x, ctx, reasons)).some(Boolean);
+  if ("not" in c) return !evaluate(c.not, ctx, reasons);
+  const has = Object.prototype.hasOwnProperty.call(ctx, c.field) && ctx[c.field] !== null && ctx[c.field] !== undefined;
+  const actual = ctx[c.field];
+  const v = c.value;
+  const lower = (x) => (typeof x === "string" ? x.toLowerCase() : x);
+  let ok = false;
+  if (c.op === "exists") ok = has === (v ?? true);
+  else if (has) {
+    const list = Array.isArray(actual);
+    switch (c.op) {
+      case "eq": ok = lower(actual) === lower(v); break;
+      case "ne": ok = lower(actual) !== lower(v); break;
+      case "gt": ok = actual > v; break;
+      case "gte": ok = actual >= v; break;
+      case "lt": ok = actual < v; break;
+      case "lte": ok = actual <= v; break;
+      case "in": ok = list ? actual.some((a) => v.map(lower).includes(lower(a))) : v.map(lower).includes(lower(actual)); break;
+      case "not_in": ok = list ? !actual.some((a) => v.map(lower).includes(lower(a))) : !v.map(lower).includes(lower(actual)); break;
+      case "contains": ok = list ? actual.map(lower).includes(lower(v)) : String(lower(actual)).includes(lower(v)); break;
+      case "starts_with": ok = list ? actual.some((a) => String(lower(a)).startsWith(lower(v))) : String(lower(actual)).startsWith(lower(v)); break;
+    }
+  }
+  reasons.push(`${c.field} ${c.op} ${JSON.stringify(v ?? true)}: ${ok ? "matched" : "not matched"} (actual: ${has ? JSON.stringify(actual) : "missing"})`);
+  return ok;
+}
+function riskFor(eventType, p, asset) {
+  const factor = asset ? 0.6 + 0.1 * asset.criticality : 0.9;
+  if (eventType.startsWith("vuln.")) return Math.min(100, Math.round(Math.round((p.cvss_score ?? 5) * 10) * factor + (p.kev ? 15 : 0) + (p.kev_ransomware === "Known" || p.kev_ransomware === true ? 5 : 0)));
+  if (eventType.startsWith("ioc.")) return Math.min(100, Math.round((p.confidence ?? 50) * (asset ? factor : 1) + ((p.threat_types ?? []).includes("botnet_cc") ? 10 : 0)));
+  if (eventType === "exposure.detected") return Math.min(100, Math.round((p.is_stealer_log ? 85 : (p.data_classes ?? []).some((d) => /password/i.test(d)) ? 75 : 30) * factor));
+  return 30;
+}
+const SEV_ORDER = ["info", "low", "medium", "high", "critical"];
+function validateRuleBody(body, partialLoc = ["body"]) {
+  ensureKeys(body, ["name", "description", "enabled", "event_type", "conditions", "severity_floor", "severity_override", "attack_techniques", "channel_ids", "dedup_window_seconds", "version"], partialLoc);
+  if (typeof body.name !== "string" || !body.name.trim() || body.name.length > 200) v422([...partialLoc, "name"], "String should have at least 1 character", "string_too_short");
+  const fields = RULE_SCHEMA.fields[body.event_type];
+  if (!fields) v422([...partialLoc, "event_type"], "unknown event type", "unknown_event_type");
+  const errs = validateConditions(body.conditions ?? {}, fields, "$", [...partialLoc, "conditions"]);
+  for (const [i, t] of (body.attack_techniques ?? []).entries()) if (!DB.TECH_NAME[t]) errs.push({ loc: [...partialLoc, "attack_techniques", i], msg: `unknown technique ${t}`, type: "unknown_technique" });
+  for (const [i, c] of (body.channel_ids ?? []).entries()) if (!DB.CHANNELS.some((x) => x.id === c)) errs.push({ loc: [...partialLoc, "channel_ids", i], msg: "unknown channel", type: "unknown_channel" });
+  const d = body.dedup_window_seconds ?? 86400;
+  if (!Number.isInteger(d) || d < 0 || d > 2592000) errs.push({ loc: [...partialLoc, "dedup_window_seconds"], msg: "Input should be between 0 and 2592000", type: "less_than_equal" });
+  if (errs.length) fail(422, "validation_error", "Rule validation failed", errs);
+}
+const ruleFrom = (body, prev) => ({
+  id: prev?.id ?? uuid(`rule-new-${Date.now()}-${Math.random()}`), name: body.name.trim(), description: body.description ?? null, enabled: body.enabled ?? true,
+  event_type: body.event_type, conditions: body.conditions ?? {}, severity_floor: body.severity_floor ?? null, severity_override: body.severity_override ?? null,
+  attack_techniques: body.attack_techniques ?? [], channel_ids: body.channel_ids ?? [], dedup_window_seconds: body.dedup_window_seconds ?? 86400,
+  version: prev ? prev.version + 1 : 1, created_at: prev?.created_at ?? new Date().toISOString(), updated_at: new Date().toISOString(),
+});
+
+// ---------- channels ----------
+function validateChannel(body, type) {
+  const cfg = body.config ?? {};
+  const bad = (msg) => fail(422, "validation_error", `invalid channel configuration: ${msg}`, [{ loc: ["body", "config"], msg, type: "value_error" }]);
+  const https = (u) => typeof u === "string" && /^https:\/\/[^\s/?#]+[^\s]*$/.test(u);
+  if (type === "slack") {
+    if (Object.keys(cfg).length) bad("slack channels take no config");
+    if (body.secret != null && !/^https:\/\/hooks\.slack\.com\/services\/[\w-]+\/[\w-]+\/[\w-]+$/.test(body.secret)) bad("secret must be a https://hooks.slack.com/services/... URL");
+  } else if (type === "email") {
+    if (!Array.isArray(cfg.recipients) || cfg.recipients.length < 1 || cfg.recipients.length > 20) bad("config.recipients: 1 to 20 addresses");
+    if (cfg.recipients.some((r) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(r))) bad("config.recipients: invalid address");
+    if (body.secret) bad("email channels do not take a secret");
+  } else if (type === "webhook") {
+    if (!https(cfg.url)) bad("config.url: must be an https URL");
+    if (body.secret != null && body.secret.length < 16) bad("secret: HMAC key must be at least 16 characters");
+  } else if (type === "syslog_cef") {
+    if (!cfg.host || !Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535 || !["tcp", "tls", "udp"].includes(cfg.protocol)) bad("config: host, port (1-65535) and protocol tcp|tls|udp are required");
+    if (body.secret) bad("syslog channels do not take a secret");
+  } else if (type === "splunk_hec") {
+    if (!https(cfg.url)) bad("config.url: must be an https URL");
+    if (body.secret != null && !/^[A-Za-z0-9-]{8,128}$/.test(body.secret)) bad("secret: invalid HEC token");
+  } else v422(["body", "type"], "invalid channel type", "enum");
+}
+
+// ---------- SSE ----------
+const sseClients = new Set();
+function broadcast(type, data) {
+  const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of sseClients) res.write(frame);
+}
+let tick = 0;
+function streamTick() {
+  tick++;
+  const a = DB.makeAlert(1000 + tick, 0);
+  DB.ALERTS.unshift(a);
+  broadcast("alert.created", alertSummary(a));
+  if (tick % 3 === 0) {
+    const open = DB.ALERTS.find((x, i) => i > 3 && x.status === "new");
+    if (open) {
+      open.status = "acknowledged";
+      open.occurrences += 1;
+      open.last_seen_at = new Date().toISOString();
+      broadcast("alert.updated", alertSummary(open));
+    }
+  }
+  if (tick % 4 === 0) broadcast("feed.run_finished", { source_key: "urlhaus", status: "success", created: 12 + tick, updated: 40 });
+  if (tick % 7 === 0) broadcast("exposure.detected", { id: DB.EXPOSURES[tick % DB.EXPOSURES.length].id, severity: "high" });
+}
+
+// ---------- body ----------
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > 1024 * 1024) fail(413, "payload_too_large", "Request body too large");
+    chunks.push(c);
+  }
+  if (!chunks.length) return undefined;
+  if (!(req.headers["content-type"] ?? "").includes("application/json")) fail(415, "unsupported_media_type", "JSON bodies only");
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    fail(422, "validation_error", "Request validation failed", [{ loc: ["body"], msg: "JSON decode error", type: "json_invalid" }]);
+  }
+}
+
+// ---------- routes ----------
+const routes = [];
+const route = (method, pattern, perm, handler) => {
+  const keys = [];
+  const re = new RegExp("^" + pattern.replace(/\{(\w+)\}/g, (_m, k) => (keys.push(k), "([^/]+)")) + "$");
+  routes.push({ method, re, keys, perm, handler });
+};
+const V = "/api/v1";
+const find = (list, key, val, what) => list.find((x) => x[key] === val) ?? notFound(what);
+const sortCreatedDesc = (l, k = "created_at") => [...l].sort(byDesc(k));
+
+// auth & health
+route("GET", "/api/auth/me", "auth", () => ME());
+route("POST", "/api/auth/logout", "auth", () => { S.loggedIn = false; audit("auth.logout", "session", null); return { logout_url: null }; });
+route("GET", "/api/auth/login", "public", (_p, q) => { S.loggedIn = true; S.sessionStart = Date.now(); const rt = /^\/(?![/\\])[\x21-\x7e]*$/.test(q.return_to ?? "") ? q.return_to : "/"; return { __redirect: rt }; });
+route("GET", "/api/auth/callback", "public", () => ({ __redirect: "/" }));
+route("GET", "/api/health/live", "public", () => ({ status: "ok" }));
+route("GET", "/api/health/ready", "public", () => ({ status: "ok", checks: { database: "ok", redis: "ok" } }));
+
+// assets
+route("GET", `${V}/assets`, "assets:read", (_p, q) => {
+  let l = sortCreatedDesc(DB.ASSETS);
+  if (q.type) l = l.filter((a) => a.type === q.type);
+  if (q.verified !== undefined) l = l.filter((a) => a.verified === bool(q.verified));
+  if (q.q) l = l.filter((a) => (a.value + " " + (a.display_name ?? "")).toLowerCase().includes(q.q.toLowerCase()));
+  return paginate(l, q);
+});
+route("POST", `${V}/assets`, "assets:write", (_p, _q, b) => {
+  ensureKeys(b, ["type", "value", "display_name", "owner_team", "criticality", "environment", "internet_facing", "tags", "monitor_hibp", "monitor_asm", "monitor_brand"]);
+  if (!["domain", "hostname", "ipv4", "ipv6", "cidr", "application", "brand"].includes(b.type)) v422(["body", "type"], "invalid asset type", "enum");
+  const value = requireStr(b, "value", 1, 300).toLowerCase();
+  if (b.monitor_hibp || b.monitor_asm || b.monitor_brand) fail(422, "verification_required", "Monitoring can only be enabled on verified assets");
+  if (DB.ASSETS.some((a) => a.type === b.type && a.value === value)) fail(409, "duplicate", "An asset with this type and value already exists");
+  const now = new Date().toISOString();
+  const a = { id: uuid(`asset-new-${now}-${value}`), type: b.type, value, display_name: b.display_name ?? null, owner_team: b.owner_team ?? null, criticality: b.criticality ?? 3, environment: b.environment ?? "prod", internet_facing: !!b.internet_facing, tags: b.tags ?? [], verified: false, verified_at: null, verification_method: null, monitor_hibp: false, monitor_asm: false, monitor_brand: false, software: [], created_at: now, updated_at: now };
+  DB.ASSETS.push(a);
+  audit("asset.create", "asset", a.id, { type: a.type });
+  return [201, a];
+});
+route("GET", `${V}/assets/{id}`, "assets:read", (p) => find(DB.ASSETS, "id", p.id, "Asset"));
+route("PATCH", `${V}/assets/{id}`, "assets:write", (p, _q, b) => {
+  const a = find(DB.ASSETS, "id", p.id, "Asset");
+  ensureKeys(b, ["display_name", "owner_team", "criticality", "environment", "internet_facing", "tags", "monitor_hibp", "monitor_asm", "monitor_brand"]);
+  const next = { ...a, ...b };
+  const net = ["domain", "hostname", "ipv4", "ipv6", "cidr"].includes(a.type);
+  if ((next.monitor_hibp && !(a.type === "domain" && a.verified)) || (next.monitor_asm && !(net && a.verified)) || (next.monitor_brand && !(["domain", "brand"].includes(a.type) && a.verified))) fail(422, "verification_required", "Monitoring requires a verified asset of a suitable type");
+  Object.assign(a, b, { updated_at: new Date().toISOString() });
+  audit("asset.update", "asset", a.id, { fields: Object.keys(b) });
+  return a;
+});
+route("DELETE", `${V}/assets/{id}`, "assets:write", (p) => {
+  const a = find(DB.ASSETS, "id", p.id, "Asset");
+  if (DB.EXPOSURES.some((e) => e.asset.id === a.id)) fail(409, "conflict", "The request conflicts with existing data");
+  DB.ASSETS.splice(DB.ASSETS.indexOf(a), 1);
+  audit("asset.delete", "asset", a.id);
+  return [204];
+});
+route("POST", `${V}/assets/{id}/verify`, "assets:write", (p, _q, b) => {
+  const a = find(DB.ASSETS, "id", p.id, "Asset");
+  ensureKeys(b, ["method", "evidence"]);
+  if (!["dns_txt", "hibp_verified", "ipam_import", "registrar_record", "manual_approval"].includes(b.method)) v422(["body", "method"], "invalid method", "enum");
+  Object.assign(a, { verified: true, verified_at: new Date().toISOString(), verification_method: b.method, updated_at: new Date().toISOString() });
+  audit("asset.verify", "asset", a.id, { method: b.method });
+  return a;
+});
+route("POST", `${V}/assets/{id}/unverify`, "assets:write", (p) => {
+  const a = find(DB.ASSETS, "id", p.id, "Asset");
+  Object.assign(a, { verified: false, verified_at: null, verification_method: null, monitor_hibp: false, monitor_asm: false, monitor_brand: false, updated_at: new Date().toISOString() });
+  audit("asset.unverify", "asset", a.id);
+  return a;
+});
+route("POST", `${V}/assets/{id}/software`, "assets:write", (p, _q, b) => {
+  const a = find(DB.ASSETS, "id", p.id, "Asset");
+  ensureKeys(b, ["vendor", "product", "version", "cpe23"]);
+  const vendor = requireStr(b, "vendor", 1, 100).toLowerCase().replace(/[^a-z0-9._-]/g, "");
+  const product = requireStr(b, "product", 1, 100).toLowerCase().replace(/[^a-z0-9._-]/g, "");
+  const version = b.version ?? "*";
+  if (a.software.some((s) => s.vendor === vendor && s.product === product && s.version === version)) fail(409, "conflict", "The request conflicts with existing data");
+  const s = { id: uuid(`sw-new-${Date.now()}-${product}`), vendor, product, version, cpe23: b.cpe23 ?? null };
+  a.software.push(s);
+  audit("asset.software_add", "asset", a.id, { vendor, product });
+  return [201, s];
+});
+route("DELETE", `${V}/assets/{id}/software/{sid}`, "assets:write", (p) => {
+  const a = find(DB.ASSETS, "id", p.id, "Asset");
+  const s = find(a.software, "id", p.sid, "Software");
+  a.software.splice(a.software.indexOf(s), 1);
+  return [204];
+});
+
+// integrations & governance
+route("GET", `${V}/integrations`, "integrations:read", () => [...DB.INTEGRATIONS].sort((a, b) => a.name.localeCompare(b.name)));
+route("PUT", `${V}/integrations/{name}`, "integrations:write", (p, _q, b) => {
+  ensureKeys(b, ["kind", "config", "secret", "clear_secret", "enabled"]);
+  if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(p.name)) v422(["path", "name"], "invalid name", "string_pattern_mismatch");
+  if (b.config && Object.keys(b.config).some((k) => /(password|passwd|secret|token|api[_-]?key|auth[_-]?key|private[_-]?key|credential)/i.test(k))) v422(["body", "config"], "config must not contain secrets; use the secret field", "value_error");
+  let it = DB.INTEGRATIONS.find((x) => x.name === p.name);
+  const now = new Date().toISOString();
+  if (it && it.kind !== b.kind) fail(409, "kind_mismatch", "The integration exists with a different kind");
+  if (!it) { it = { id: uuid(`int-${p.name}-${now}`), kind: b.kind, name: p.name, config: {}, enabled: true, has_secret: false, secret_fingerprint: null, secret_updated_at: null, created_at: now, updated_at: now }; DB.INTEGRATIONS.push(it); }
+  if (b.config != null) it.config = b.config;
+  if (b.enabled != null) it.enabled = b.enabled;
+  if (b.secret) Object.assign(it, { has_secret: true, secret_fingerprint: createHash("sha256").update(b.secret).digest("hex").slice(0, 8), secret_updated_at: now });
+  else if (b.clear_secret) Object.assign(it, { has_secret: false, secret_fingerprint: null, secret_updated_at: now });
+  it.updated_at = now;
+  audit("integration.update", "integration", it.name, { secret_changed: !!b.secret || !!b.clear_secret });
+  return it;
+});
+route("DELETE", `${V}/integrations/{name}`, "integrations:write", (p) => { const it = find(DB.INTEGRATIONS, "name", p.name, "Integration"); DB.INTEGRATIONS.splice(DB.INTEGRATIONS.indexOf(it), 1); return [204]; });
+route("GET", `${V}/audit/verify`, "audit:verify", () => {
+  let prev = "0".repeat(64);
+  for (const r of DB.AUDIT) {
+    const { hash, prev_hash, ...row } = r;
+    if (prev_hash !== prev || createHash("sha256").update(prev + JSON.stringify(row)).digest("hex") !== hash) return { ok: false, checked: r.id, first_broken_id: r.id, head_id: r.id, head_hash: hash, reason: "hash mismatch" };
+    prev = hash;
+  }
+  const head = DB.AUDIT[DB.AUDIT.length - 1];
+  return { ok: true, checked: DB.AUDIT.length, first_broken_id: null, head_id: head.id, head_hash: head.hash, reason: null };
+});
+route("GET", `${V}/audit`, "audit:read", (_p, q) => {
+  let l = [...DB.AUDIT].reverse();
+  for (const k of ["action", "actor_id", "target_type", "target_id", "outcome"]) if (q[k]) l = l.filter((r) => r[k] === q[k]);
+  if (q.since) l = l.filter((r) => r.ts >= new Date(q.since).toISOString());
+  if (q.until) l = l.filter((r) => r.ts < new Date(q.until).toISOString());
+  return paginate(l, q);
+});
+route("GET", `${V}/privacy/processing-records`, "privacy:read", (_p, q) => {
+  let l = sortCreatedDesc(DB.PROCESSING, "started_at");
+  for (const k of ["check_type", "lawful_basis", "outcome"]) if (q[k]) l = l.filter((r) => r[k] === q[k]);
+  return paginate(l, q);
+});
+route("GET", `${V}/privacy/retention`, "privacy:read", () => DB.RETENTION);
+route("PUT", `${V}/privacy/retention/{dc}`, "retention:write", (p, _q, b) => {
+  const r = DB.RETENTION.find((x) => x.data_class === p.dc) ?? fail(404, "not_found", "Unknown data class");
+  ensureKeys(b, ["retention_days", "legal_hold", "action"]);
+  if (!Number.isInteger(b.retention_days) || b.retention_days < 1 || b.retention_days > 3650) v422(["body", "retention_days"], "Input should be between 1 and 3650", "less_than_equal");
+  Object.assign(r, { retention_days: b.retention_days, ...(b.legal_hold != null ? { legal_hold: b.legal_hold } : {}), ...(b.action != null ? { action: b.action } : {}), updated_at: new Date().toISOString(), updated_by: ME().user.id });
+  audit("retention.update", "retention", p.dc, { retention_days: b.retention_days });
+  return r;
+});
+route("GET", `${V}/users`, "users:read", () => DB.USERS);
+
+// IOCs
+function iocFilter(q) {
+  let l = [...DB.IOCS].sort(byDesc("last_seen"));
+  if (q.q) l = l.filter((i) => i.value.toLowerCase().includes(q.q.toLowerCase()));
+  for (const k of ["type", "status"]) if (q[k]) l = l.filter((i) => i[k] === q[k]);
+  if (q.source) l = l.filter((i) => i.sources.includes(q.source));
+  if (q.min_confidence) l = l.filter((i) => i.confidence >= Number(q.min_confidence));
+  if (q.tag) l = l.filter((i) => i.tags.includes(q.tag.toLowerCase()));
+  if (q.technique) l = l.filter((i) => i.attack_techniques.includes(q.technique));
+  if (q.malware) l = l.filter((i) => i.malware_families.some((m) => m.toLowerCase() === q.malware.toLowerCase()));
+  if (q.seen_after) l = l.filter((i) => i.last_seen >= new Date(q.seen_after).toISOString());
+  if (q.seen_before) l = l.filter((i) => i.last_seen < new Date(q.seen_before).toISOString());
+  return l;
+}
+route("GET", `${V}/iocs/stats`, "iocs:read", () => {
+  const active = DB.IOCS.filter((i) => i.status === "active");
+  const by_type = {}, by_source = {};
+  for (const i of active) { by_type[i.type] = (by_type[i.type] ?? 0) + 1; for (const s of i.sources) by_source[s] = (by_source[s] ?? 0) + 1; }
+  return { active: active.length, new_24h: DB.IOCS.filter((i) => i.created_at >= iso(D)).length, by_type, by_source };
+});
+route("GET", `${V}/iocs/export`, "iocs:export", (_p, q) => {
+  if (!["stix", "csv"].includes(q.format)) v422(["query", "format"], "Input should be 'stix' or 'csv'", "enum");
+  const l = iocFilter(q).slice(0, 50000);
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+  audit("iocs.export", "ioc", null, { format: q.format, rows: l.length });
+  if (q.format === "stix") return { __file: JSON.stringify({ type: "bundle", id: `bundle--${uuid(stamp)}`, objects: l.map(DB.stixFor) }, null, 2), type: "application/stix+json;version=2.1", name: `sentinel-iocs-${stamp}.json`, headers: { "X-Export-Rows": String(l.length), "X-Export-Truncated": "false" } };
+  const cell = (v) => { let s = Array.isArray(v) ? v.join(";") : String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const cols = ["id", "type", "value", "status", "confidence", "tlp", "first_seen", "last_seen", "expires_at", "sources", "source_count", "tags", "threat_types", "malware_families", "attack_techniques"];
+  return { __file: [cols.join(","), ...l.map((i) => cols.map((c) => cell(i[c])).join(","))].join("\r\n") + "\r\n", type: "text/csv; charset=utf-8", name: `sentinel-iocs-${stamp}.csv`, headers: { "X-Export-Rows": String(l.length), "X-Export-Truncated": "false" } };
+});
+route("GET", `${V}/iocs`, "iocs:read", (_p, q) => paginate(iocFilter(q).map((i) => pickKeys(i, IOC_SUMMARY_KEYS)), q));
+route("GET", `${V}/iocs/{id}`, "iocs:read", (p) => iocDetail(find(DB.IOCS, "id", p.id, "IOC")));
+route("POST", `${V}/iocs/{id}/tags`, "iocs:write", (p, _q, b) => {
+  const i = find(DB.IOCS, "id", p.id, "IOC");
+  ensureKeys(b, ["add", "remove"]);
+  const norm = (t, idx, k) => { const s = String(t).trim().toLowerCase(); if (!/^[a-z0-9:._-]{1,64}$/.test(s)) v422(["body", k, idx], "invalid tag", "invalid_tag"); return s; };
+  const add = (b.add ?? []).map((t, k) => norm(t, k, "add"));
+  const rm = (b.remove ?? []).map((t, k) => norm(t, k, "remove"));
+  const tags = Array.from(new Set([...i.tags.filter((t) => !rm.includes(t)), ...add]));
+  if (tags.length > 50) fail(422, "too_many_tags", "An indicator can carry at most 50 tags");
+  i.tags = tags;
+  audit("ioc.tags", "ioc", i.id, { add, remove: rm });
+  return iocDetail(i);
+});
+route("PATCH", `${V}/iocs/{id}`, "iocs:write", (p, _q, b) => {
+  const i = find(DB.IOCS, "id", p.id, "IOC");
+  ensureKeys(b, ["status"]);
+  if (!["false_positive", "active"].includes(b.status)) v422(["body", "status"], "Input should be 'false_positive' or 'active'", "enum");
+  if (b.status === "active" && i.status === "allowlisted") fail(409, "allowlisted", "The indicator matches the allowlist");
+  if (b.status === "active" && i.status === "expired") fail(409, "expired", "The indicator has expired");
+  if (b.status !== i.status) { i.status = b.status === "active" && i.expires_at < new Date().toISOString() ? "expired" : b.status; audit("ioc.status", "ioc", i.id, { status: i.status }); }
+  return iocDetail(i);
+});
+route("GET", `${V}/allowlist`, "iocs:read", () => sortCreatedDesc(DB.ALLOWLIST));
+route("POST", `${V}/allowlist`, "allowlist:write", (_p, _q, b) => {
+  ensureKeys(b, ["type", "value", "reason", "expires_at"]);
+  const value = requireStr(b, "value", 1, 2048);
+  requireStr(b, "reason", 3, 500);
+  if (b.type === "cidr" && Number(value.split("/")[1]) < 8) fail(422, "invalid_value", "CIDR is broader than /8");
+  if (b.expires_at && b.expires_at <= new Date().toISOString()) fail(422, "invalid_value", "expires_at must be in the future");
+  if (DB.ALLOWLIST.some((x) => x.type === b.type && x.value === value)) fail(409, "duplicate", "This allowlist entry already exists");
+  const e = { id: uuid(`al-${Date.now()}-${value}`), type: b.type, value, reason: b.reason.trim(), created_by: ME().user.id, expires_at: b.expires_at ?? null, created_at: new Date().toISOString() };
+  DB.ALLOWLIST.push(e);
+  for (const i of DB.IOCS) if (i.value === value || (b.type === "domain_suffix" && i.value.endsWith(value))) i.status = "allowlisted";
+  audit("allowlist.add", "allowlist", e.id, { type: e.type });
+  return [201, e];
+});
+route("DELETE", `${V}/allowlist/{id}`, "allowlist:write", (p) => { const e = find(DB.ALLOWLIST, "id", p.id, "Allowlist entry"); DB.ALLOWLIST.splice(DB.ALLOWLIST.indexOf(e), 1); audit("allowlist.delete", "allowlist", e.id); return [204]; });
+
+// vulnerabilities, feeds, attack
+route("GET", `${V}/vulnerabilities/stats`, "vulns:read", () => {
+  const open = DB.MATCHES.filter((m) => m.status === "open");
+  return { kev_total: DB.VULNS.filter((v) => v.kev).length, kev_added_7d: DB.VULNS.filter((v) => v.kev && v.kev_date_added >= DB.day(7)).length, open_matches: open.length, critical_open_matches: open.filter((m) => (DB.VULNS.find((v) => v.cve_id === m.cve_id)?.cvss_score ?? 0) >= 9).length };
+});
+route("GET", `${V}/vulnerabilities`, "vulns:read", (_p, q, _b, raw) => {
+  let l = [...DB.VULNS].sort(byDesc("last_modified"));
+  if (q.q) l = l.filter((v) => (v.cve_id + " " + v.description).toLowerCase().includes(q.q.toLowerCase()));
+  if (q.kev !== undefined) l = l.filter((v) => v.kev === bool(q.kev));
+  if (q.min_cvss) l = l.filter((v) => (v.cvss_score ?? -1) >= Number(q.min_cvss));
+  const sev = raw.getAll("severity");
+  if (sev.length) l = l.filter((v) => sev.includes(v.cvss_severity));
+  if (q.matched !== undefined) l = l.filter((v) => (openMatches(v.cve_id) > 0) === bool(q.matched));
+  if (q.added_after) l = l.filter((v) => v.kev_date_added && v.kev_date_added >= q.added_after);
+  return paginate(l.map(vulnSummary), q);
+});
+route("GET", `${V}/vulnerabilities/{cve}`, "vulns:read", (p) => {
+  const v = find(DB.VULNS, "cve_id", p.cve.toUpperCase(), "Vulnerability");
+  return { ...strip(v), open_matches: openMatches(v.cve_id), matches: DB.MATCHES.filter((m) => m.cve_id === v.cve_id).sort((a, b) => b.criticality - a.criticality).map(matchOut) };
+});
+route("PATCH", `${V}/vulnerabilities/{cve}/matches/{mid}`, "vulns:write", (p, _q, b) => {
+  const m = DB.MATCHES.find((x) => x.id === p.mid && x.cve_id === p.cve.toUpperCase()) ?? notFound("Match");
+  ensureKeys(b, ["status"]);
+  if (!["open", "mitigated", "accepted_risk", "false_positive"].includes(b.status)) v422(["body", "status"], "invalid status", "enum");
+  m.status = b.status;
+  audit("vuln.match_status", "vuln_match", m.id, { status: b.status });
+  return matchOut(m);
+});
+route("GET", `${V}/feeds`, "feeds:read", () => DB.FEEDS.map(feedOut));
+route("PATCH", `${V}/feeds/{key}`, "feeds:configure", (p, _q, b) => {
+  const f = find(DB.FEEDS, "key", p.key, "Feed");
+  ensureKeys(b, ["enabled", "interval_seconds", "reliability", "default_confidence", "default_tlp"]);
+  if (b.interval_seconds != null && (b.interval_seconds < 60 || b.interval_seconds > 604800)) v422(["body", "interval_seconds"], "Input should be between 60 and 604800", "greater_than_equal");
+  for (const [k, v] of Object.entries(b)) if (v != null) f[k] = v;
+  audit("feed.configure", "feed", f.key, b);
+  return feedOut(f);
+});
+route("POST", `${V}/feeds/{key}/run`, "feeds:run", (p) => {
+  const f = find(DB.FEEDS, "key", p.key, "Feed");
+  if (!f.enabled || (f.requires_key && !f.has_key)) fail(409, "conflict", "The feed is disabled or missing its API key");
+  const run = { id: uuid(`run-${f.key}-${Date.now()}`), trigger: "manual", status: "running", started_at: new Date().toISOString(), finished_at: null, fetched: 0, created: 0, updated: 0, rejected: 0, allowlisted: 0, error: null };
+  DB.FEED_RUNS[f.key].unshift(run);
+  setTimeout(() => { Object.assign(run, { status: "success", finished_at: new Date().toISOString(), fetched: 120, created: 14, updated: 96 }); f.consecutive_failures = 0; broadcast("feed.run_finished", { source_key: f.key, status: "success", created: 14, updated: 96 }); }, 3000);
+  audit("feed.run", "feed", f.key);
+  return [202, { queued: true }];
+});
+route("GET", `${V}/feeds/{key}/runs`, "feeds:read", (p, q) => { find(DB.FEEDS, "key", p.key, "Feed"); return DB.FEED_RUNS[p.key].slice(0, Number(q.limit ?? 50)); });
+route("GET", `${V}/attack/techniques`, "attack:read", (_p, q) => {
+  const s = (q.q ?? "").toLowerCase();
+  return DB.TECHNIQUES.filter((t) => !s || t.id.toLowerCase().startsWith(s) || t.name.toLowerCase().includes(s)).slice(0, Number(q.limit ?? 50));
+});
+
+// exposures
+const EXPOSURE_FLOW = { new: ["triaged", "false_positive"], triaged: ["reset_requested", "accepted_risk", "false_positive"], reset_requested: ["reset_completed", "triaged"], reset_completed: ["closed"], accepted_risk: ["triaged", "closed"], false_positive: ["triaged"], closed: [] };
+const OPEN_EXP = ["new", "triaged", "reset_requested"];
+route("GET", `${V}/exposures/stats`, "exposures:read", () => {
+  const by_status = Object.fromEntries(Object.keys(EXPOSURE_FLOW).map((s) => [s, 0]));
+  const by_severity = Object.fromEntries(DB.SEVERITIES.map((s) => [s, 0]));
+  const top = {};
+  for (const e of DB.EXPOSURES) {
+    by_status[e.status]++;
+    if (OPEN_EXP.includes(e.status)) by_severity[e.severity]++;
+    const b = breachFor(e.breach_name);
+    top[b.name] = top[b.name] ?? { name: b.name, title: b.title, count: 0 };
+    top[b.name].count++;
+  }
+  return { open: DB.EXPOSURES.filter((e) => OPEN_EXP.includes(e.status)).length, new_7d: DB.EXPOSURES.filter((e) => e.first_detected_at >= iso(7 * D)).length, by_status, by_severity, top_breaches: Object.values(top).sort((a, b) => b.count - a.count).slice(0, 10) };
+});
+route("GET", `${V}/exposures/domains`, "exposures:read", () =>
+  DB.ASSETS.filter((a) => a.type === "domain" && a.verified && a.monitor_hibp).map((a) => {
+    const rec = DB.PROCESSING.find((r) => r.check_type === "hibp_domain_search" && r.subject_ref === a.id);
+    return { asset_id: a.id, domain: a.value, verified: true, monitor_hibp: true, last_checked_at: rec?.finished_at ?? null, last_outcome: rec?.outcome ?? null, open_exposures: DB.EXPOSURES.filter((e) => e.asset.id === a.id && OPEN_EXP.includes(e.status)).length };
+  }),
+);
+route("POST", `${V}/exposures/check`, "exposures:check", (_p, _q, b) => {
+  ensureKeys(b, ["asset_id", "lawful_basis", "purpose", "lia_ref", "consent_ref"]);
+  if (!["consent", "contract", "legal_obligation", "vital_interests", "public_task", "legitimate_interests"].includes(b.lawful_basis)) v422(["body", "lawful_basis"], "invalid lawful basis", "enum");
+  requireStr(b, "purpose", 10, 500);
+  if (b.lawful_basis === "legitimate_interests" && !b.lia_ref) v422(["body"], "lia_ref is required for legitimate_interests", "value_error");
+  if (b.lawful_basis === "consent" && !b.consent_ref) v422(["body"], "consent_ref is required for consent", "value_error");
+  const a = find(DB.ASSETS, "id", b.asset_id, "Asset");
+  if (!(a.type === "domain" && a.verified && a.monitor_hibp)) fail(422, "not_monitorable", "Only verified domains with HIBP monitoring can be checked");
+  const now = new Date().toISOString();
+  const rec = { id: uuid(`pr-${now}`), check_type: "hibp_domain_search", subject_type: "asset", subject_ref: a.id, lawful_basis: b.lawful_basis, purpose: b.purpose, lia_ref: b.lia_ref ?? null, consent_ref: b.consent_ref ?? null, performed_by: ME().user.id, performed_by_system: null, started_at: now, finished_at: now, outcome: "success", result_summary: { breached_accounts: 3, new_exposures: 0 }, retention_until: new Date(Date.now() + 1095 * D).toISOString() };
+  DB.PROCESSING.unshift(rec);
+  audit("exposure.check", "asset", a.id, { lawful_basis: b.lawful_basis });
+  return [202, { queued: true, processing_record_id: rec.id }];
+});
+function doReset(e, provider, note) {
+  if (e.status !== "triaged") throw new HttpError(409, "invalid_transition", `An exposure cannot move from ${e.status} to reset_requested`);
+  const now = new Date().toISOString();
+  Object.assign(e, { status: "reset_requested", reset_provider: provider, reset_ref: provider === "manual" ? null : `${provider === "keycloak" ? "kc" : "wh"}-${randomBytes(4).toString("hex")}`, reset_requested_at: now, closed_at: null });
+  const row = audit("exposure.reset_requested", "exposure", e.id, { from: "triaged", to: "reset_requested", note: note ?? null, email_masked: e.email_masked, provider, reset_ref: e.reset_ref });
+  e.timeline.push(row);
+}
+route("POST", `${V}/exposures/bulk-reset`, "exposures:reset_bulk", (_p, _q, b) => {
+  ensureKeys(b, ["ids", "provider", "reason"]);
+  if (!Array.isArray(b.ids) || b.ids.length < 1 || b.ids.length > 100) v422(["body", "ids"], "1 to 100 ids", "too_short");
+  if (!["keycloak", "webhook", "manual"].includes(b.provider)) v422(["body", "provider"], "invalid provider", "enum");
+  requireStr(b, "reason", 3, 1000);
+  const requested = [], failed = [];
+  for (const id of b.ids) {
+    const e = DB.EXPOSURES.find((x) => x.id === id);
+    if (!e) { failed.push({ id, error: "not_found" }); continue; }
+    try { doReset(e, b.provider, b.reason); requested.push(id); } catch { failed.push({ id, error: "invalid_transition" }); }
+  }
+  return { requested, failed };
+});
+route("GET", `${V}/exposures`, "exposures:read", (_p, q) => {
+  let l = sortCreatedDesc(DB.EXPOSURES, "first_detected_at");
+  if (q.status) l = l.filter((e) => e.status === q.status);
+  if (q.severity) l = l.filter((e) => e.severity === q.severity);
+  if (q.asset_id) l = l.filter((e) => e.asset.id === q.asset_id);
+  if (q.breach) l = l.filter((e) => breachFor(e.breach_name).name === q.breach);
+  return paginate(l.map(exposureOut), q);
+});
+route("GET", `${V}/exposures/{id}`, "exposures:read", (p) => {
+  const e = find(DB.EXPOSURES, "id", p.id, "Exposure");
+  const created = { ts: e.first_detected_at, action: "exposure.detected", actor_display: "hibp ingest", outcome: "success", details: { breach: breachFor(e.breach_name).name, email_masked: e.email_masked } };
+  return { ...exposureOut(e), score_breakdown: e.score_breakdown, timeline: [created, ...e.timeline.map((r) => pickKeys(r, ["ts", "action", "actor_display", "outcome", "details"]))] };
+});
+route("POST", `${V}/exposures/{id}/transition`, "exposures:workflow", (p, _q, b) => {
+  const e = find(DB.EXPOSURES, "id", p.id, "Exposure");
+  ensureKeys(b, ["to", "note", "accepted_until"]);
+  if (b.to === "reset_requested") fail(409, "use_reset", "Use POST /exposures/{id}/reset to request a reset");
+  if (!(EXPOSURE_FLOW[e.status] ?? []).includes(b.to)) fail(409, "invalid_transition", `An exposure cannot move from ${e.status} to ${b.to}`);
+  if (e.status === "false_positive" && S.role !== "admin") fail(403, "forbidden", "You do not have permission to perform this action");
+  if (b.to === "accepted_risk") {
+    if (!can("exposures:accept_risk")) fail(403, "forbidden", "You do not have permission to perform this action");
+    const t = Date.parse(b.accepted_until ?? "");
+    if (!b.accepted_until || !/(Z|[+-]\d\d:\d\d)$/.test(b.accepted_until) || !(t > Date.now() && t <= Date.now() + 365 * D)) v422(["body", "accepted_until"], "accepted_until must be a timezone-aware time within the next 365 days", "value_error");
+  }
+  const from = e.status;
+  Object.assign(e, { status: b.to, accepted_until: b.to === "accepted_risk" ? b.accepted_until : null, closed_at: ["closed", "false_positive"].includes(b.to) ? new Date().toISOString() : null, ...(b.to === "reset_completed" ? { reset_completed_at: new Date().toISOString() } : {}) });
+  e.timeline.push(audit("exposure.transition", "exposure", e.id, { from, to: b.to, note: b.note ?? null, email_masked: e.email_masked, ...(b.accepted_until ? { accepted_until: b.accepted_until } : {}) }));
+  return exposureOut(e);
+});
+route("POST", `${V}/exposures/{id}/reset`, "exposures:reset", (p, _q, b) => {
+  const e = find(DB.EXPOSURES, "id", p.id, "Exposure");
+  ensureKeys(b, ["provider", "note"]);
+  if (!["keycloak", "webhook", "manual"].includes(b.provider)) v422(["body", "provider"], "invalid provider", "enum");
+  doReset(e, b.provider, b.note);
+  return exposureOut(e);
+});
+route("POST", `${V}/exposures/{id}/reset/complete`, "exposures:workflow", (p, _q, b) => {
+  const e = find(DB.EXPOSURES, "id", p.id, "Exposure");
+  if (b) ensureKeys(b, ["note"]);
+  if (e.status !== "reset_requested") fail(409, "invalid_transition", `An exposure cannot move from ${e.status} to reset_completed`);
+  Object.assign(e, { status: "reset_completed", reset_completed_at: new Date().toISOString() });
+  e.timeline.push(audit("exposure.transition", "exposure", e.id, { from: "reset_requested", to: "reset_completed", note: b?.note ?? null, email_masked: e.email_masked }));
+  return exposureOut(e);
+});
+route("GET", `${V}/breaches`, "exposures:read", (_p, q) => {
+  const s = (q.q ?? "").toLowerCase();
+  return DB.BREACHES.filter((b) => (!b.is_sensitive || can("exposures:read_sensitive")) && (!s || `${b.name} ${b.title} ${b.domain}`.toLowerCase().includes(s))).slice(0, Number(q.limit ?? 50));
+});
+
+// alerts
+const ALERT_FLOW = { new: ["acknowledged", "in_progress", "resolved", "false_positive", "suppressed"], acknowledged: ["in_progress", "resolved", "false_positive", "suppressed"], in_progress: ["resolved", "false_positive", "suppressed"], resolved: ["new"], false_positive: ["new"], suppressed: ["new"] };
+const OPEN_ALERT = ["new", "acknowledged", "in_progress"];
+const alertDetail = (a) => strip(a);
+route("GET", `${V}/alerts/stats`, "alerts:read", () => {
+  const open_by_severity = Object.fromEntries(DB.SEVERITIES.map((s) => [s, 0]));
+  const by_status = Object.fromEntries(Object.keys(ALERT_FLOW).map((s) => [s, 0]));
+  const tech = {};
+  for (const a of DB.ALERTS) {
+    by_status[a.status]++;
+    if (OPEN_ALERT.includes(a.status)) open_by_severity[a.severity]++;
+    for (const t of a.attack_techniques) tech[t] = (tech[t] ?? 0) + 1;
+  }
+  return { open_by_severity, new_24h: DB.ALERTS.filter((a) => a.created_at >= iso(D)).length, by_status, top_techniques: Object.entries(tech).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([id, count]) => ({ id, name: DB.TECH_NAME[id] ?? null, count })) };
+});
+route("GET", `${V}/alerts`, "alerts:read", (_p, q, _b, raw) => {
+  let l = DB.ALERTS;
+  const st = raw.getAll("status"), sev = raw.getAll("severity");
+  if (st.length) l = l.filter((a) => st.includes(a.status));
+  if (sev.length) l = l.filter((a) => sev.includes(a.severity));
+  if (q.event_type) l = l.filter((a) => a.event_type === q.event_type);
+  if (q.technique) l = l.filter((a) => a.attack_techniques.includes(q.technique));
+  if (q.asset_id) l = l.filter((a) => a.asset?.id === q.asset_id);
+  if (q.q) l = l.filter((a) => a.title.toLowerCase().includes(q.q.toLowerCase()));
+  if (q.since) l = l.filter((a) => a.created_at >= new Date(q.since).toISOString());
+  return paginate(l.map(alertSummary), q);
+});
+route("GET", `${V}/alerts/{id}`, "alerts:read", (p) => alertDetail(find(DB.ALERTS, "id", p.id, "Alert")));
+const pushAlertAudit = (a, action, details) => a.timeline.push(pickKeys(audit(action, "alert", a.id, details), ["ts", "action", "actor_display", "outcome", "details"]));
+route("POST", `${V}/alerts/{id}/transition`, "alerts:write", (p, _q, b) => {
+  const a = find(DB.ALERTS, "id", p.id, "Alert");
+  ensureKeys(b, ["to", "note"]);
+  if (!(ALERT_FLOW[a.status] ?? []).includes(b.to)) fail(409, "invalid_transition", `An alert cannot move from ${a.status} to ${b.to}`);
+  const from = a.status;
+  a.status = b.to;
+  pushAlertAudit(a, "alert.transition", { from, to: b.to, note: b.note ?? null });
+  broadcast("alert.updated", alertSummary(a));
+  return alertDetail(a);
+});
+route("POST", `${V}/alerts/{id}/assign`, "alerts:write", (p, _q, b) => {
+  const a = find(DB.ALERTS, "id", p.id, "Alert");
+  ensureKeys(b, ["assignee_id"]);
+  if (!("assignee_id" in b)) v422(["body", "assignee_id"], "Field required", "missing");
+  const u = b.assignee_id === null ? null : DB.USERS.find((x) => x.id === b.assignee_id) ?? v422(["body", "assignee_id"], "unknown or inactive user", "unknown_user");
+  const from = a.assignee?.id ?? null;
+  a.assignee = u ? { id: u.id, display_name: u.display_name } : null;
+  pushAlertAudit(a, "alert.assign", { from, to: u?.id ?? null });
+  broadcast("alert.updated", alertSummary(a));
+  return alertDetail(a);
+});
+route("PATCH", `${V}/alerts/{id}`, "alerts:write", (p, _q, b) => {
+  const a = find(DB.ALERTS, "id", p.id, "Alert");
+  ensureKeys(b, ["tags", "attack_techniques"]);
+  const changes = {};
+  if (b.tags != null) {
+    const tags = Array.from(new Set(b.tags.map((t) => String(t).trim().toLowerCase())));
+    tags.forEach((t, i) => { if (!/^[a-z0-9:._-]{1,64}$/.test(t)) v422(["body", "tags", i], "invalid tag", "invalid_tag"); });
+    changes.tags = { from: a.tags, to: tags };
+    a.tags = tags;
+  }
+  if (b.attack_techniques != null) {
+    const ts = Array.from(new Set(b.attack_techniques));
+    ts.forEach((t, i) => { if (!DB.TECH_NAME[t]) v422(["body", "attack_techniques", i], `unknown technique ${t}`, "unknown_technique"); });
+    changes.attack_techniques = { from: a.attack_techniques, to: ts };
+    a.attack_techniques = ts;
+  }
+  pushAlertAudit(a, "alert.update", { changes });
+  broadcast("alert.updated", alertSummary(a));
+  return alertDetail(a);
+});
+
+// rules
+route("GET", `${V}/rules/schema`, "rules:read", () => RULE_SCHEMA);
+route("POST", `${V}/rules/test`, "rules:write", (_p, _q, b) => {
+  ensureKeys(b, ["rule", "event"]);
+  validateRuleBody(b.rule ?? {}, ["body", "rule"]);
+  const ev = b.event ?? {};
+  ensureKeys(ev, ["event_type", "payload", "asset_id"], ["body", "event"]);
+  const r = b.rule;
+  const payload = ev.payload ?? {};
+  if (ev.event_type !== r.event_type) return { matched: false, risk_score: 0, severity: "info", reasons: [`the rule applies to ${r.event_type} events, not ${ev.event_type}`] };
+  const assetId = ev.asset_id ?? payload.asset_id;
+  const asset = assetId ? DB.ASSETS.find((a) => a.id === assetId) ?? (ev.asset_id ? v422(["body", "event", "asset_id"], "unknown asset", "unknown_asset") : null) : null;
+  const risk = riskFor(r.event_type, payload, asset);
+  const ctx = { risk_score: risk, severity: sevFromScore(risk) };
+  for (const [field, key] of Object.entries(PAYLOAD_MAP)) if (key in payload) ctx[field] = payload[key];
+  if ("kev_ransomware" in payload) ctx["cve.ransomware"] = payload.kev_ransomware === true || payload.kev_ransomware === "Known";
+  if (asset) Object.assign(ctx, { "asset.criticality": asset.criticality, "asset.internet_facing": asset.internet_facing, "asset.environment": asset.environment, "asset.type": asset.type, "asset.tags": asset.tags });
+  const reasons = [];
+  const empty = !r.conditions || Object.keys(r.conditions).length === 0;
+  const matched = empty ? true : evaluate(r.conditions, ctx, reasons);
+  let sev = sevFromScore(risk);
+  if (r.severity_floor && SEV_ORDER.indexOf(sev) < SEV_ORDER.indexOf(r.severity_floor)) sev = r.severity_floor;
+  if (r.severity_override) sev = r.severity_override;
+  return { matched, risk_score: risk, severity: sev, reasons: empty ? ["no conditions: every event of this type matches"] : reasons };
+});
+route("GET", `${V}/rules`, "rules:read", () => [...DB.RULES].sort((a, b) => a.name.localeCompare(b.name)));
+route("POST", `${V}/rules`, "rules:write", (_p, _q, b) => {
+  validateRuleBody(b);
+  if (b.version !== undefined) v422(["body", "version"], "Extra inputs are not permitted", "extra_forbidden");
+  if (DB.RULES.some((r) => r.name === b.name.trim())) fail(409, "conflict", "A rule with this name already exists");
+  const r = ruleFrom(b);
+  DB.RULES.push(r);
+  audit("rule.create", "rule", r.id, { name: r.name });
+  return [201, r];
+});
+route("GET", `${V}/rules/{id}`, "rules:read", (p) => find(DB.RULES, "id", p.id, "Rule"));
+route("PUT", `${V}/rules/{id}`, "rules:write", (p, _q, b) => {
+  const r = find(DB.RULES, "id", p.id, "Rule");
+  if (!b || !Number.isInteger(b.version)) v422(["body", "version"], "Field required", "missing");
+  if (b.version !== r.version) fail(409, "conflict", "The rule was changed by someone else; reload it and retry", { current_version: r.version });
+  validateRuleBody(b);
+  if (DB.RULES.some((x) => x.id !== r.id && x.name === b.name.trim())) fail(409, "conflict", "A rule with this name already exists");
+  Object.assign(r, ruleFrom(b, r));
+  audit("rule.update", "rule", r.id, { version: r.version });
+  return r;
+});
+route("DELETE", `${V}/rules/{id}`, "rules:write", (p) => { const r = find(DB.RULES, "id", p.id, "Rule"); DB.RULES.splice(DB.RULES.indexOf(r), 1); audit("rule.delete", "rule", r.id); return [204]; });
+
+// channels
+route("GET", `${V}/channels`, "channels:read", () => [...DB.CHANNELS].sort((a, b) => a.name.localeCompare(b.name)));
+function upsertChannel(b, prev) {
+  ensureKeys(b, ["type", "name", "enabled", "min_severity", "config", "secret"]);
+  const type = b.type ?? prev?.type;
+  const name = requireStr(b, "name", 1, 100).replace(/\s+/g, " ");
+  validateChannel(b, type);
+  const needsSecret = ["slack", "webhook", "splunk_hec"].includes(type);
+  if (needsSecret && !b.secret && !(prev?.has_secret && prev.type === type)) v422(["body", "secret"], `${type} channels require a secret`, "value_error");
+  if (DB.CHANNELS.some((c) => c.name === name && c.id !== prev?.id)) fail(409, "conflict", "A channel with this name already exists");
+  const now = new Date().toISOString();
+  const c = prev ?? { id: uuid(`ch-${now}-${name}`), created_at: now };
+  const secretKept = !needsSecret ? false : b.secret ? true : prev?.has_secret ?? false;
+  Object.assign(c, { type, name, enabled: b.enabled ?? true, min_severity: b.min_severity ?? "low", config: b.config ?? {}, has_secret: secretKept, secret_fingerprint: b.secret ? createHash("sha256").update(b.secret).digest("hex").slice(0, 8) : secretKept ? prev?.secret_fingerprint : null, updated_at: now });
+  return c;
+}
+route("POST", `${V}/channels`, "channels:write", (_p, _q, b) => { const c = upsertChannel(b); DB.CHANNELS.push(c); audit("channel.create", "channel", c.id, { type: c.type }); return [201, c]; });
+route("PUT", `${V}/channels/{id}`, "channels:write", (p, _q, b) => { const c = upsertChannel(b, find(DB.CHANNELS, "id", p.id, "Channel")); audit("channel.update", "channel", c.id, { type: c.type }); return c; });
+route("DELETE", `${V}/channels/{id}`, "channels:write", (p) => { const c = find(DB.CHANNELS, "id", p.id, "Channel"); DB.CHANNELS.splice(DB.CHANNELS.indexOf(c), 1); audit("channel.delete", "channel", c.id); return [204]; });
+route("POST", `${V}/channels/{id}/test`, "channels:write", (p) => {
+  const c = find(DB.CHANNELS, "id", p.id, "Channel");
+  audit("channel.test", "channel", c.id);
+  return c.type === "webhook" ? { ok: false, error: "HTTP 502 from soar.example.com" } : { ok: true };
+});
+
+// reports
+function validateDef(b) {
+  ensureKeys(b, ["name", "report_type", "format", "schedule_cron", "timezone", "filters", "recipient_channel_ids", "enabled"]);
+  requireStr(b, "name", 1, 100);
+  if (!["executive_summary", "alert_digest", "ioc_digest", "kev_exposure", "breach_exposure"].includes(b.report_type)) v422(["body", "report_type"], "invalid report type", "enum");
+  if (!["pdf", "csv"].includes(b.format)) v422(["body", "format"], "invalid format", "enum");
+  if (b.schedule_cron) {
+    const parts = b.schedule_cron.trim().split(/\s+/);
+    if (parts.length !== 5) v422(["body", "schedule_cron"], "Value error, cron must have 5 fields", "value_error");
+    if (parts[0] === "*" || parts[0].includes("/") || parts[0].includes(",")) v422(["body", "schedule_cron"], "Value error, schedules more frequent than hourly are not allowed", "value_error");
+  }
+  if (b.timezone && !/^[A-Za-z_]+(\/[A-Za-z_+-]+)*$/.test(b.timezone)) v422(["body", "timezone"], "Value error, unknown timezone", "value_error");
+  for (const id of b.recipient_channel_ids ?? []) if (!DB.CHANNELS.some((c) => c.id === id)) v422(["body", "recipient_channel_ids"], "unknown channel id");
+}
+const defFrom = (b, prev) => {
+  const now = new Date().toISOString();
+  const filters = Object.fromEntries(Object.entries({ attach: false, ...(b.filters ?? {}) }).filter(([, v]) => v != null));
+  return { id: prev?.id ?? uuid(`rd-${now}-${b.name}`), name: b.name.trim().replace(/\s+/g, " "), report_type: b.report_type, format: b.format, schedule_cron: b.schedule_cron || null, timezone: b.timezone ?? "UTC", filters, recipient_channel_ids: b.recipient_channel_ids ?? [], enabled: b.enabled ?? true, last_run_at: prev?.last_run_at ?? null, next_run_at: b.schedule_cron && (b.enabled ?? true) ? new Date(Date.now() + D).toISOString() : null, created_by: prev?.created_by ?? ME().user.id, created_at: prev?.created_at ?? now, updated_at: now };
+};
+route("GET", `${V}/report-definitions`, "reports:read", () => [...DB.REPORT_DEFS].sort((a, b) => a.name.localeCompare(b.name)));
+route("POST", `${V}/report-definitions`, "reports:write", (_p, _q, b) => { validateDef(b); if (DB.REPORT_DEFS.some((d) => d.name === b.name.trim())) fail(409, "conflict", "A report definition with this name already exists"); const d = defFrom(b); DB.REPORT_DEFS.push(d); audit("report_definition.create", "report_definition", d.id); return [201, d]; });
+route("PUT", `${V}/report-definitions/{id}`, "reports:write", (p, _q, b) => { const prev = find(DB.REPORT_DEFS, "id", p.id, "Report definition"); validateDef(b); Object.assign(prev, defFrom(b, prev)); audit("report_definition.update", "report_definition", prev.id); return prev; });
+route("DELETE", `${V}/report-definitions/{id}`, "reports:write", (p) => { const d = find(DB.REPORT_DEFS, "id", p.id, "Report definition"); DB.REPORT_DEFS.splice(DB.REPORT_DEFS.indexOf(d), 1); return [204]; });
+route("POST", `${V}/reports/generate`, "reports:write", (_p, _q, b) => {
+  ensureKeys(b, ["report_type", "format", "period_start", "period_end"]);
+  if (!["executive_summary", "alert_digest", "ioc_digest", "kev_exposure", "breach_exposure"].includes(b.report_type)) v422(["body", "report_type"], "invalid report type", "enum");
+  if (!["pdf", "csv"].includes(b.format)) v422(["body", "format"], "invalid format", "enum");
+  const end = b.period_end ? new Date(b.period_end) : new Date();
+  const start = b.period_start ? new Date(b.period_start) : new Date(end.getTime() - 7 * D);
+  if (!(start < end)) v422(["body"], "Value error, period_start must be before period_end", "value_error");
+  const r = { id: uuid(`report-${Date.now()}`), definition_id: null, report_type: b.report_type, format: b.format, status: "pending", size_bytes: null, sha256: null, period_start: start.toISOString(), period_end: end.toISOString(), created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 90 * D).toISOString(), error: null };
+  DB.REPORTS.unshift(r);
+  setTimeout(() => { const body = reportBody(r); Object.assign(r, { status: "done", size_bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") }); }, 2500);
+  audit("report.generate", "report", r.id, { report_type: r.report_type });
+  return [202, { report_id: r.id }];
+});
+route("GET", `${V}/reports`, "reports:read", (_p, q) => {
+  let l = sortCreatedDesc(DB.REPORTS);
+  for (const k of ["report_type", "format", "status", "definition_id"]) if (q[k]) l = l.filter((r) => r[k] === q[k]);
+  return paginate(l, q);
+});
+function reportBody(r) {
+  if (r.format === "csv") return Buffer.from(["section,metric,value", "alerts,open_critical,3", "alerts,new_24h,12", "vulns,kev_added_7d,3", "exposures,open,14"].join("\r\n") + "\r\n");
+  const text = `SentinelCTI ${r.report_type.replace(/_/g, " ")} ${r.period_start?.slice(0, 10)} to ${r.period_end?.slice(0, 10)}`;
+  const stream = `BT /F1 18 Tf 50 780 Td (${text}) Tj ET`;
+  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+  let pdf = "%PDF-1.4\n";
+  const offs = objs.map((o, i) => { const off = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return off; });
+  const x = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map((o) => String(o).padStart(10, "0") + " 00000 n \n").join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+  return Buffer.from(pdf);
+}
+route("GET", `${V}/reports/{id}/download`, "reports:read", (p) => {
+  const r = DB.REPORTS.find((x) => x.id === p.id);
+  if (!r || r.status !== "done") fail(404, "not_found", "Report not found or expired");
+  audit("report.download", "report", r.id);
+  const end = (r.period_end ?? r.created_at).slice(0, 10).replace(/-/g, "");
+  return { __file: reportBody(r), type: r.format === "pdf" ? "application/pdf" : "text/csv; charset=utf-8", name: `sentinelcti-${r.report_type}-${end}.${r.format}` };
+});
+
+// dashboard & stream
+route("GET", `${V}/dashboard/summary`, "dashboard:read", () => {
+  const open_by_severity = Object.fromEntries(DB.SEVERITIES.map((s) => [s, 0]));
+  for (const a of DB.ALERTS) if (OPEN_ALERT.includes(a.status)) open_by_severity[a.severity]++;
+  const by_type = Object.fromEntries(["ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256"].map((t) => [t, 0]));
+  const active = DB.IOCS.filter((i) => i.status === "active");
+  for (const i of active) by_type[i.type]++;
+  const open = DB.MATCHES.filter((m) => m.status === "open");
+  return {
+    alerts: { open_by_severity, new_24h: DB.ALERTS.filter((a) => a.created_at >= iso(D)).length },
+    iocs: { active: active.length, new_24h: DB.IOCS.filter((i) => i.created_at >= iso(D)).length, by_type },
+    vulns: { kev_total: DB.VULNS.filter((v) => v.kev).length, kev_added_7d: DB.VULNS.filter((v) => v.kev && v.kev_date_added >= DB.day(7)).length, open_matches: open.length, critical_open_matches: open.filter((m) => (DB.VULNS.find((v) => v.cve_id === m.cve_id)?.cvss_score ?? 0) >= 9).length },
+    exposures: { open: DB.EXPOSURES.filter((e) => OPEN_EXP.includes(e.status)).length, new_7d: DB.EXPOSURES.filter((e) => e.first_detected_at >= iso(7 * D)).length },
+    feeds: [...DB.FEEDS].sort((a, b) => (a.key < b.key ? -1 : 1)).map((f) => { const o = feedOut(f); return { key: o.key, name: o.name, status: o.status, last_success_at: o.last_success_at }; }),
+    generated_at: new Date().toISOString(),
+  };
+});
+route("GET", `${V}/dashboard/timeseries`, "dashboard:read", (_p, q) => {
+  if (!["alerts", "iocs", "exposures", "kev"].includes(q.metric)) v422(["query", "metric"], "Input should be 'alerts', 'iocs', 'exposures' or 'kev'", q.metric ? "enum" : "missing");
+  const days = Number(q.days ?? 14);
+  if (!Number.isInteger(days) || days < 1 || days > 90) v422(["query", "days"], "Input should be between 1 and 90", "less_than_equal");
+  const keys = q.metric === "iocs" ? ["ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256"] : q.metric === "kev" ? [] : DB.SEVERITIES;
+  const R2 = DB.rng(q.metric.length * 97 + days);
+  const points = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const date = new Date(NOW - i * D).toISOString().slice(0, 10);
+    const breakdown = {};
+    let total = 0;
+    if (q.metric === "kev") total = DB.VULNS.filter((v) => v.kev_date_added === date).length + (R2() > 0.7 ? 1 : 0);
+    else for (const k of keys) {
+      const base = q.metric === "alerts" ? { critical: 1, high: 3, medium: 5, low: 4, info: 2 }[k] : q.metric === "exposures" ? { critical: 0.3, high: 1, medium: 1.5, low: 0.6, info: 0.2 }[k] : { ipv4: 60, ipv6: 4, domain: 45, url: 80, md5: 12, sha1: 8, sha256: 35 }[k];
+      const n = Math.max(0, Math.round(base * (0.4 + R2() * 1.4)));
+      breakdown[k] = n;
+      total += n;
+    }
+    points.push({ date, total, breakdown });
+  }
+  return { metric: q.metric, days, points };
+});
+route("GET", `${V}/stream`, "dashboard:read", () => ({ __sse: true }));
+
+// ---------- dispatcher ----------
+function send(res, status, body, headers = {}) {
+  const data = body === undefined ? "" : JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers, ...(data ? { "Content-Length": Buffer.byteLength(data) } : {}) });
+  res.end(data);
+}
+
+export async function handle(req, res) {
+  const url = new URL(req.url, "http://mock.local");
+  const requestId = randomBytes(8).toString("hex");
+  res.setHeader("X-Request-ID", requestId);
+  const q = Object.fromEntries(url.searchParams);
+  try {
+    const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
+    if (!r) {
+      if (routes.some((x) => x.re.test(url.pathname))) fail(405, "method_not_allowed", "Method Not Allowed");
+      fail(404, "not_found", "Not Found");
+    }
+    if (r.perm !== "public") {
+      if (!S.loggedIn) fail(401, "unauthenticated", "Authentication required");
+      if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers["x-csrf-token"] !== S.csrf) fail(403, "csrf_failed", "Missing or invalid CSRF token");
+      if (r.perm !== "auth" && !can(r.perm)) { audit("authz.denied", "route", url.pathname, { permission: r.perm }, "denied"); fail(403, "forbidden", "You do not have permission to perform this action"); }
+    }
+    const m = r.re.exec(url.pathname);
+    const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+    const body = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method) ? await readBody(req) : undefined;
+    const out = await r.handler(params, q, body, url.searchParams);
+    if (out && out.__redirect) { res.writeHead(302, { Location: out.__redirect }); return res.end(); }
+    if (out && out.__sse) {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no", Connection: "keep-alive" });
+      res.write(": keepalive\n\n");
+      sseClients.add(res);
+      const ka = setInterval(() => res.write(": keepalive\n\n"), 15000);
+      const max = setTimeout(() => res.end(), 300000);
+      req.on("close", () => { clearInterval(ka); clearTimeout(max); sseClients.delete(res); });
+      return;
+    }
+    if (out && out.__file !== undefined) {
+      const buf = Buffer.isBuffer(out.__file) ? out.__file : Buffer.from(out.__file);
+      res.writeHead(200, { "Content-Type": out.type, "Content-Disposition": `attachment; filename="${out.name}"`, "Content-Length": buf.length, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...(out.headers ?? {}) });
+      return res.end(buf);
+    }
+    if (Array.isArray(out) && typeof out[0] === "number") return out[0] === 204 ? (res.writeHead(204), res.end()) : send(res, out[0], out[1]);
+    return send(res, 200, out);
+  } catch (e) {
+    if (e instanceof HttpError) {
+      const err = { code: e.code, message: e.message, request_id: requestId, ...(e.details !== undefined ? { details: e.details } : {}) };
+      return send(res, e.status, { error: err }, e.headers ?? {});
+    }
+    console.error(e);
+    return send(res, 500, { error: { code: "internal_error", message: "Internal server error", request_id: requestId } });
+  }
+}
+
+export function createMockServer({ role } = {}) {
+  if (role) S.role = role;
+  const server = http.createServer((req, res) => void handle(req, res));
+  let timer;
+  server.on("listening", () => { timer = setInterval(streamTick, Number(process.env.MOCK_STREAM_MS ?? 5000)); });
+  server.on("close", () => { clearInterval(timer); for (const c of sseClients) c.end(); sseClients.clear(); });
+  return server;
+}
+export const mockState = S;
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Loopback only (IPv4 and IPv6) so "localhost" works whichever address it resolves to; never all interfaces.
+  const port = Number(process.env.MOCK_PORT ?? 4010);
+  const server = createMockServer();
+  const v6 = http.createServer((req, res) => void handle(req, res));
+  server.listen(port, "127.0.0.1", () => console.log(`SentinelCTI mock API on http://localhost:${port} (role=${S.role})`));
+  v6.on("error", () => {}); // no IPv6 loopback available: IPv4 is enough
+  v6.listen(port, "::1");
+  const stop = () => {
+    v6.close();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+}
