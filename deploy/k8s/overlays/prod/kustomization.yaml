@@ -47,6 +47,9 @@ images:
   - name: registry.example.com/sentinelcti/media-worker
     newName: registry.example.com/sentinelcti/media-worker
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: registry.example.com/sentinelcti/tor
+    newName: registry.example.com/sentinelcti/tor
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 patches:
   - target:
       kind: Deployment
@@ -63,6 +66,7 @@ patches:
         path: /spec/minReplicas
         value: 3
   - path: networkpolicies-patch.yaml
+  - path: darkweb-patch.yaml
   # Module 8 local LLM (optional, not part of the base). To use an in-cluster or on-prem Ollama-compatible
   # endpoint, point regional-worker at it and allow that one destination; nothing else changes. Example:
   #

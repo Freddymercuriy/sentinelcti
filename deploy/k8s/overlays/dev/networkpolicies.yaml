@@ -1,6 +1,7 @@
-# Dev-only additions to the base policies: ingress to the in-cluster data stores from the app components,
-# the vault-init Job, worker -> mailpit SMTP, and (dev has no egress proxy) worker/api HTTPS to the public
-# internet except private ranges.
+# Dev-only additions to the base policies: ingress to the in-cluster data stores from the app components (the
+# darkweb worker: PostgreSQL and Redis only), the vault-init Job, worker -> mailpit SMTP, and (dev has no egress
+# proxy) worker/api HTTPS to the public internet except private ranges. The darkweb worker gets no internet here
+# either: tor is its only way out, as in production.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -28,6 +29,28 @@ spec:
           port: 9200
         - protocol: TCP
           port: 8200
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dev-datastores-ingress-darkweb
+spec:
+  podSelector:
+    matchExpressions:
+      - key: sentinelcti.io/datastore
+        operator: In
+        values: [postgres, redis]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: darkweb-worker
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

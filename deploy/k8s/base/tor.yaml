@@ -1,0 +1,100 @@
+# Module 8 stage 6 (onion listings): the Tor client, the darkweb worker's only way out (image: deploy/tor,
+# Debian trixie's tor package). SOCKS on 9050 with OnionTrafficOnly (clearnet hosts refused) and SafeSocks 1; no
+# DNSPort, no ControlPort (deploy/tor/torrc). Non-root (uid 10050), read-only root filesystem, the data directory
+# on a memory emptyDir. Off by default like the compose profile `darkweb`: replicas 0 (see darkweb-worker.yaml and
+# docs/STEP_BY_STEP.md). NetworkPolicies (networkpolicies.yaml): ingress from darkweb-worker pods on 9050 only;
+# egress TCP to public addresses (Tor relays), never to the cluster or private ranges.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tor
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: tor
+spec:
+  replicas: 0
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: tor
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinelcti
+        app.kubernetes.io/component: tor
+    spec:
+      serviceAccountName: sentinel-tor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10050
+        runAsGroup: 10050
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tor
+          image: sentinelcti-tor
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: socks
+              containerPort: 9050
+              protocol: TCP
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10050
+            runAsGroup: 10050
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # A TCP connect on the SOCKS port (no SOCKS request is sent).
+          readinessProbe:
+            tcpSocket:
+              port: socks
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: socks
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            failureThreshold: 3
+          volumeMounts:
+            # DataDirectory /var/lib/tor/data is created by tor (mode 0700) inside this mount.
+            - name: data
+              mountPath: /var/lib/tor
+      volumes:
+        - name: data
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tor
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: tor
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: tor
+  ports:
+    - name: socks
+      port: 9050
+      targetPort: socks
+      protocol: TCP

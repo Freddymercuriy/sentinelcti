@@ -1,0 +1,27 @@
+## SentinelCTI tor client (Module 8 stage 6): the darkweb worker's only way out, for onion listing pages.
+##
+## Every option name and default below was checked against the tor manual of the packaged version, torrc(5) of
+## tor 0.4.9.15 in Debian trixie: https://manpages.debian.org/trixie/tor/torrc.5.en.html
+## (torproject.org itself did not resolve from the build host on 2026-12-02).
+
+## SOCKS for the darkweb worker only: in compose this port sits on the internal `darkweb` network; in Kubernetes a
+## NetworkPolicy lets only darkweb-worker pods reach it. OnionTrafficOnly: "Tell the tor client to only connect to
+## .onion addresses in response to SOCKS5 requests on this connection" (the manual: equivalent to NoDNSRequest,
+## NoIPv4Traffic, NoIPv6Traffic), so clearnet hosts are refused.
+SocksPort 0.0.0.0:9050 OnionTrafficOnly
+
+## "Reject application connections that use unsafe variants of the socks protocol", i.e. SOCKS4 and SOCKS5 without
+## remote DNS: a client that resolved a name itself is refused.
+SafeSocks 1
+
+## A client only. ORPort, DNSPort, ControlPort, TransPort, NATDPort and HTTPTunnelPort are not set and keep their
+## default 0: no relay, no DNS port, no control port.
+ClientOnly 1
+
+## Working data on the only writable mount (/var/lib/tor: tmpfs or emptyDir); tor creates the directory itself.
+DataDirectory /var/lib/tor/data
+AvoidDiskWrites 1
+
+## Notice level, as the manual advises; addresses are scrubbed from log messages (SafeLogging, default 1).
+Log notice stdout
+SafeLogging 1

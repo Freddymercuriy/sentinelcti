@@ -1,0 +1,47 @@
+# Module 8 stage 6 (onion listings) in production. Placeholders like the rest of this overlay: replace them with the
+# managed services' addresses before use.
+#
+# The darkweb worker has no DNS (base/darkweb-worker.yaml), so the host names in its database and Redis URLs
+# (sentinelcti/app database_url and redis_url, via sentinel-app-secrets) resolve through hostAliases (/etc/hosts),
+# which keeps TLS host-name checks working. The managed services need stable addresses for this.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: darkweb-worker
+spec:
+  template:
+    spec:
+      hostAliases:
+        - ip: 198.51.100.10 # managed PostgreSQL (placeholder)
+          hostnames: [postgres.example.com]
+        - ip: 198.51.100.20 # managed Redis (placeholder)
+          hostnames: [redis.example.com]
+---
+# Same destinations as app-egress-datastores in networkpolicies-patch.yaml, PostgreSQL and Redis only; the tor rule
+# repeats the base one because this patch replaces the whole egress list.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: darkweb-worker-egress
+spec:
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: tor
+      ports:
+        - protocol: TCP
+          port: 9050
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.10/32 # managed PostgreSQL
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.20/32 # managed Redis
+      ports:
+        - protocol: TCP
+          port: 6379
