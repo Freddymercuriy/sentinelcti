@@ -1,0 +1,1285 @@
+# SentinelCTI: the code, step by step
+
+This guide walks through SentinelCTI in the order it was built, as recorded by
+`git log --reverse --first-parent main`. Each step says what was added, how it works, which tests prove it and
+how to try it. Baseline: `main` at `56cd553`. Paths are relative to the repository root unless a section says
+otherwise; inside `backend/` code, `app/...` means `backend/app/...`.
+
+New steps are appended to this file as further work streams merge (see [Coming next](#coming-next)).
+
+## Contents
+
+- [What SentinelCTI is](#what-sentinelcti-is)
+- [Guardrails](#guardrails)
+- [Backend package tree](#backend-package-tree)
+- [Setup and running](#setup-and-running): [prerequisites](#prerequisites), [install, test, lint](#install-test-lint),
+  [settings](#settings), [database](#database-and-seeds), [processes](#run-the-api-worker-and-beat),
+  [API keys](#load-third-party-api-keys), [curl helper](#calling-the-api-from-a-shell)
+- [Step 1: Design documents](#step-1-design-documents)
+- [Step 2: Backend foundation](#step-2-backend-foundation)
+- [Step 3: Platform runtime](#step-3-platform-runtime)
+- [Step 4: CLI load-secrets](#step-4-cli-load-secrets)
+- [Step 5: Vulnerabilities module](#step-5-vulnerabilities-module)
+- [Step 6: IOC intelligence module](#step-6-ioc-intelligence-module)
+- [Step 7: Alerting module](#step-7-alerting-module)
+- [Step 8: Breach exposure (Module 2)](#step-8-breach-exposure-module-2)
+- [Step 9: Outputs: notifications and reports](#step-9-outputs-notifications-and-reports)
+- [Step 10: Security and privacy documents](#step-10-security-and-privacy-documents)
+- [Step 11: Web frontend](#step-11-web-frontend)
+- [Coming next](#coming-next)
+- [Appendix A: Domain events](#appendix-a-domain-events)
+- [Appendix B: Celery tasks and beat schedule](#appendix-b-celery-tasks-and-beat-schedule)
+- [Appendix C: Roles and permissions](#appendix-c-roles-and-permissions)
+
+## What SentinelCTI is
+
+SentinelCTI is a cyber threat intelligence and security-monitoring platform for a SOC that defends its own
+organization and its own customers. It pulls threat feeds (NVD, CISA KEV, abuse.ch, OTX, MISP), matches CVEs and
+IOCs against the organization's verified asset inventory, watches HIBP for breached employee accounts on the
+organization's own domains, turns all of that into scored, deduplicated alerts, and pushes them to Slack, e-mail,
+webhooks and SIEMs. A FastAPI backend (Postgres, Redis, Celery, optional OpenSearch) serves a Next.js dashboard.
+
+## Guardrails
+
+From the product brief; they override every other consideration:
+
+- "Monitor only the organization's own assets, domains, brands, and employee/customer accounts that have consented
+  or are covered by policy."
+- "No tooling that aggregates or profiles arbitrary private individuals by phone number, email, or Telegram handle."
+- "GDPR-style data minimization, retention limits, and a lawful-basis field on every check performed."
+- "Secrets in Vault or a cloud secrets manager; API keys encrypted at rest."
+- "Rate limiting, input validation, OWASP ASVS L2 baseline."
+
+How the code enforces them, in one line each:
+
+| Guardrail | Enforcement in code |
+|---|---|
+| Own assets only | `assets.verified_at` plus DB CHECKs such as `hibp_requires_verified_domain`; `_check_monitoring()` in `backend/app/api/v1/assets.py`; `is_monitorable()` in `backend/app/exposure/service.py` |
+| No profiling | No endpoint takes an e-mail, phone number or handle as a lookup key; HIBP is queried by verified domain only |
+| Lawful basis | `open_record()` / `close_record()` in `backend/app/core/privacy.py`; DB CHECKs `lia_required` and `consent_ref_required` |
+| Minimization and retention | `retention_policies` table and `purge_expired()`; e-mails encrypted with a blind index and stored masked for display |
+| Secrets | `backend/app/core/crypto.py` (AES-GCM locally or Vault Transit); integration and channel secrets are write-only |
+| ASVS L2 | `backend/app/security/` (OIDC + PKCE, server-side sessions, CSRF, RBAC, rate limits, security headers), pydantic bodies with `extra="forbid"` |
+
+## Backend package tree
+
+```text
+backend/
+├── alembic.ini, migrations/   Alembic baseline (schema, audit triggers, app-role grants)
+├── pyproject.toml, uv.lock    Python 3.12 project managed with uv
+├── tests/                     unit/, integration/, fixtures/<module>/, helpers/ (factories, OIDC stub)
+└── app/
+    ├── main.py                FastAPI factory create_app(): error handlers, routers, middleware
+    ├── config.py              Settings: every field is an env var SENTINEL_<NAME>
+    ├── db.py                  async SQLAlchemy engine and sessions
+    ├── cli.py                 python -m app.cli seed | verify-audit | purge | dispatch | load-secrets
+    ├── logging_config.py      JSON logs with request ids and secret scrubbing
+    ├── models/                ORM tables for every module, raw DDL (audit chain), foundation seeds
+    ├── schemas/               pydantic schemas of the foundation APIs
+    ├── security/              OIDC client, Redis sessions, RBAC matrix, auth dependencies, ASGI middleware
+    ├── core/                  audit, crypto/vault, events (outbox), privacy, risk, SSRF, outbound HTTP, mailer, ...
+    ├── api/                   auth (BFF), health, errors, pagination; v1/ holds one router per resource
+    ├── workers/               Celery app, async runtime, platform tasks (outbox dispatch, purge, audit anchor)
+    ├── feeds/                 connector contract, feed runner, scheduling, feed source seeds
+    ├── vulns/                 NVD + CISA KEV connectors, vulnerability sink, CVE-to-asset matching, ATT&CK sync
+    ├── intel/                 IOC canonicalization, scoring, STIX, indicator sink, abuse.ch/OTX/MISP, OpenSearch
+    ├── alerting/              rule DSL, alert engine, lifecycle, dashboard, SSE stream, notification fan-out
+    ├── exposure/              HIBP client, exposure ingest, state machine, password-reset providers
+    ├── outputs/               notification channels (Slack, e-mail, webhook, syslog CEF, Splunk HEC), delivery
+    └── reports/               report generators, CSV/PDF rendering, cron schedules, file storage
+```
+
+Modules plug in by convention (`backend/app/core/discovery.py`): any package under `app/` may provide `tasks.py`
+(Celery tasks and an optional `BEAT_SCHEDULE`), `handlers.py` (outbox handlers registered with `@on(...)`),
+`seeds.py` (`async def apply(conn)`) and `connectors.py` (feed connectors and sinks). Every module in
+`app/api/v1/` that exposes `router` is mounted under `/api/v1`. No shared registry has to be edited.
+
+## Setup and running
+
+### Prerequisites
+
+- Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js 20.9 or newer for the frontend; `curl` and `jq`.
+- PostgreSQL 16 (the migration creates `pg_trgm`). Tests use a server on `127.0.0.1:55432` (user and password
+  `sentinel`); override with `SENTINEL_TEST_PG_URL`.
+- Redis 7 for the API and workers (sessions, rate limits, Celery broker, SSE pub/sub); tests use fakeredis.
+- An OIDC identity provider for browser logins (Keycloak in development; client `sentinel-web`, realm roles
+  `sentinel-admin`, `sentinel-analyst`, `sentinel-viewer`, `sentinel-service-reader`). The deploy step will ship a
+  dev realm; until then bring your own.
+- Optional: OpenSearch 2.x (IOC index), Vault or OpenBao (Transit), an SMTP server.
+
+### Install, test, lint
+
+```bash
+cd backend
+unset PYTHONPATH                       # a foreign PYTHONPATH breaks the 3.12 venv
+export PATH="$HOME/.local/bin:$PATH"
+uv sync                                # runtime + dev dependency groups
+uv run pytest tests -q -p no:cacheprovider          # full suite, about 100 s on an idle machine
+uv run pytest tests/unit/test_rbac.py -q            # one file while iterating
+uv run ruff format app tests && uv run ruff check app tests
+```
+
+On `main` at `56cd553` the full suite reports **1,512 passed**. `tests/conftest.py` creates a fresh, randomly named
+database per session and wipes data after each test. Fixtures: `session`, `sessionmaker`, `client`,
+`make_client(role)` (logged in, CSRF and Origin preset), `fake_redis`, `settings_env(**overrides)`; factories in
+`tests/helpers/factories.py` and `tests/helpers/<module>_factories.py`. HTTP is mocked with `respx`.
+
+### Settings
+
+`backend/app/config.py` defines one `Settings` class (`env_prefix="SENTINEL_"`, also read from `.env`). Lists and
+dicts are JSON, for example `SENTINEL_OIDC_SERVICE_CLIENTS='["siem-connector"]'`. Placeholders in angle brackets
+are values you supply; never commit them.
+
+| Variable(s) | Default | Notes |
+|---|---|---|
+| `SENTINEL_ENVIRONMENT`, `SENTINEL_LOG_LEVEL`, `SENTINEL_LOG_JSON` | `development`, `INFO`, `true` | Environment is `development`, `test` or `production` |
+| `SENTINEL_PUBLIC_BASE_URL` | `http://localhost:8088` | Origin the browser uses; the OIDC callback is `<base>/api/auth/callback` |
+| `SENTINEL_DATABASE_URL`, `SENTINEL_DATABASE_POOL_SIZE`, `SENTINEL_DATABASE_ECHO` | `postgresql+asyncpg://sentinel_app:<password>@localhost:5432/sentinel`, `10`, `false` | The app connects as the restricted role |
+| `SENTINEL_REDIS_URL`, `SENTINEL_CELERY_BROKER_URL` | `redis://localhost:6379/0`, unset | The broker falls back to the Redis URL |
+| `SENTINEL_OPENSEARCH_URL`, `_INDEX`, `_USERNAME`, `_PASSWORD`, `_VERIFY_TLS` | unset, `sentinel-iocs`, unset, unset, `true` | No URL disables the IOC index; the index name is an alias |
+| `SENTINEL_OIDC_ISSUER`, `SENTINEL_OIDC_DISCOVERY_URL`, `SENTINEL_OIDC_BACKCHANNEL_BASE_URL` | `http://localhost:8080/realms/sentinel`, unset, unset | Discovery defaults to `<issuer>/.well-known/openid-configuration` |
+| `SENTINEL_OIDC_CLIENT_ID`, `SENTINEL_OIDC_CLIENT_SECRET` | `sentinel-web`, empty | Secret: `<oidc client secret>`; required in production |
+| `SENTINEL_OIDC_SCOPES`, `SENTINEL_OIDC_AUDIENCE`, `SENTINEL_OIDC_ALLOWED_ALGS` | `openid profile email`, unset, `["RS256","PS256","ES256"]` | |
+| `SENTINEL_OIDC_SERVICE_CLIENTS` | `[]` | Client ids allowed to call the API with bearer tokens |
+| `SENTINEL_OIDC_ROLE_CLAIM`, `SENTINEL_OIDC_ROLE_MAP` | `realm_access.roles`, `{"sentinel-admin": "admin", ...}` | IdP role to platform role |
+| `SENTINEL_MFA_REQUIRED`, `SENTINEL_MFA_AMR_VALUES`, `SENTINEL_MFA_ACR_VALUES`, `SENTINEL_OIDC_ACR_VALUES_REQUEST` | `true`, `["mfa","otp","totp","hwk","swk","webauthn"]`, `[]`, unset | Login is refused without a matching `amr`/`acr` |
+| `SENTINEL_SESSION_COOKIE_NAME`, `_COOKIE_SECURE`, `_IDLE_TIMEOUT_SECONDS`, `_ABSOLUTE_TIMEOUT_SECONDS` | `__Host-sentinel_session`, `true`, `1800`, `28800` | Prefix `SENTINEL_SESSION` |
+| `SENTINEL_ALLOWED_ORIGINS`, `SENTINEL_TRUSTED_PROXY_HOPS` | `[]` (means the public base URL), `0` | Origin check for unsafe methods; client IP from `X-Forwarded-For` |
+| `SENTINEL_CRYPTO_PROVIDER` | `local` | `local` (AES-GCM) or `vault` (Transit); production requires `vault` |
+| `SENTINEL_LOCAL_MASTER_KEY`, `SENTINEL_BLIND_INDEX_KEY` | unset, unset | `<base64 of 32 random bytes>` each; the master key is required for `local`, the blind-index key (HMAC for e-mails) in production |
+| `SENTINEL_VAULT_ADDR`, `_TOKEN`, `_K8S_ROLE`, `_K8S_JWT_PATH`, `_TRANSIT_MOUNT`, `_INTEGRATIONS_KEY`, `_PII_KEY` | unset, unset, unset, service-account token path, `transit`, `sentinel-integrations`, `sentinel-pii` | Token or Kubernetes auth |
+| `SENTINEL_RATE_LIMIT_ENABLED`, `SENTINEL_RATE_LIMIT_{READ,WRITE,LOGIN,EXPORT}_PER_MINUTE`, `SENTINEL_MAX_BODY_BYTES` | `true`, `300`, `60`, `10`, `5`, `1048576` | Per subject and bucket; 429 with `Retry-After` |
+| `SENTINEL_HTTP_TIMEOUT_SECONDS`, `SENTINEL_HTTP_MAX_RESPONSE_BYTES`, `SENTINEL_USER_AGENT` | `30.0`, `67108864`, `SentinelCTI/0.1 (security-operations)` | Outbound HTTP |
+| `SENTINEL_OUTBOUND_PROXY_URL`, `SENTINEL_OUTBOUND_ALLOW_PRIVATE_HOSTS` | unset, `[]` | Egress proxy; SSRF guard exceptions |
+| `SENTINEL_SMTP_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD`, `_STARTTLS`, `_TLS`, `_FROM` | unset, `587`, unset, unset, `true`, `false`, `sentinel@localhost` | Password: `<smtp password>` |
+| `SENTINEL_REPORT_STORAGE_DIR`, `SENTINEL_DEFAULT_LIA_REF` | `/data/reports`, `LIA-SENTINEL-001` | Reports and audit anchors; LIA reference written on system checks |
+
+With `SENTINEL_ENVIRONMENT=production` the model refuses to load unless the provider is `vault`, the cookie is
+`Secure` and `__Host-` prefixed, the base URL is `https`, MFA is required, the OIDC client secret is set and a
+blind-index key is configured (`Settings._production_problems`).
+
+Variables read outside `Settings`: `SENTINEL_MIGRATIONS_DATABASE_URL` (Alembic, `backend/migrations/env.py`),
+`SENTINEL_TEST_PG_URL` (tests), and the `load-secrets` inputs `NVD_API_KEY`, `ABUSECH_AUTH_KEY`, `OTX_API_KEY`,
+`HIBP_API_KEY`, `MISP_API_KEY`, `MISP_BASE_URL`.
+
+A minimal local-development environment (plain HTTP, so the cookie is not `__Host-`):
+
+```bash
+export SENTINEL_ENVIRONMENT=development
+export SENTINEL_PUBLIC_BASE_URL=http://localhost:3100          # the Next.js dev server proxies /api
+export SENTINEL_SESSION_COOKIE_NAME=sentinel_session
+export SENTINEL_SESSION_COOKIE_SECURE=false
+export SENTINEL_LOCAL_MASTER_KEY="$(python3 -c 'import base64,os;print(base64.b64encode(os.urandom(32)).decode())')"
+export SENTINEL_BLIND_INDEX_KEY="$(python3 -c 'import base64,os;print(base64.b64encode(os.urandom(32)).decode())')"
+export SENTINEL_DATABASE_URL='postgresql+asyncpg://sentinel_app:<password>@localhost:5432/sentinel'
+export SENTINEL_REDIS_URL=redis://localhost:6379/0
+export SENTINEL_OIDC_ISSUER=http://localhost:8080/realms/sentinel
+export SENTINEL_OIDC_CLIENT_SECRET='<oidc client secret>'
+```
+
+Keep the two keys stable: data encrypted under one master key cannot be read with another.
+
+### Database and seeds
+
+```bash
+cd backend
+SENTINEL_MIGRATIONS_DATABASE_URL='postgresql+asyncpg://<owner>:<password>@localhost:5432/sentinel' \
+  uv run alembic upgrade head          # schema, pg_trgm, audit triggers, chain head, grants
+uv run python -m app.cli seed          # retention defaults, feed sources, default alert rules
+```
+
+Migrations run as the schema owner. The baseline grants the application role (Postgres setting
+`sentinel.app_role`, default `sentinel_app`) read and write on all tables except `UPDATE`, `DELETE` and `TRUNCATE`
+on `audit_log` and any write on `audit_chain_head`. The models have not changed since, so it covers every module.
+
+### Run the API, worker and beat
+
+```bash
+cd backend
+uv run uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+uv run celery -A app.workers.celery_app worker -Q default,feeds,alerts,notify,reports,maintenance
+uv run celery -A app.workers.celery_app beat          # exactly one beat process
+```
+
+`GET /api/health/live` returns `{"status": "ok"}`; `GET /api/health/ready` checks Postgres and Redis (503 when
+degraded). In development the OpenAPI UI is at `/api/docs`. Beat drives everything periodic, including the outbox
+dispatcher every 5 seconds, so without a worker and beat no alerts are created. Other commands:
+`python -m app.cli dispatch` (drain the outbox once), `verify-audit` (exit 1 if the chain is broken), `purge`.
+
+### Load third-party API keys
+
+```bash
+cd backend && uv run python -m app.cli load-secrets --env-file ../.env   # or only from the environment
+# {"abusech": "skipped", "hibp": "set", "misp": "skipped", "nvd": "unchanged", "otx": "skipped"}
+```
+
+See [Step 4](#step-4-cli-load-secrets). Admins can also use `PUT /api/v1/integrations/{name}`.
+
+### Calling the API from a shell
+
+Browser sessions use an HttpOnly cookie. Unsafe methods also need `X-CSRF-Token` (from `GET /api/auth/me`) and
+an allowed `Origin`. To try endpoints with curl, log in once in a browser at
+`http://localhost:3100/api/auth/login?return_to=/` (the Next.js dev server from Step 11, or point
+`SENTINEL_PUBLIC_BASE_URL` at the API directly), copy the `sentinel_session` cookie value, then:
+
+```bash
+export API=http://localhost:8000 ORIGIN=http://localhost:3100
+export SID='<sentinel_session cookie value>'
+export CSRF=$(curl -s -H "Cookie: sentinel_session=$SID" "$API/api/auth/me" | jq -r .csrf_token)
+sc() { curl -s -H "Cookie: sentinel_session=$SID" -H "X-CSRF-Token: $CSRF" -H "Origin: $ORIGIN" \
+            -H 'Content-Type: application/json' "$@"; }
+sc "$API/api/auth/me" | jq '{roles, permissions}'
+```
+
+Every "Try it" below uses `sc`. Without an IdP, run the step's tests instead, or use the mock API from Step 11,
+which serves the same paths.
+
+## Step 1: Design documents
+
+Commit `572626e`.
+
+**Goal.** Fix the scope, architecture, data model and MVP backlog before any code, so the parallel work streams
+share one contract.
+
+**Files**
+
+| Path | Purpose |
+|---|---|
+| `README.md` | Project summary, document index, guardrails, target repository layout |
+| `docs/ARCHITECTURE.md` | Components, key flows (feeds, exposure, alerting, reports, analyst access), security architecture, scoring models, deployment, decisions |
+| `docs/architecture.html` | Architecture diagram (open in a browser) |
+| `docs/DATA_MODEL.md` | ERD, every table with constraints, data classification (I, P, PD, SPD, S) and retention |
+| `docs/BACKLOG.md` | Phased backlog (Phase 0 foundation to Phase 6) with acceptance criteria and MVP exit criteria |
+| `.gitignore` | Ignore rules |
+
+**How it works**
+
+- `ARCHITECTURE.md`: §1 maps each guardrail to an enforcement point; §2 lists the components; §3 the flows later
+  steps implement (feeds M1, breach exposure M2, alerting M7, reports, analyst access); §4 the security design
+  (RBAC, hash-chained audit, envelope encryption, ASVS L2); §5 the scoring used in code.
+- `DATA_MODEL.md` defines every table that `backend/app/models/` creates in Step 2, including `processing_records`
+  (lawful basis) and the insert-only `audit_log`.
+- Module numbers: 1 threat feeds, 2 breach exposure, 7 alerting and reporting; 3 to 6 are later phases.
+
+**Key code.** The alert risk formula, `docs/ARCHITECTURE.md` §5.3, implemented later in `backend/app/core/risk.py`:
+
+```text
+base         = 10 × CVSS base score        # v4.0 → v3.1 → v3.0; unknown → 5.0
+asset_factor = 0.6 + 0.1 × criticality     # 1 → 0.7 … 5 → 1.1; no asset → 0.9
+bonus        = +15 if in CISA KEV, +5 if known ransomware use
+risk         = clamp(round(base × asset_factor + bonus), 0, 100)
+severity     = critical ≥ 90 · high ≥ 70 · medium ≥ 40 · low ≥ 15 · info
+```
+
+**Tests.** None (documents only); `backend/tests/unit/test_risk.py` later tests this formula.
+
+**Try it.** Open `docs/architecture.html` in a browser and read `docs/ARCHITECTURE.md` §3 next to each step.
+
+## Step 2: Backend foundation
+
+Commit `8d31785`.
+
+**Goal.** Everything the modules build on: configuration, encryption, browser and machine authentication, RBAC,
+the tamper-evident audit trail, lawful-basis records and retention, the transactional outbox, all ORM tables, and
+the asset, integration, audit, privacy and user APIs.
+
+**Files** (under `backend/`)
+
+| Path | Purpose |
+|---|---|
+| `pyproject.toml`, `uv.lock`, `pyrightconfig.json` | Dependencies, pytest and ruff settings |
+| `app/main.py`, `app/config.py`, `app/db.py`, `app/logging_config.py` | `create_app()`; `Settings`; async engine and `get_session`; JSON logging with secret scrubbing |
+| `app/security/oidc.py`, `app/security/sessions.py` | OIDC relying party (discovery, PKCE, token validation, `extract_roles`, `mfa_satisfied`); `SessionStore` in Redis |
+| `app/security/rbac.py`, `app/security/deps.py` | `Role`, `PERMISSIONS`, `Principal`; `resolve_principal`, `require()`, `authenticated()`, `public()`, CSRF/Origin checks |
+| `app/security/middleware.py` | Pure ASGI middleware: request context, security headers, rate limits, body-size limit |
+| `app/api/auth.py`, `app/api/health.py` | `/api/auth/login`, `/callback`, `/logout`, `/me`; `/api/health/live`, `/ready` |
+| `app/api/errors.py`, `app/api/pagination.py`, `app/api/v1/__init__.py` | `ApiError` envelope; `Page[T]` and keyset cursors; `discover_routers()` |
+| `app/api/v1/assets.py` | Asset inventory, verification, software; the route template for later modules |
+| `app/api/v1/{integrations,audit,privacy,users}.py` | Write-only integration secrets; audit browse and verify; processing records and retention; users |
+| `app/core/crypto.py`, `app/core/vault.py` | AES-GCM or Vault Transit encryption, `BlindIndex`, `mask_email`, `secret_fingerprint`; Vault client |
+| `app/core/integrations.py` | `get_secret`, `set_secret`, `clear_secret`, `validate_config` |
+| `app/core/audit.py`, `app/core/privacy.py` | `record()`, `record_independent()`, `verify_chain()`; `ProcessingBasis`, `open_record()`, `close_record()`, `purge_expired()` |
+| `app/core/events.py` | `emit()`, `dispatch_pending()`, `on()`, `publish_realtime()` (Redis channel `sentinel:events`) |
+| `app/core/{risk,ssrf,canonical,discovery,redis}.py` | Risk scores; SSRF guard (`validate_url`, `validate_host_port`); canonical asset values; plug-in discovery; Redis client |
+| `app/models/`, `app/schemas/foundation.py` | All tables for the foundation and Modules 1, 2 and 7, `ddl.py` (audit chain), `seed.py`; foundation API models |
+| `tests/conftest.py`, `tests/helpers/{factories,oidc}.py`, `tests/unit/`, `tests/integration/` | Fixtures, factories, a stub IdP, the tests below |
+
+**How it works**
+
+- *Login (BFF).* `/api/auth/login` keeps a single-use state (nonce, PKCE verifier, return path) in Redis and
+  redirects to the IdP; `/callback` validates the ID token, requires MFA (`amr`/`acr`), maps roles through
+  `oidc_role_map`, provisions the user just in time and sets the cookie. Tokens never reach the browser.
+- *Machine clients* send `Authorization: Bearer <token>`; `service_reader` gets `iocs:read`, `iocs:export`,
+  `alerts:read` only.
+- *Authorization.* Every route depends on `require("<perm>")`, `authenticated()` or `public()`; a route without a
+  decision fails `test_route_permissions.py`. Denials are audited in their own transaction (`authz.denied`).
+- *CSRF.* Cookie sessions need `X-CSRF-Token` (the session's token) and an allowed `Origin` on unsafe methods.
+- *Audit.* State changes call `await audit.record(...)` in the same transaction. A `BEFORE INSERT` trigger assigns
+  a gapless id and chains `hash = sha256(prev_hash || canonical row)`; triggers reject `UPDATE`, `DELETE`,
+  `TRUNCATE`. `redact()` strips secret-looking keys; `GET /api/v1/audit/verify` recomputes the chain.
+- *Lawful basis.* Every check against an asset or identifier calls `open_record()` with a `ProcessingBasis`, then
+  `close_record()`; `result_summary` holds counts and codes only. DB CHECKs `lia_required`,
+  `consent_ref_required` and `performer_required` back this up.
+- *Retention.* `retention_policies` holds days per data class (for example `processing_records` 1095,
+  `audit_log` 2555); `purge_expired()` deletes what is past due unless on legal hold.
+- *Events.* `emit()` writes to `event_outbox` in the producer's transaction. `dispatch_pending()` takes due rows
+  `FOR UPDATE SKIP LOCKED`, runs each handler in a SAVEPOINT, retries with backoff (5 s to 2 h) and parks an
+  event after 8 attempts. Delivery is at least once, so handlers are idempotent.
+- *Assets and secrets.* Monitoring flags need a verified asset of the right type (`_check_monitoring` plus DB
+  CHECKs; unverify turns them off). Integration secrets are encrypted per name, exposed only as `has_secret` and
+  `secret_fingerprint`, never logged or audited.
+
+**Key code**
+
+`backend/app/security/deps.py`, `require()`: the dependency every route uses.
+
+```python
+def require(permission: str) -> Callable[[Request], Awaitable[Principal]]:
+    if permission not in PERMISSIONS:
+        raise ValueError(f"unknown permission {permission!r}")
+
+    async def dependency(request: Request) -> Principal:
+        principal = await resolve_principal(request)
+        if principal is None:
+            raise ApiError(401, "unauthenticated", "Authentication required")
+        if not principal.has(permission):
+            await audit.record_independent(
+                action="authz.denied",
+                outcome="denied",
+                actor=principal,
+                target_type="route",
+                target_id=f"{request.method} {request.url.path}",
+                details={"permission": permission},
+            )
+            raise ApiError(403, "forbidden", "You do not have permission to perform this action")
+        return principal
+
+    dependency.__sentinel_permission__ = permission  # type: ignore[attr-defined]
+    dependency.__name__ = f"require_{permission.replace(':', '_')}"
+    return dependency
+```
+
+`backend/app/core/privacy.py`, `ProcessingBasis`: the lawful basis attached to every check.
+
+```python
+class ProcessingBasis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lawful_basis: LawfulBasis
+    purpose: str = Field(min_length=10, max_length=500)
+    lia_ref: str | None = Field(default=None, max_length=100)
+    consent_ref: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _references(self) -> ProcessingBasis:
+        if self.lawful_basis == "legitimate_interests" and not self.lia_ref:
+            raise ValueError("lia_ref (Legitimate Interests Assessment reference) is required for legitimate_interests")
+        if self.lawful_basis == "consent" and not self.consent_ref:
+            raise ValueError("consent_ref is required when the lawful basis is consent")
+        return self
+```
+
+`backend/app/models/ddl.py`, `audit_log_chain()` (SQL inside a Python string): the hash chain.
+
+```sql
+CREATE OR REPLACE FUNCTION audit_log_chain() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE
+  head audit_chain_head;
+BEGIN
+  SELECT * INTO head FROM audit_chain_head WHERE id = 1 FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION USING MESSAGE = 'audit chain head row is missing';
+  END IF;
+  NEW.id := head.last_id + 1;
+  NEW.ts := clock_timestamp();
+  NEW.prev_hash := head.last_hash;
+  NEW.hash := sha256(NEW.prev_hash || convert_to(audit_canonical(NEW), 'UTF8'));
+  UPDATE audit_chain_head SET last_id = NEW.id, last_hash = NEW.hash WHERE id = 1;
+  RETURN NEW;
+END
+$fn$
+```
+
+**Tests**
+
+- `test_auth_flow.py`: PKCE, state and nonce, single-use state, safe `return_to`, MFA via `amr` or `acr`, logout
+  with CSRF, idle and absolute session lifetimes, hashed session ids in Redis.
+- `test_route_permissions.py`: every route declares an access decision; only allowlisted routes are public.
+- `test_audit_log.py`: gapless append-only chain; modified, deleted and truncated rows are detected.
+- `test_privacy.py`, `test_events.py`, `test_http_security.py`: lawful-basis rules and retention with legal hold;
+  outbox retry, parking and single processing; headers, limits, CSRF, bearer scopes, audited 403s.
+- Also `test_assets_api.py`, `test_integrations_api.py`, `test_governance_api.py` and the unit tests
+  `test_{config,crypto,oidc,rbac,risk,ssrf,vault}.py`.
+
+**Try it**
+
+```bash
+curl -s "$API/api/health/live"
+# Create, verify and monitor an organization-owned domain (admin: assets:write)
+ASSET=$(sc -X POST "$API/api/v1/assets" \
+  -d '{"type":"domain","value":"example.com","criticality":4,"environment":"prod"}' | jq -r .id)
+sc -X POST "$API/api/v1/assets/$ASSET/verify" -d '{"method":"dns_txt","evidence":"TXT record checked"}'
+sc -X PATCH "$API/api/v1/assets/$ASSET" -d '{"monitor_hibp":true}' | jq '{verified, monitor_hibp}'
+sc "$API/api/v1/audit?limit=5" | jq '.items[] | {action, outcome, hash}'   # audit:read
+sc "$API/api/v1/audit/verify"                                              # audit:verify
+sc "$API/api/v1/privacy/retention"                                         # privacy:read
+```
+
+Without a session: `cd backend && uv run pytest tests/integration/test_assets_api.py tests/integration/test_audit_log.py -q`.
+
+## Step 3: Platform runtime
+
+Commit `c12df44`, followed by the fix `f2facca` (beat schedule collection no longer depends on import order).
+
+**Goal.** The runtime the modules share: outbound HTTP with limits, a mailer, Celery with queues and auto-collected
+beat schedules, the Alembic baseline with app-role grants, the operational CLI, ATT&CK heuristics, the feed
+connector contract and the REST/event contract (`docs/API.md`).
+
+**Files**
+
+| Path | Purpose |
+|---|---|
+| `backend/app/core/http.py`, `backend/app/core/mailer.py` | `outbound_client()`, `fetch()`, `request_with_retries()`, `redact_url()`; `send_email()` with header-injection checks |
+| `backend/app/core/attack_map.py` | `suggest_for_event()`, `suggest_for_threat_types()`, `is_technique_id()` |
+| `backend/app/feeds/base.py` | Connector contract: observations, `Batch`, `FeedContext`, `Connector`, `register_connector`, `register_sink`, `load_plugins()` |
+| `backend/app/workers/{celery_app,runtime,tasks}.py` | `celery_app`, `QUEUES`, `TASK_ROUTES`; `run_async()`; outbox dispatch, retention purge, audit anchor |
+| `backend/app/cli.py` | `seed`, `verify-audit`, `purge`, `dispatch` |
+| `backend/alembic.ini`, `backend/migrations/` | Alembic (async, owner URL); baseline `versions/20261125_0001_initial_schema.py` with audit DDL and `GRANTS_SQL` |
+| `backend/app/alerting/notify.py` | Contract stub for `enqueue_for_alert` (implemented in Step 9) |
+| `docs/API.md` | REST paths, shapes, permissions and domain-event payloads shared with the web UI |
+| `backend/tests/integration/test_workers.py`, `backend/tests/unit/test_{attack_map,feeds_base,outbound}.py` | Tests |
+
+**How it works**
+
+- *Outbound HTTP.* `outbound_client()` with `fetch()` or `request_with_retries()` caps response size, retries and
+  honors `Retry-After`; `redact_url()` keeps keys out of logs. User-configured destinations (webhooks, SIEM, MISP,
+  reset hooks) must also pass `app.core.ssrf.validate_url` / `validate_host_port` at save and send time; redirects
+  are never followed.
+- *Celery.* Task names are `sentinel.<area>.<action>`; the area picks the queue. Every `app/<pkg>/tasks.py` is
+  imported and its `BEAT_SCHEDULE` merged (re-collected after finalize since `f2facca`). Tasks are thin wrappers
+  around async functions run by `run_async()`; handlers enqueue through seams such as `enqueue_pull()` that tests
+  monkeypatch.
+- *Audit anchor.* Daily, `write_audit_anchor()` verifies the chain and appends the head hash to
+  `<report_storage_dir>/audit-anchors/<date>.jsonl`, outside the database's control.
+- *Feed contract.* `beat/API -> runner -> Connector.fetch(ctx) yields Batch -> sinks persist -> commit`.
+  Connectors never touch the database; sinks persist in the runner's transaction and emit events (runner: Step 5).
+- *API contract.* `docs/API.md` lists every path, permission, error shape and event payload; modules report any
+  deviation.
+
+**Key code**
+
+`backend/app/workers/celery_app.py`, `TASK_ROUTES`:
+
+```python
+QUEUES = ("default", "feeds", "alerts", "notify", "reports", "maintenance")
+TASK_ROUTES = {
+    "sentinel.feeds.*": {"queue": "feeds"},
+    "sentinel.exposure.*": {"queue": "feeds"},
+    "sentinel.events.*": {"queue": "alerts"},
+    "sentinel.alerts.*": {"queue": "alerts"},
+    "sentinel.notify.*": {"queue": "notify"},
+    "sentinel.reports.*": {"queue": "reports"},
+    "sentinel.maintenance.*": {"queue": "maintenance"},
+}
+```
+
+`backend/app/feeds/base.py`, `Connector`:
+
+```python
+class Connector(Protocol):
+    key: ClassVar[str]  # a feed_sources.key (see app.models.intel.FEED_KEYS)
+
+    def fetch(self, ctx: FeedContext) -> AsyncIterator[Batch]:
+        """Async generator yielding batches (keep each batch <= ~2000 observations)."""
+        ...
+```
+
+**Tests**
+
+- `test_workers.py`: routes and merged beat schedules (independent of import order), one event loop per worker,
+  outbox drain, retention job audit, audit anchor file.
+- `test_outbound.py`: no redirects, size caps, retries with `Retry-After`; mailer header-injection checks.
+- `test_feeds_base.py` (registration, `Batch` counters) and `test_attack_map.py` (technique suggestions).
+
+**Try it**
+
+```bash
+cd backend
+uv run python -m app.cli verify-audit      # prints the verification result; exit 1 if broken
+uv run python -m app.cli dispatch          # drain the outbox once
+uv run celery -A app.workers.celery_app inspect registered   # with a worker running
+uv run pytest tests/integration/test_workers.py tests/unit/test_outbound.py -q
+```
+
+## Step 4: CLI load-secrets
+
+Commit `ef02d97`.
+
+**Goal.** Let operators store third-party API keys from environment variables or a `.env` file as encrypted
+integration secrets, without the keys ever appearing on a command line, in output or in the audit log.
+
+**Files**
+
+| Path | Purpose |
+|---|---|
+| `backend/app/cli.py` | `SECRET_ENV_VARS`, `CONFIG_ENV_VARS`, `parse_env_file()`, `load_secrets()`, the `load-secrets` command |
+| `backend/tests/integration/test_cli_secrets.py` | Encryption at rest, idempotency, config handling, no key in output or audit |
+
+**How it works**
+
+- Each variable maps to an integration name and kind; empty ones are `skipped`, a row of another kind gives
+  `error:kind_mismatch`. `MISP_BASE_URL` goes into the `misp` config through `validate_config()`.
+- An unchanged secret (compared after decryption) and config give `unchanged` and no write. Otherwise
+  `set_secret()` encrypts the key and the audit entry (`integration.update`, actor `cli:load-secrets`) holds only
+  flags and config key names.
+- The command prints a JSON map of results and exits 1 if any result starts with `error:`.
+
+**Key code**
+
+`backend/app/cli.py`, the variable map:
+
+```python
+# environment variable -> (integration name, integration kind)
+SECRET_ENV_VARS: dict[str, tuple[str, str]] = {
+    "NVD_API_KEY": ("nvd", "nvd"),
+    "ABUSECH_AUTH_KEY": ("abusech", "abusech"),
+    "OTX_API_KEY": ("otx", "otx"),
+    "HIBP_API_KEY": ("hibp", "hibp"),
+    "MISP_API_KEY": ("misp", "misp"),
+}
+# environment variable -> (integration name, config key); applied together with that integration's secret
+CONFIG_ENV_VARS: dict[str, tuple[str, str]] = {
+    "MISP_BASE_URL": ("misp", "base_url"),
+}
+```
+
+`backend/app/cli.py`, `_load_secrets()`:
+
+```python
+async def _load_secrets(args: argparse.Namespace) -> int:
+    env = dict(os.environ)
+    if args.env_file:
+        env.update(parse_env_file(args.env_file))
+    results = await load_secrets(env)
+    print(json.dumps(results, sort_keys=True))
+    return 1 if any(v.startswith("error:") for v in results.values()) else 0
+```
+
+**Tests.** `backend/tests/integration/test_cli_secrets.py`: keys are stored encrypted and audited without their
+values; a second run reports `unchanged`, writes nothing and keeps `MISP_BASE_URL` in the config; a kind mismatch
+is refused; the `.env` parser.
+
+**Try it**
+
+```bash
+cd backend
+printf 'NVD_API_KEY=%s\nHIBP_API_KEY=%s\n' '<nvd api key>' '<hibp api key>' > /tmp/sentinel-keys.env
+uv run python -m app.cli load-secrets --env-file /tmp/sentinel-keys.env && rm /tmp/sentinel-keys.env
+sc "$API/api/v1/integrations" | jq '.[] | {name, kind, has_secret, secret_fingerprint}'   # integrations:read
+```
+
+## Step 5: Vulnerabilities module
+
+Merge `8b4c5fc` (feat/vulns, 25 commits), then `617f12c` (shared stats in `backend/app/vulns/stats.py`;
+`vuln.kev_added` only for KEV listings from the last 14 days).
+
+**Goal.** Run feeds reliably (runner, locks, scheduling, `/feeds`) and turn NVD and CISA KEV data into a CVE
+catalogue matched against the organization's software inventory, with ATT&CK techniques synced weekly.
+
+**Files**
+
+| Path | Purpose |
+|---|---|
+| `backend/app/feeds/runner.py` | `run_feed()`: one run of one source (lock, processing record, `FeedRun`, batches, failure accounting) |
+| `backend/app/feeds/{locks,status,schemas}.py` | `source_lock()` (advisory lock); `feed_status()`, `is_due()`; `/feeds` models |
+| `backend/app/feeds/tasks.py`, `backend/app/feeds/seeds.py` | `sentinel.feeds.schedule` and `sentinel.feeds.pull` with the `enqueue_pull()` seam; `FEED_SEEDS` |
+| `backend/app/vulns/nvd.py`, `backend/app/vulns/kev.py` | `NvdConnector` (CVE API 2.0, pagination, pacing, CVSS precedence), `NvdCveLookup`; `CisaKevConnector` |
+| `backend/app/vulns/connectors.py` | Registers both connectors and the `vulnerability` sink |
+| `backend/app/vulns/sink.py`, `backend/app/vulns/stix.py` | `vulnerability_sink()`: merge-upsert, STIX 2.1 SDO, `vuln.created` / `vuln.kev_added`, matching |
+| `backend/app/vulns/cpe.py`, `backend/app/vulns/matching.py` | CPE 2.3 parsing and version ranges; `match_vulnerabilities()`, `rematch_recent()` |
+| `backend/app/vulns/{payloads,backfill,attack,tasks}.py` | Event payloads; KEV backfill via NVD; ATT&CK catalogue sync; Celery tasks |
+| `backend/app/vulns/{common,schemas,stats}.py` | Shared helpers, API models, counters shared with the dashboard |
+| `backend/app/api/v1/{feeds,vulnerabilities,attack}.py` | `/feeds`, `/vulnerabilities`, `/attack/techniques` |
+| `backend/tests/fixtures/vulns/*.json`, `backend/tests/helpers/vulns_factories.py` | Recorded NVD, KEV and ATT&CK payloads; factories |
+
+**How it works**
+
+- *Scheduling.* `sentinel.feeds.schedule` (every 60 s) enqueues `sentinel.feeds.pull` for each enabled source
+  that `is_due()`; `POST /feeds/{key}/run` (`feeds:run`) enqueues a manual run (202).
+- *A run* (`run_feed`): per-source advisory lock (busy gives `locked`; a source missing its required key is
+  skipped); a `feed_ingest` processing record built from the `feed_sources` row (LIA reference defaults to
+  `SENTINEL_DEFAULT_LIA_REF`); a `FeedRun`; the key from `get_secret()`; then per `Batch`: sinks, counters, cursor,
+  commit. Failure rolls back the open batch, stores a sanitized error, increments `consecutive_failures` and emits
+  `feed.failed`. Every run publishes `feed.run_finished`.
+- *Sources* (`FEED_SEEDS`): NVD works without a key (slower pacing), abuse.ch feeds need `abusech`, OTX and MISP
+  their own keys; MISP is seeded disabled with TLP amber.
+- *Sink.* Rejects malformed CVE ids and scores; NVD owns description and CWEs, KEV only fills gaps. New CVEs emit
+  `vuln.created`; a new KEV listing emits `vuln.kev_added` only if CISA added it in the last 14 days, so the first
+  catalogue sync does not flood alerting.
+- *Matching.* CPE criteria against `asset_software`; each new `vulnerability_matches` row emits `vuln.asset_match`.
+  `vuln_rematch` (daily) re-matches KEV CVEs and CVEs modified in the last 120 days.
+- *Permissions.* `feeds:read`, `feeds:run`, `feeds:configure` (admin), `vulns:read`, `vulns:write`, `attack:read`.
+  `feed.configure`, `feed.run` and `vuln_match.update` are audited.
+
+**Key code**
+
+`backend/app/feeds/runner.py`, `_run()`: one committed transaction per batch.
+
+```python
+        async for batch in stream:
+            counts = await _apply_batch(base.SinkContext(session=session, source=source, run=run, now=now), batch)
+            run.fetched += batch.fetched_count
+            run.created += counts.created
+            run.updated += counts.updated
+            run.rejected += counts.rejected
+            run.allowlisted += counts.allowlisted
+            if batch.cursor is not None and not auxiliary:
+                source.cursor = dict(batch.cursor)
+            await session.commit()
+            committed_batches += 1
+```
+
+`backend/app/vulns/sink.py`, `vulnerability_sink()`: events and matching after the merge.
+
+```python
+    for cve_id in ids:
+        row = rows[cve_id]
+        if cve_id in changed or not row.stix:
+            row.stix = stix_vulnerability(row, now=ctx.now, previous=row.stix or None)
+        if cve_id in created:
+            await _announce(session, "vuln.created", row, vuln_payload(row))
+        if row.kev and not was_kev.get(cve_id, False) and _recently_listed(row, ctx.now):
+            await _announce(session, "vuln.kev_added", row, kev_payload(row))
+    await session.flush()
+    await match_vulnerabilities(session, [rows[cve_id] for cve_id in ids], now=ctx.now)
+```
+
+**Tests**
+
+- `test_feeds_runner.py`, `test_feeds_runner_errors.py`: lifecycle with fake connectors, lawful-basis refusal,
+  lock contention, cursor persistence, partial failures, dead-worker cleanup, error sanitizing (keys scrubbed).
+- `test_feeds_{tasks,seeds,api}.py`; parsers against recorded payloads in `test_vulns_{nvd,kev,cpe,payloads}.py`.
+- `test_vulns_{sink,matching,backfill,connectors}.py`: merge rules, events, matches, backfill, registration; plus
+  `test_vulns_attack.py`, `test_vulns_attack_api.py`, `test_vulns_api.py`, `test_vulns_tasks.py`.
+
+**Try it**
+
+```bash
+sc "$API/api/v1/feeds" | jq '.[] | {key, status, has_key, last_success_at}'      # feeds:read
+sc -X POST "$API/api/v1/feeds/cisa_kev/run"                                     # feeds:run -> {"queued": true}
+sc "$API/api/v1/feeds/cisa_kev/runs?limit=3" | jq '.[] | {status, fetched, created, error}'
+sc -X POST "$API/api/v1/assets/$ASSET/software" -d '{"vendor":"apache","product":"log4j","version":"2.14.1"}'
+sc "$API/api/v1/vulnerabilities?kev=true&limit=5" | jq '.items[] | {cve_id, cvss_score, open_matches}'
+sc "$API/api/v1/vulnerabilities/stats"; sc "$API/api/v1/attack/techniques?q=T1190"   # attack:read
+```
+
+Offline: `cd backend && uv run pytest tests -q -k "feeds or vulns"`.
+
+## Step 6: IOC intelligence module
+
+Merge `929b443` (feat/intel, 17 commits).
+
+**Goal.** Ingest indicators from abuse.ch (URLhaus, MalwareBazaar, ThreatFox), AlienVault OTX and MISP into one
+deduplicated, scored IOC store with STIX 2.1, an allowlist, asset matching and an optional OpenSearch index.
+
+**Files** (under `backend/`)
+
+| Path | Purpose |
+|---|---|
+| `app/intel/{canonical,scoring,stix}.py` | `canonicalize()` (refang, bogons, IDNA, URLs, hashes); `confidence_for()`, `expires_at()`; STIX 2.1 with TLP 2.0 |
+| `app/intel/matching.py`, `app/intel/sink.py` | `AllowlistMatcher`, `AssetMatcher`; the `indicator` sink (upsert IOCs and sightings, score, emit events) |
+| `app/intel/connectors/` | `urlhaus.py`, `malwarebazaar.py`, `threatfox.py` (key `abusech`), `otx.py`, `misp.py`; registered in `__init__.py` |
+| `app/intel/{allowlist,search,opensearch}.py` | Allowlist apply and re-evaluation; Postgres search for `/iocs`; derived OpenSearch index |
+| `app/intel/{handlers,decay,tasks,schemas}.py` | `index_ioc`; nightly decay (`sentinel.maintenance.ioc_decay`), weekly `sentinel.feeds.ioc_reindex`; models |
+| `app/api/v1/iocs.py`, `app/api/v1/allowlist.py` | The IOC and allowlist endpoints |
+| `tests/fixtures/intel/*.json`, `tests/helpers/intel_factories.py` | Recorded feed and OpenSearch payloads; factories |
+
+**How it works**
+
+- Connectors run through the Step 5 runner (one `feed_ingest` processing record per pull) and drop reporter
+  names, comments and e-mail-address indicators before yielding.
+- The sink handles chunks of up to 2,000 observations: canonicalize (invalid: `rejected`), drop live allowlist
+  matches (`allowlisted`), lock existing IOCs, then merge sightings, confidence (noisy-OR over sources times decay),
+  TTL, tags, threat types, malware families, ATT&CK ids, the most restrictive TLP and a STIX document.
+- Events in the same transaction: `ioc.created`, `ioc.updated` (changed IOCs) and `ioc.asset_match` once per
+  (IOC, verified asset): an IP equal to an IP asset or inside a CIDR asset, or a domain or URL host at or below a
+  domain or hostname asset. An advisory lock serializes sink batches, decay and allowlist changes.
+- OpenSearch is optional and derived: `index_ioc` mirrors changes, the weekly rebuild swaps an alias atomically;
+  reads always come from Postgres.
+- Nightly decay recomputes confidence, expires IOCs past `expires_at`, releases IOCs whose allowlist entry
+  lapsed, emits `ioc.updated` and audits `ioc.decay`. `POST /allowlist` canonicalizes (refusing overly broad
+  CIDRs), marks matching IOCs `allowlisted` and audits; `DELETE` re-evaluates; a busy lock gives 503.
+- Exports: `stix` (STIX 2.1 bundle) or `csv` (formula-injection safe, at most 50,000 rows).
+- Permissions: `iocs:read` (all roles), `iocs:write`, `iocs:export`, `allowlist:write`.
+
+**Key code**
+
+`backend/app/intel/scoring.py`, `noisy_or()` to `confidence_for()` (the sink emits `ioc.created`,
+`ioc.updated` and `ioc.asset_match` with `emit()` after its bulk upserts; `app/intel/handlers.py::index_ioc`
+consumes the first two):
+
+```python
+def noisy_or(evidence: Iterable[tuple[float, int]]) -> float:
+    miss = 1.0
+    for r, c in evidence:
+        weight = min(1.0, max(0.0, r)) * clamp(int(c)) / 100
+        miss *= 1.0 - weight
+    return 1.0 - miss
+
+
+def decay(ioc_type: str, days_since_last_seen: float) -> float:
+    return 0.5 ** (max(0.0, days_since_last_seen) / HALF_LIFE_DAYS[ioc_type])
+
+
+def days_between(earlier: dt.datetime, later: dt.datetime) -> float:
+    return (later - earlier).total_seconds() / SECONDS_PER_DAY
+
+
+def confidence_for(
+    evidence: Iterable[tuple[float, int]], *, ioc_type: str, last_seen: dt.datetime, now: dt.datetime
+) -> Score:
+    p = noisy_or(evidence)
+    factor = decay(ioc_type, days_between(last_seen, now))
+    return Score(base=clamp(round_half_up(100 * p)), confidence=clamp(round_half_up(100 * p * factor)))
+```
+
+**Tests**
+
+- Unit: `test_intel_canonical.py` (with property tests), `test_intel_scoring.py`, `test_intel_stix.py` (every
+  object parses with `allow_custom=False`), `test_intel_matching.py`, `test_intel_connectors_{abusech,otx_misp}.py`,
+  `test_intel_opensearch.py`.
+- Integration: `test_intel_sink.py` (dedupe, sightings, confidence, allowlist, asset matches, events),
+  `test_intel_{iocs_api,allowlist_api,handlers,opensearch,tasks}.py`.
+
+**Try it**
+
+```bash
+sc -X POST "$API/api/v1/feeds/urlhaus/run"                                   # needs the abusech key
+sc "$API/api/v1/iocs?type=url&min_confidence=60&limit=5" | jq '.items[] | {id, value, confidence, sources}'
+sc "$API/api/v1/iocs/stats"
+sc "$API/api/v1/iocs/export?format=stix&type=domain" -o iocs-bundle.json     # iocs:export
+sc -X POST "$API/api/v1/allowlist" \
+  -d '{"type":"domain_suffix","value":"example.net","reason":"Partner CDN, reviewed by the SOC"}'
+sc -X POST "$API/api/v1/iocs/<ioc id>/tags" -d '{"add":["campaign:test"]}'   # iocs:write
+```
+
+Offline: `cd backend && uv run pytest tests -q -k intel`.
+
+## Step 7: Alerting module
+
+Merge `913a5cb` (feat/alerting), then `617f12c` (the dashboard reuses the module stats).
+
+**Goal.** Turn domain events into scored, deduplicated alerts through analyst-editable rules, with an alert
+lifecycle, a dashboard and a live SSE stream.
+
+**Files** (under `backend/`)
+
+| Path | Purpose |
+|---|---|
+| `app/alerting/conditions.py` | Rule DSL: field registry per event type, strict validation, pure `evaluate()` and `explain()` |
+| `app/alerting/scoring.py`, `templates.py`, `attack.py` | `score_event()` via `app.core.risk`, severity floor/override; alert text and evidence; technique validation |
+| `app/alerting/engine.py`, `handlers.py` | `process_event()`; `handle_alert_event` registered for each of `ALERT_EVENT_TYPES` |
+| `app/alerting/lifecycle.py`, `realtime.py`, `sse.py` | Transitions, assignment, edits; `publish_after_commit()`; `event_stream()` (15 s keepalive, 300 s max) |
+| `app/alerting/{dashboard,stats,queries,schemas,seeds}.py` | Dashboard aggregates, stats, read queries, API models, six default rules |
+| `app/api/v1/{alerts,rules,dashboard,stream}.py`, `tests/helpers/alerting_factories.py` | The endpoints; factories |
+
+**How it works**
+
+- Handlers cover exactly the alert-producing types (`ioc.created`, `ioc.asset_match`, `vuln.created`,
+  `vuln.kev_added`, `vuln.asset_match`, `exposure.detected`, `feed.failed`); `ioc.updated` never reaches the engine.
+- Per event: load enabled rules for the type, resolve `asset_id`, score once (`ARCHITECTURE.md` §5.3), build a
+  flat context (`cve.cvss`, asset fields, `risk_score`, `severity`, ...) and evaluate each rule.
+- Per match: apply `severity_floor` / `severity_override`, union ATT&CK ids, fingerprint `sha256(rule_id|entity)`.
+  An open alert with that fingerprint inside `dedup_window_seconds` absorbs the occurrence (severity only
+  escalates, `alert.updated`); otherwise a new alert is inserted in a SAVEPOINT, notified (Step 9), audited
+  (`alert.create`) and published (`alert.created`). Event ids in `evidence["event_ids"]` make redelivery a no-op.
+- Lifecycle: `new` to `acknowledged`, `in_progress`, `resolved`, `false_positive` or `suppressed`; closed alerts
+  reopen to `new`; every change is audited. Rules: optimistic locking (`version`, stale gives 409),
+  `/rules/schema` for the UI builder, `/rules/test` dry runs; conditions are validated (depth 5, 50 leaves).
+- Alerts derive from checks that already have a lawful basis, so no extra processing record is written; they
+  reference personal data only by id or masked form.
+- Permissions: `alerts:read` (includes `service_reader`), `alerts:write`, `rules:read`, `rules:write`,
+  `dashboard:read` (also `/stream`).
+
+**Key code**
+
+`backend/app/alerting/engine.py`, `_apply()`: dedup or create.
+
+```python
+async def _apply(session: AsyncSession, occ: Occurrence) -> Alert | None:
+    existing = await _open_alert(session, occ.fingerprint)
+    if existing is not None and _seen(existing, occ.event.id):
+        return None  # redelivery of an event this alert already absorbed
+    if existing is None and await _closed_alert_saw(session, occ):
+        return None  # redelivery after the alert was closed: never resurrect it
+    window_start = occ.now - dt.timedelta(seconds=occ.rule.dedup_window_seconds)
+    if existing is not None and existing.last_seen_at >= window_start:
+        return await _record_occurrence(session, existing, occ)
+    try:
+        async with session.begin_nested():
+            alert = _new_alert(occ)
+            session.add(alert)
+            await session.flush()
+    except IntegrityError as exc:
+        if not _is_open_fingerprint_conflict(exc):
+            raise
+        existing = await _open_alert(session, occ.fingerprint)
+        if existing is None:
+            raise
+        if _seen(existing, occ.event.id):
+            return None
+        return await _record_occurrence(session, existing, occ)
+    await notify.enqueue_for_alert(session, alert, occ.rule)
+```
+
+`backend/app/alerting/conditions.py`, `evaluate()`:
+
+```python
+def evaluate(conditions: Mapping[str, Any], context: Mapping[str, Any]) -> bool:
+    """Pure evaluation of a (validated) condition tree against a flat context."""
+    if not conditions:
+        return True
+    if "all" in conditions:
+        return all(evaluate(c, context) for c in conditions["all"])
+    if "any" in conditions:
+        return any(evaluate(c, context) for c in conditions["any"])
+    if "not" in conditions:
+        return not evaluate(conditions["not"], context)
+    return _leaf_matches(conditions, context)
+```
+
+**Tests**
+
+- Unit: `test_alerting_conditions.py`, `test_alerting_conditions_properties.py` (hypothesis: generated rules
+  validate and obey boolean laws), `test_alerting_{scoring,sse,dashboard}.py`.
+- Integration: `test_alerting_engine.py` (create versus dedupe, redelivery), `test_alerting_realtime.py` (never
+  published on SAVEPOINT release), `test_alerting_{lifecycle,rules_api,alerts_api,dashboard,dashboard_api,stream_api,seeds}.py`.
+
+**Try it**
+
+```bash
+sc "$API/api/v1/rules" | jq '.[] | {name, event_type, enabled}'              # the six default rules
+sc -X POST "$API/api/v1/rules/test" -d '{"rule": {"name": "CVSS 9+", "event_type": "vuln.created",
+  "conditions": {"field": "cve.cvss", "op": "gte", "value": 9}}, "event": {"event_type": "vuln.created",
+  "payload": {"cve_id": "CVE-2021-44228", "cvss_score": 10.0, "kev": true}}}'  # {"matched": true, ...}
+sc "$API/api/v1/alerts?status=new&severity=critical&limit=5" | jq '.items[] | {id, title, risk_score}'
+sc -X POST "$API/api/v1/alerts/<alert id>/transition" -d '{"to":"acknowledged","note":"Triage started"}'
+sc "$API/api/v1/dashboard/summary"; sc "$API/api/v1/dashboard/timeseries?metric=alerts&days=14"
+curl -N -H "Cookie: sentinel_session=$SID" "$API/api/v1/stream"               # SSE; Ctrl-C to stop
+```
+
+## Step 8: Breach exposure (Module 2)
+
+Merge `4d7b74d` (feat/exposure).
+
+**Goal.** Detect breached employee accounts on the organization's own verified domains through the HIBP domain
+search, store them encrypted and scored, and drive them through a triage and password-reset workflow.
+
+**Files** (under `backend/`)
+
+| Path | Purpose |
+|---|---|
+| `app/exposure/hibp.py` | HIBP API v3 client: domain search, subscribed domains, breach catalogue; typed errors |
+| `app/exposure/catalog.py` | Breach catalogue upsert; descriptions sanitized with nh3 |
+| `app/exposure/service.py` | `check_domain()`, `run_check()`, `check_all_domains()`; guardrail `is_monitorable()` |
+| `app/exposure/workflow.py` | State machine `TRANSITIONS`, accept-risk rules, `expire_accepted_risk()` |
+| `app/exposure/reset.py` | Reset providers (`keycloak`, `webhook`, `manual`), `request_reset()`, `complete_reset()` |
+| `app/exposure/{stats,schemas,tasks}.py` | Counters shared with the dashboard; API models; `sync_breaches`, `check_domains`, `check_domain`, `expire_accepted_risk` and the `enqueue_check()` seam |
+| `app/api/v1/exposures.py`, `app/api/v1/breaches.py` | `/exposures` and `/breaches` |
+| `tests/fixtures/exposure/*.json`, `tests/helpers/exposure_factories.py` | Recorded HIBP and Keycloak payloads; factories |
+
+**How it works**
+
+- *Guardrail.* Only verified domain assets with `monitor_hibp` are checked: DB CHECK
+  `hibp_requires_verified_domain`, `_check_monitoring()` on the asset API and `is_monitorable()` before every HIBP
+  call. No endpoint accepts an e-mail address.
+- *Checks.* Daily catalogue sync (04:10) and `check_domains` (04:40), each domain under a `hibp_domain_search`
+  record with `system_basis()`. `POST /exposures/check` takes the caller's basis instead (409 if one is running).
+- *Ingest.* Per alias and breach (fabricated and spam-list breaches skipped): blind-index HMAC for dedup,
+  `encrypt_pii()`, `mask_email()`, `score_exposure()`; new pairs emit `exposure.detected` with the masked address
+  only. The record closes with counts; the dashboard push follows the commit.
+- *Workflow.* `TRANSITIONS` below; `accepted_risk` needs `exposures:accept_risk` (admin) and ends within 365 days
+  (a daily job moves lapsed ones back to `triaged`). Moves are audited as `exposure.transition`, notes masked.
+- *Resets.* `keycloak` (`keycloak_admin` integration), `webhook` (HMAC-signed, SSRF-checked, `reset_webhook`) or
+  `manual`; `exposures:reset_bulk` (admin) for many.
+- *Visibility.* Full addresses need `exposures:read_pii` (audited as `exposure.pii_view`); sensitive breaches are
+  `restricted` without `exposures:read_sensitive`.
+
+**Key code**
+
+`backend/app/exposure/service.py`, the guardrail in SQL and Python:
+
+```python
+def monitorable_conditions() -> tuple[ColumnElement[bool], ...]:
+    """SQL form of the guardrail: verified domain assets with HIBP monitoring enabled."""
+    return (Asset.type == "domain", Asset.verified_at.is_not(None), Asset.monitor_hibp.is_(True))
+
+
+def is_monitorable(asset: Asset | None) -> bool:
+    return asset is not None and asset.type == "domain" and asset.verified_at is not None and asset.monitor_hibp
+```
+
+`backend/app/exposure/workflow.py`, `TRANSITIONS`:
+
+```python
+TRANSITIONS: dict[str, frozenset[str]] = {
+    "new": frozenset({"triaged", "false_positive"}),
+    "triaged": frozenset({"reset_requested", "accepted_risk", "false_positive"}),
+    "reset_requested": frozenset({"reset_completed", "triaged"}),
+    "reset_completed": frozenset({"closed"}),
+    "accepted_risk": frozenset({"triaged", "closed"}),
+    "false_positive": frozenset({"triaged"}),
+    "closed": frozenset(),
+}
+```
+
+`backend/app/api/v1/exposures.py`, `request_check()`: the caller's lawful basis becomes a processing record.
+
+```python
+    basis = privacy.ProcessingBasis.model_validate(body.model_dump(exclude={"asset_id"}))
+    record = await privacy.open_record(
+        session,
+        check_type=service.CHECK_TYPE,
+        subject_type="asset",
+        subject_ref=str(asset.id),
+        basis=basis,
+        performed_by=principal.user_id,
+        performed_by_system=None if principal.user_id else principal.display,
+```
+
+**Tests**
+
+- Unit: `test_exposure_hibp.py` (typed errors, no key leaks), `test_exposure_catalog.py` (HTML allowlist).
+- Integration: `test_exposure_service.py` (encrypted, scored exposures, events, processing records),
+  `test_exposure_{workflow,reset,api,catalog_sync,stats,tasks}.py`; `test_exposure_alerting_e2e.py` follows a
+  detected exposure through the outbox and the real engine to an alert.
+
+**Try it** (needs the `hibp` key from Step 4 and the verified, monitored asset from Step 2)
+
+```bash
+sc "$API/api/v1/exposures/domains" | jq '.[] | {domain, verified, monitor_hibp, open_exposures}'
+sc -X POST "$API/api/v1/exposures/check" -d "{\"asset_id\": \"$ASSET\",
+  \"lawful_basis\": \"legitimate_interests\", \"lia_ref\": \"LIA-SENTINEL-001\",
+  \"purpose\": \"Detect compromised employee credentials on our own domain\"}"
+sc "$API/api/v1/exposures?status=new&limit=5" | jq '.items[] | {id, email_masked, severity, breach: .breach.name}'
+sc -X POST "$API/api/v1/exposures/<exposure id>/transition" -d '{"to":"triaged"}'
+sc -X POST "$API/api/v1/exposures/<exposure id>/reset" -d '{"provider":"manual","note":"Helpdesk ticket"}'
+sc "$API/api/v1/breaches?q=adobe&limit=3"
+```
+
+## Step 9: Outputs: notifications and reports
+
+Merge `608ff60` (feat/outputs).
+
+**Goal.** Deliver new alerts to Slack, e-mail, signed webhooks, syslog CEF and Splunk HEC with retries, and
+generate scheduled or ad-hoc CSV and PDF reports.
+
+**Files** (under `backend/`)
+
+| Path | Purpose |
+|---|---|
+| `app/alerting/notify.py` | `enqueue_for_alert()`: one pending `Notification` per eligible channel of the rule |
+| `app/outputs/channels/` | `base.py` (`Channel`, `check_url()`, `post()` with a send-time SSRF check) and `slack`, `mail`, `webhook`, `syslog`, `splunk`, `text` |
+| `app/outputs/{cef,messages,sanitize}.py` | CEF rev 25 and RFC 5424 framing; channel-neutral messages; scrubbing |
+| `app/outputs/{delivery,tasks,schemas}.py` | `deliver()`, `sweep()`, `backoff_delay()`; `sentinel.notify.*`; `/channels` models |
+| `app/reports/{generators,render,schedule}.py` | Aggregates per report type; `render_csv()`, `render_pdf()`; cron and timezone checks (at most hourly) |
+| `app/reports/{service,storage,tasks,schemas}.py` | Generation and delivery; file storage; `sentinel.reports.*`; API models |
+| `app/api/v1/channels.py`, `app/api/v1/reports.py` | `/channels`, `/report-definitions`, `/reports` |
+| `tests/fixtures/outputs/*.json`, `tests/helpers/outputs_factories.py` | Recorded Slack and Splunk responses; factories |
+
+**How it works**
+
+- *Fan-out.* For new alerts only, `enqueue_for_alert()` adds a pending notification per enabled channel whose
+  `min_severity` the alert reaches; `ON CONFLICT DO NOTHING` keeps it idempotent.
+- *Delivery.* `sweep()` (every 30 s, `SKIP LOCKED`) and `deliver()`: decrypt the channel secret
+  (`context=f"channel:{id}"`), send, retry after 30 s, 2 m, 8 m, 30 m, 2 h (jittered); the sixth failure is
+  `dead`. Stored errors are sanitized.
+- *Channels.* Validated at save time (SSRF checks included) and checked again at send time; no redirects.
+  Secrets are write-only. Webhooks send `X-Sentinel-Timestamp` and
+  `X-Sentinel-Signature: sha256=HMAC(key, ts + "." + body)`; syslog uses CEF over UDP, TCP or TLS.
+- *Reports.* `POST /reports/generate` (202) or `sentinel.reports.schedule` (cron in an IANA timezone, at most
+  hourly). Generation opens a `report_generation` record (`system_basis()`), renders, stores
+  `<report_storage_dir>/<YYYY>/<MM>/<uuid>.<ext>` with its SHA-256, sets `expires_at` from the `reports`
+  retention (90 days) and delivers to the definition's channels.
+- *Audit.* `channel.*`, `report_definition.*`, `report.generate`, `report.deliver`, `report.download`.
+- Permissions: `channels:read` (admin, analyst), `channels:write` (admin), `reports:read`, `reports:write`.
+
+**Key code**
+
+`backend/app/alerting/notify.py`, `enqueue_for_alert()`:
+
+```python
+async def enqueue_for_alert(session: AsyncSession, alert: Alert, rule: AlertRule | None) -> list[Notification]:
+    if rule is None or not rule.channel_ids:
+        return []
+    wanted = list(dict.fromkeys(rule.channel_ids))
+    channels = (
+        await session.execute(
+            select(NotificationChannel).where(NotificationChannel.id.in_(wanted), NotificationChannel.enabled.is_(True))
+        )
+    ).scalars()
+    rank = severity_rank(alert.severity)
+    eligible = {c.id for c in channels if severity_rank(c.min_severity) <= rank}
+    channel_ids = [cid for cid in wanted if cid in eligible]
+    if not channel_ids:
+        return []
+    stmt = (
+        insert(Notification)
+        .values([{"alert_id": alert.id, "channel_id": cid, "status": "pending", "attempts": 0} for cid in channel_ids])
+        .on_conflict_do_nothing(index_elements=[Notification.alert_id, Notification.channel_id])
+        .returning(Notification)
+    )
+    return list((await session.scalars(stmt)).all())
+```
+
+`backend/app/reports/render.py`, `safe_cell()` (`FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")`):
+
+```python
+def safe_cell(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(FORMULA_TRIGGERS):
+        return "'" + value
+    return value
+```
+
+**Tests**
+
+- Unit: `test_outputs_channels.py` (save-time validation including SSRF, `send()` per channel),
+  `test_outputs_{cef,messages}.py`, `test_reports_render.py`.
+- Integration: `test_outputs_delivery.py` (fan-out, state machine, sweeper), `test_outputs_syslog.py` (local TCP,
+  UDP and TLS servers), `test_outputs_channels_api.py`, `test_reports_{generate,api}.py`, and
+  `test_outputs_e2e.py` (outbox event to alert to delivered notification).
+
+**Try it**
+
+```bash
+# channels:write (admin); the URL must resolve to a public address
+CH=$(sc -X POST "$API/api/v1/channels" -d '{"type":"webhook","name":"SOAR intake","min_severity":"high",
+  "config":{"url":"<https URL of your webhook receiver>"},"secret":"<signing key, 16+ characters>"}' | jq -r .id)
+sc -X POST "$API/api/v1/channels/$CH/test"                                    # {"ok": true} or an error
+sc -X POST "$API/api/v1/report-definitions" -d '{"name":"Weekly executive summary",
+  "report_type":"executive_summary","format":"pdf","schedule_cron":"0 7 * * 1","timezone":"Europe/Berlin"}'
+sc -X POST "$API/api/v1/reports/generate" -d '{"report_type":"kev_exposure","format":"csv"}'
+sc "$API/api/v1/reports?limit=5" | jq '.items[] | {id, status, size_bytes, sha256}'
+sc -OJ "$API/api/v1/reports/<report id>/download"                             # audited
+# route alerts: add the channel id to a rule's channel_ids (PUT /api/v1/rules/{id} with its current version)
+```
+
+## Step 10: Security and privacy documents
+
+Merge `35f4d52` (feat/docs), written against `main` at `f801c5f`.
+
+**Goal.** Record the threat model, the data-protection impact assessment and the legitimate-interests
+assessment, each tied to code paths and tests, so reviewers can check what is implemented and what is not.
+
+**Files**
+
+| Path | Purpose |
+|---|---|
+| `docs/THREAT_MODEL.md` | TM-SENTINEL-001: data flows and trust boundaries, STRIDE per flow, abuse cases AC-01 to AC-12, risk register TM-01 to TM-27, OWASP ASVS 4.0.3 L2 map, security test plan |
+| `docs/DPIA.md` | DPIA-SENTINEL-001 (GDPR Art. 35): processing per module, lawful basis per check type, proportionality, retention, data-subject rights, risks R-01 to R-10, actions DA-01 to DA-12 |
+| `docs/LIA.md` | LIA-SENTINEL-001: purpose, necessity and balancing tests for (A) threat-intelligence ingestion, (B) HIBP monitoring of employee accounts, (C) alerting and reporting |
+
+**How it works (summary)**
+
+- Each control is marked Implemented (path and usually a test), Designed, Planned (feat/web, feat/deploy) or Gap.
+  feat/web has since merged (Step 11); feat/deploy has not.
+- Threat model: 27 risks, 4 High, 14 Medium, 9 Low. The High ones (TM-01, TM-04, TM-19, TM-20) must close before
+  production; TM-01 is that asset verification is an admin attestation (`dns_txt` / `hibp_verified` are not
+  checked automatically). Abuse cases range from profiling individuals and HIBP queries for non-owned domains to
+  SSRF, feed poisoning, injection, audit tampering and rule-DSL abuse.
+- DPIA: `feed_ingest`, `hibp_domain_search` and `report_generation` all rest on legitimate interests under
+  `LIA-SENTINEL-001`; it shows how the database enforces the basis, the retention per data class and the open
+  actions. Controller and DPO are placeholders.
+- LIA: Art. 6(1)(f) holds for all three parts, part B (employee monitoring) only with conditions (DA-01, DA-02,
+  DA-04, DA-06, DA-11); sign-off is pending. `SENTINEL_DEFAULT_LIA_REF` writes this reference into every system
+  processing record; a material change needs a new reference.
+
+**Key code.** `docs/DPIA.md` §3.2 (first lines) and the constraints it cites in
+`backend/app/models/foundation.py`, `ProcessingRecord.__table_args__`:
+
+```markdown
+### 3.2 How the database enforces the basis
+- `processing_records.lawful_basis` and `purpose` are NOT NULL; `lawful_basis` is limited to the six Art. 6 values; `purpose` must be at least 10 characters.
+- `ck_processing_records_lia_required`: `lawful_basis <> 'legitimate_interests' OR lia_ref IS NOT NULL`.
+- `ck_processing_records_consent_ref_required`: `lawful_basis <> 'consent' OR consent_ref IS NOT NULL`.
+```
+
+```python
+    __table_args__ = (
+        enum_check("check_type", CHECK_TYPES),
+        enum_check("subject_type", SUBJECT_TYPES),
+        enum_check("lawful_basis", LAWFUL_BASES),
+        enum_check("outcome", PROCESSING_OUTCOMES),
+        CheckConstraint("char_length(purpose) >= 10", name="purpose_length"),
+        CheckConstraint("lawful_basis <> 'legitimate_interests' OR lia_ref IS NOT NULL", name="lia_required"),
+        CheckConstraint("lawful_basis <> 'consent' OR consent_ref IS NOT NULL", name="consent_ref_required"),
+        CheckConstraint("performed_by IS NOT NULL OR performed_by_system IS NOT NULL", name="performer_required"),
+        Index("ix_processing_records_type_started", "check_type", "started_at"),
+    )
+```
+
+**Tests.** None new; the documents cite existing ones such as
+`tests/integration/test_privacy.py::test_database_rejects_checks_without_a_valid_lawful_basis`.
+
+**Try it.** `grep -n '| TM-' docs/THREAT_MODEL.md` lists the risk register;
+`cd backend && uv run pytest tests/integration/test_privacy.py -q` re-runs the cited evidence.
+
+## Step 11: Web frontend
+
+Merge `56cd553` (feat/web, 22 commits).
+
+**Goal.** A Next.js 15 SOC dashboard for every screen in `docs/API.md`, with RBAC-gated actions, a strict CSP,
+defanged IOCs and live updates, plus a dependency-free mock API so the UI runs without the backend.
+
+**Files** (under `frontend/`)
+
+| Path | Purpose |
+|---|---|
+| `package.json`, `package-lock.json` | Next 15.5, React 19, Recharts; scripts `dev`, `build`, `start`, `lint`, `typecheck`, `test`, `mock`, `dev:mock` |
+| `next.config.ts` | `output: "standalone"`; rewrites `/api/*` to `SENTINEL_API_ORIGIN` (default `http://localhost:8000`) |
+| `src/middleware.ts`, `src/lib/csp.ts` | Per-request nonce CSP and security headers for pages |
+| `src/app/` | Pages: `/` (dashboard), `alerts`, `iocs`, `vulnerabilities`, `feeds`, `exposures`, `rules`, `reports`, `channels`, `assets`, `admin/{integrations,audit,privacy,users}` |
+| `src/lib/api.ts`, `src/lib/auth.tsx`, `src/lib/permissions.ts` | API client (CSRF, 401 redirect, 429 `Retry-After`); `AuthProvider`, `useCan`, `<Can>` |
+| `src/lib/live.tsx`, `src/lib/defang.ts`, `src/components/SafeHtml.tsx` | One `EventSource` with backoff; defanged IOCs; allowlist renderer for breach HTML |
+| `src/lib/*.ts`, `src/components/` | State machines, rule-builder model, form checks, types; UI primitives, `ConditionBuilder`, `SecretField` |
+| `mock/server.mjs`, `mock/data.mjs` | Mock API for every `docs/API.md` endpoint, with RBAC, CSRF, cursors and SSE |
+
+**How it works**
+
+- The browser talks only to its own origin; Next.js proxies `/api/*`, so the cookie stays first-party and no token
+  lives in JavaScript. Unsafe requests send `X-CSRF-Token`; a 401 redirects to `/api/auth/login?return_to=<path>`.
+- `AuthProvider` loads `/api/auth/me` once; navigation and actions are hidden without the permission (the backend
+  still enforces it). Workflow buttons mirror the backend transition tables; the rule builder round-trips
+  `/rules/schema` fields to condition JSON; the exposure check dialog requires a lawful basis.
+- IOC values are never links: they are shown defanged (`hxxps[://]example[.]com`); copy buttons copy the original.
+- The mock (`MOCK_ROLE=admin|analyst|viewer`, `MOCK_PORT` default 4010) binds to loopback, enforces permissions
+  and CSRF like the backend and emits a synthetic alert on the stream every few seconds.
+
+**Key code**
+
+`frontend/src/middleware.ts`, `middleware()`:
+
+```ts
+export function middleware(request: NextRequest) {
+  const nonce = makeNonce();
+  const csp = buildCsp(nonce, { dev: process.env.NODE_ENV !== "production" });
+
+  // Next.js reads the nonce from the request's CSP header and applies it to the scripts it renders.
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", csp);
+
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  response.headers.set("Content-Security-Policy", csp);
+  for (const [name, value] of Object.entries(securityHeaders())) response.headers.set(name, value);
+  return response;
+}
+```
+
+`frontend/src/lib/defang.ts`, `defang()`:
+
+```ts
+export function defang(value: string, type: string): string {
+  const t = type.toLowerCase();
+  if (/^(md5|sha1|sha256|sha512|ssdeep|tlsh|hash|file_hash|imphash|ja3|ja3s|jarm)/.test(t)) return value;
+  let out = value;
+  out = out.replace(/^([a-z][a-z0-9+.-]*):\/\//i, (_m, scheme: string) => `${scheme.replace(/t/gi, "x")}[://]`);
+  if (t === "ipv6") out = out.replace(/:/g, "[:]");
+  else if (t === "email" || t === "email-addr") out = out.replace(/@/g, "[@]");
+  // Dots in the authority part (and in the path's file extensions) are bracketed.
+  out = out.replace(/\./g, "[.]");
+  return out;
+}
+```
+
+**Tests.** 102 vitest tests (jsdom) in 14 files under `src/` and `mock/`: the API client (CSRF, 401, 403, 429),
+`AuthProvider` and `<Can>`, CSP, defanging, backoff, severity thresholds, alert and exposure state machines, the
+rule-builder JSON round trip, the lawful-basis check form, monitoring only on verified assets, cron previews,
+downloads, `SafeHtml`, and the mock server (role permissions, CSRF, cursors, 409 on stale rules, masked e-mails).
+
+**Try it**
+
+```bash
+cd frontend && npm ci
+npm run mock                         # terminal 1: mock API on http://localhost:4010 (MOCK_ROLE=viewer to restrict)
+npm run dev:mock                     # terminal 2: UI on http://localhost:3100, proxied to the mock
+CSRF=$(curl -s localhost:4010/api/auth/me | jq -r .csrf_token)
+curl -s -X POST localhost:4010/api/v1/rules/test -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"rule":{"name":"CVSS 9+","event_type":"vuln.created","conditions":{"field":"cve.cvss","op":"gte","value":9}},
+       "event":{"event_type":"vuln.created","payload":{"cve_id":"CVE-2021-44228","cvss_score":10.0}}}'
+npm run lint && npm run typecheck && npm test && npm run build      # quality gates, all must pass
+```
+
+Against the real backend: API on port 8000, `npm run dev` (3100), backend `SENTINEL_PUBLIC_BASE_URL=http://localhost:3100`.
+Container builds must set `SENTINEL_API_ORIGIN` at build time (`next build` bakes the rewrite in).
+
+## Coming next
+
+- **Deploy** (feat/deploy, per its task brief): hardened Dockerfiles, a docker-compose dev stack (Postgres, Redis,
+  OpenSearch, Keycloak with MFA, Vault Transit, Mailpit, api, worker, beat, web), Kubernetes manifests, CI and a
+  Makefile. Its step is appended here when it merges.
+
+## Appendix A: Domain events
+
+Outbox events (`app.core.events.emit`, dispatched by `sentinel.events.dispatch` every 5 s). Payloads are in
+`docs/API.md` under "Domain events".
+
+| Event | Producer | Consumers |
+|---|---|---|
+| `ioc.created` | intel: `app/intel/sink.py` | intel `index_ioc` (OpenSearch); alerting engine |
+| `ioc.updated` | intel: sink, decay, allowlist, `/iocs` edits | intel `index_ioc` only |
+| `ioc.asset_match` | intel: sink | alerting engine |
+| `vuln.created` | vulns: `app/vulns/sink.py` | alerting engine |
+| `vuln.kev_added` | vulns: sink (KEV listings from the last 14 days) | alerting engine |
+| `vuln.asset_match` | vulns: `app/vulns/matching.py` | alerting engine |
+| `exposure.detected` | exposure: `app/exposure/service.py` | alerting engine |
+| `feed.failed` | feeds: `app/feeds/runner.py` | alerting engine |
+
+Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served by `GET /api/v1/stream`):
+
+| Message | Published by | Data |
+|---|---|---|
+| `alert.created`, `alert.updated` | `app/alerting/engine.py`, `app/alerting/lifecycle.py` (after commit) | `AlertSummary` |
+| `feed.run_finished` | `app/feeds/runner.py` | `{source_key, status, created, updated}` |
+| `exposure.detected` | `app/exposure/service.py` (after commit) | `{id, severity}` |
+
+## Appendix B: Celery tasks and beat schedule
+
+| Task | Queue | Schedule (UTC) | Module |
+|---|---|---|---|
+| `sentinel.events.dispatch` | alerts | every 5 s | `app/workers/tasks.py` |
+| `sentinel.maintenance.retention_purge` | maintenance | daily 02:15 | `app/workers/tasks.py` |
+| `sentinel.maintenance.audit_anchor` | maintenance | daily 00:05 | `app/workers/tasks.py` |
+| `sentinel.feeds.schedule` | feeds | every 60 s | `app/feeds/tasks.py` |
+| `sentinel.feeds.pull` | feeds | enqueued by the scheduler and `POST /feeds/{key}/run` | `app/feeds/tasks.py` |
+| `sentinel.feeds.nvd_backfill_kev` | feeds | every 15 min | `app/vulns/tasks.py` |
+| `sentinel.feeds.vuln_rematch` | feeds | daily 03:30 | `app/vulns/tasks.py` |
+| `sentinel.feeds.attack_sync` | feeds | Sunday 04:15 | `app/vulns/tasks.py` |
+| `sentinel.maintenance.ioc_decay` | maintenance | daily 03:30 | `app/intel/tasks.py` |
+| `sentinel.feeds.ioc_reindex` | feeds | Sunday 04:30 | `app/intel/tasks.py` |
+| `sentinel.exposure.sync_breaches` | feeds | daily 04:10 | `app/exposure/tasks.py` |
+| `sentinel.exposure.check_domains` | feeds | daily 04:40 | `app/exposure/tasks.py` |
+| `sentinel.exposure.check_domain` | feeds | enqueued by `POST /exposures/check` | `app/exposure/tasks.py` |
+| `sentinel.exposure.expire_accepted_risk` | feeds | daily 00:20 | `app/exposure/tasks.py` |
+| `sentinel.notify.sweep` | notify | every 30 s | `app/outputs/tasks.py` |
+| `sentinel.notify.deliver` | notify | enqueued per notification | `app/outputs/tasks.py` |
+| `sentinel.reports.schedule` | reports | every 60 s | `app/reports/tasks.py` |
+| `sentinel.reports.generate` | reports | enqueued by `POST /reports/generate` and the schedule | `app/reports/tasks.py` |
+
+## Appendix C: Roles and permissions
+
+The matrix is `PERMISSIONS` in `backend/app/security/rbac.py` (36 permissions); the UI and the mock mirror it.
+
+| Role | Count | Summary |
+|---|---|---|
+| `admin` | 36 | Everything |
+| `analyst` | 24 | Everything except the 12 admin-only permissions below |
+| `viewer` | 10 | Read only: `iocs:read`, `vulns:read`, `feeds:read`, `attack:read`, `assets:read`, `exposures:read`, `alerts:read`, `rules:read`, `reports:read`, `dashboard:read` |
+| `service_reader` | 3 | Machine clients: `iocs:read`, `iocs:export`, `alerts:read` |
+
+Admin-only: `feeds:configure`, `assets:write`, `integrations:read`, `integrations:write`,
+`exposures:read_sensitive`, `exposures:reset_bulk`, `exposures:accept_risk`, `channels:write`, `audit:read`,
+`audit:verify`, `privacy:read`, `retention:write`.
