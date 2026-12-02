@@ -127,3 +127,15 @@ def test_regional_stage_5_routes_use_the_documented_permissions():
         if (method, path) in expected
     }
     assert found == expected
+
+
+def test_regional_stage_7_routes_use_the_documented_permissions():
+    app = create_app()
+    expected = {("GET", "/api/v1/regional/overview"): {"regional:read"}}
+    found = {
+        (method, path): _markers(route)[0]
+        for path, methods, route in _api_routes(app)
+        for method in methods
+        if (method, path) in expected
+    }
+    assert found == expected

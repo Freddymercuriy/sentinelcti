@@ -53,6 +53,16 @@ describe("mock API", () => {
     expect((await res.json()).error.details).toEqual({ current_version: rule.version });
   });
 
+  it("lets feed.failed rules name any source key, regional ones included (RG-02e)", async () => {
+    const schema = await fetch(`${base}/api/v1/rules/schema`).then((r) => r.json());
+    expect(schema.fields["feed.failed"]).toContainEqual({ name: "feed.source_key", type: "string", label: "Feed source key" });
+    const { csrf_token } = await me();
+    const conditions = { all: [{ field: "feed.source_key", op: "starts_with", value: "uz_" }, { field: "feed.consecutive_failures", op: "gte", value: 2 }] };
+    const res = await post("/api/v1/rules", { name: "Regional sources failing", event_type: "feed.failed", conditions }, csrf_token);
+    expect(res.status).toBe(201);
+    expect((await res.json()).conditions).toEqual(conditions);
+  });
+
   it("masks emails for viewers and enforces use_reset on the exposure workflow", async () => {
     mockState.role = "viewer";
     const page = await fetch(`${base}/api/v1/exposures?limit=3`).then((r) => r.json());
@@ -111,6 +121,24 @@ describe("mock API", () => {
     expect((await refused.json()).error.code).toBe("legal_ref_required");
     const allowed = await put({ ...body, llm, legal_ref: "LEGAL-TG-01" }).then((r) => r.json());
     expect(allowed.llm.telegram_legal_ref).toBe("LEGAL-TG-01");
+    mockState.role = "analyst";
+  });
+
+  it("serves the regional overview counts and switches to regional:read only (Stage 7)", async () => {
+    const o = await fetch(`${base}/api/v1/regional/overview`).then((r) => r.json());
+    expect(o.windows.map((w) => w.days)).toEqual([7, 30]);
+    const [week, month] = o.windows;
+    expect(Object.keys(week.by_country)).toEqual(["UZ", "KZ", "KG", "TJ", "TM"]);
+    expect(Object.keys(week.by_severity)).toEqual(["info", "low", "medium", "high", "critical"]);
+    expect(month.total).toBeGreaterThanOrEqual(week.total);
+    const settings = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
+    expect(o.pipeline).toMatchObject({ llm_enabled: settings.llm.enabled, media_enabled: settings.media.enabled, publishing_enabled: settings.publishing.enabled });
+    const sources = await fetch(`${base}/api/v1/regional/sources`).then((r) => r.json());
+    const enabled = (connectors) => sources.filter((x) => x.enabled && connectors.includes(x.connector)).length;
+    expect(o.pipeline.telegram_sources_enabled).toBe(enabled(["telegram_web", "telegram_mtproto"]));
+    expect(o.pipeline.onion_sources_enabled).toBe(enabled(["onion"]));
+    mockState.role = "service_reader";
+    expect((await fetch(`${base}/api/v1/regional/overview`)).status).toBe(403);
     mockState.role = "analyst";
   });
 

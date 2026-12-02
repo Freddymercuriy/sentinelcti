@@ -2,12 +2,12 @@
 
 | Field | Value |
 |---|---|
-| Reference | **LIA-SENTINEL-001**, version 1.0-draft |
-| Date | 2026-12-02 |
+| Reference | **LIA-SENTINEL-001**, version 1.1-draft (Part D added) |
+| Date | 2026-12-02; Part D 2026-12-03 |
 | Controller | `<Organization legal name>` (placeholder) |
 | Owner | SOC manager (role); reviewed by the DPO |
 | Basis assessed | GDPR Art. 6(1)(f), with Recital 47 (fraud prevention) and Recital 49 (network and information security) |
-| Covers | (A) threat-intelligence ingestion, (B) HIBP monitoring of employee accounts on organization domains, (C) alerting and reporting |
+| Covers | (A) threat-intelligence ingestion, (B) HIBP monitoring of employee accounts on organization domains, (C) alerting and reporting, (D) the Central Asia threat feed (Module 8) |
 | Related | [DPIA.md](DPIA.md) (risks R-xx, actions DA-xx), [THREAT_MODEL.md](THREAT_MODEL.md) (TM-xx) |
 
 Paths are relative to `backend/`. Status words follow the DPIA: **Implemented**, **Designed (contract)**, **Planned (feat/web / feat/deploy)**, **Gap**.
@@ -23,6 +23,7 @@ Paths are relative to `backend/`. Status words follow the DPIA: **Implemented**,
 | Feed runs | Each run copies the source's basis and purpose; when the source has no `lia_ref`, this reference is used | `app/feeds/runner.py`; `tests/integration/test_feeds_runner.py::test_source_lia_reference_and_previous_cursor_are_used` |
 | Database | `ck_processing_records_lia_required`: a record with basis `legitimate_interests` must carry an `lia_ref` | `app/models/foundation.py::ProcessingRecord`; `tests/integration/test_privacy.py::test_database_rejects_checks_without_a_valid_lawful_basis` |
 | Manual HIBP checks | The caller supplies `lia_ref` with the request; it is required for `legitimate_interests` | `app/api/v1/exposures.py::request_check`; `tests/integration/test_exposure_api.py::test_check_requires_a_valid_lawful_basis` |
+| Module 8 sources (Part D) | Each regional source's registry profile stores its basis, purpose and `lia_ref` (this reference unless another is given); runs copy them into `regional_watch` or `darkweb_watch` records, image intake into `media_analysis` records | `app/regional/registry.py`, `app/regional/media/intake.py`; `tests/integration/test_regional_api.py::test_admin_registers_a_disabled_source_with_profile_and_lawful_basis` |
 
 Versioning rule: editorial changes keep the reference. A change to purposes, data categories or safeguards that alters the balance needs a new reference (`LIA-SENTINEL-002`) and a config change, so that processing records show which assessment applied. Today any non-empty string passes as `lia_ref` on manual checks; validating it against a register of approved references is action DA-10 / TM-27.
 
@@ -130,6 +131,51 @@ Outcome: `<approved / approved with conditions / rejected>` — decided by `<nam
 
 ---
 
+## Part D — Central Asia threat feed (Module 8: `regional_watch`, `darkweb_watch`, `media_analysis`, publishing)
+
+Module 8 as built through its Stage 7 (DPIA §8.2, ARCHITECTURE §3.1a–§3.1g). Every source and every processing
+switch is off by default (DPIA §8.2.1). Points that depend on a lawyer are marked **Pending (lawyer)** with their
+question id in LEGAL_QUESTIONS.md (listed per country in DPIA §8.2.11); this part states no legal conclusion on them.
+
+### D.1 Purpose test
+| Question | Answer |
+|---|---|
+| What is the interest? | Network and information security of the organisation: early knowledge of attacks, leaks, fraud campaigns and exploited vulnerabilities that hit organisations in Uzbekistan, Kazakhstan, Kyrgyzstan, Tajikistan and Turkmenistan, the organisation's own sector and its verified assets (asset matches). If the owner switches publishing on, also warning the public through the organisation's Telegram channel. |
+| Is it legitimate? | The internal processing serves the interest Part A relies on: Recital 49 names network and information security as a legitimate interest. Publishing to the public is a further interest that Part A does not cover; whether it is lawful, and what duties the channel has, is **Pending (lawyer)**: L3, L4 and L12. |
+| Who benefits? | The organisation and its customers; if publishing is on, organisations in the region and the public. |
+| Is it specific and current? | Yes: each processing record stores its purpose: "Network and information security: regional threat intelligence from published sources" (`regional_watch`), "... from published leak-site listings" (`darkweb_watch`), "... analysis of images attached to published threat reports" (`media_analysis`) (`app/core/privacy.py::SYSTEM_PURPOSES`). |
+
+### D.2 Necessity test
+| Question | Answer |
+|---|---|
+| Does the processing achieve the purpose? | Collection, the region filter, clustering and classification turn scattered reports into incidents with a confidence and a severity (`app/regional/pipeline/`); matches with verified assets raise `regional.asset_match` alerts. |
+| Is personal data necessary? | The purpose needs reports about organisations, not about people. Personal data comes along because published reports mention people (DPIA §8.2.2); it is not the target: names are not extracted, contact data and identifiers are masked before storage, and the victim is an organisation. |
+| Less intrusive alternatives? | Titles and links only would miss the evidence the region filter needs, so a masked snippet of at most 1000 characters is kept, never the full text. Telegram is read through the public web preview without an account by default; MTProto is chosen per channel. Rules work without a model; the model is local (no transfer) and off by default. Leak sites are read only at addresses the owner enters, and an enabled ransomware.live source that already reports the group triggers a warning. |
+| Minimization in place | **Implemented**: masking with `redact_text` before storage, no raw or full text, tombstones instead of irrelevant items, the Telegram observation boundary, onion listings without files, links or URLs, images kept as derived text with files deleted within 7 days (DPIA §8.2.3); retention per class (DPIA §8.2.4). **Gap**: person names in report text are not masked (DPIA R-12). |
+
+### D.3 Balancing test
+| Factor | Assessment |
+|---|---|
+| Nature of the data | Masked published report text that can name organisations and people (officials, employees, suspects, researchers); claimed victims, which are organisations but can be a sole trader; images that can show people or documents (files for at most 7 days, derived text after). Special-category data is not sought, but a report on a breach at a clinic or on a criminal case can touch it. |
+| Reasonable expectations | The text was published by its authors (CERTs, vendors, news sites, public Telegram channels). Leak-site claims are published by criminals against the victims' will, so a victim cannot be assumed to expect its name repeated: the default is `sector_only`, and ransomware.live and onion claims are never published. Whether reading public Telegram channels with a program fits Telegram's terms is **Pending (lawyer)**: L7 (Q7.1–Q7.5). |
+| Impact on individuals | Internal processing: no decision about any person, no profile, no search by person. Publishing: an organisation, or a sole trader, named in a false claim could suffer harm to its reputation (DPIA R-11); liability and the rebuttal procedure are **Pending (lawyer)**: L5. |
+| Safeguards | **Implemented**: the registry (a `legal_ref` and an approver per source); every switch off by default and audited; masking before storage; a local model only, behind the Telegram and onion gates; the personal-data image detector; the publication matrix, the review queue, the victim-naming rule, template summaries and no incident title in posts; retention per class. **Gaps**: no correction procedure for a sent post (BACKLOG RG-14, THREAT_MODEL TM-28); photos of people without text (RG-05c, DPIA DA-15); names in text not masked (R-12). |
+| Cross-border and local-law aspects | The model runs on the platform host, so the LLM step transfers nothing. Telegram (Bot API, MTProto) is outside the organisation's control and location (DPIA §2.4). Which local law applies to the processing and to posts about organisations in the five countries is **Pending (lawyer)**: L1, L11, L12, Q7.9 and Q7.10 (DPIA §8.2.11). |
+| Data-subject rights | As in Part A, Art. 11(2): the platform holds no identifier for the people mentioned; a request can be served by searching the text the requester gives (DPIA §6). An objection to a sent post has no correction flow yet (RG-14). |
+
+### D.4 Conclusion for Part D
+Not concluded. The balance above is factual and is for the DPO. The internal processing rests on the interest of
+Part A; publishing, Telegram content in the LLM and onion reading also wait for the lawyer's answers named above
+and stay off until then (DPIA DA-14). Conditions for any decision: DA-14, DA-15, and RG-14 before publishing (TM-28).
+
+Reference: Part D is added to LIA-SENTINEL-001 because Module 8's processing records already carry that reference
+(the platform default). The DPO decides whether Module 8 needs its own reference (`LIA-SENTINEL-002`); it would then
+be set in each regional source profile or as `SENTINEL_DEFAULT_LIA_REF` (§0, versioning rule).
+
+Outcome: `<approved / approved with conditions / rejected>` — decided by `<name, role>` on `<date>`.
+
+---
+
 ## Overall outcome
 
 | Part | Can rely on Art. 6(1)(f)? | Conditions | Decision |
@@ -137,12 +183,13 @@ Outcome: `<approved / approved with conditions / rejected>` — decided by `<nam
 | A Threat intelligence | Yes | TM-08, DA-07 | `<…>` |
 | B HIBP employee monitoring | Yes, with conditions | DA-01, DA-02, DA-04, DA-06, DA-11 | `<…>` |
 | C Alerting and reporting | Yes | DA-09, TM-09 | `<…>` |
+| D Central Asia threat feed | Pending: DPO review; the lawyer's answers for publishing, Telegram content in the LLM and onion reading (DPIA §8.2.11) | DA-14, DA-15, RG-14, TM-28 | `<…>` |
 
-Out of scope for this LIA: Modules 3–6. Module 6 relies on contract or consent (DPIA §3.1, §8.1); Modules 3–5 need an extension of this LIA (or a new reference) before build.
+Module 8 is Part D. Out of scope for this LIA: Modules 3–6. Module 6 relies on contract or consent (DPIA §3.1, §8.1); Modules 3–5 need an extension of this LIA (or a new reference) before build.
 
 ## Review
 | Item | Value |
 |---|---|
 | Next review date | `<YYYY-MM-DD>` (at most 12 months after approval) |
-| Review triggers | New data source or recipient; change of HIBP terms or verification model; new module; a personal-data breach involving the platform; any objection under Art. 21 that is upheld; closure of the conditions above |
+| Review triggers | New data source or recipient; change of HIBP terms or verification model; new module; a lawyer's answer to a Module 8 question, or switching on a Module 8 feature (publishing, Telegram content in the LLM, onion reading, image description); a personal-data breach involving the platform; any objection under Art. 21 that is upheld; closure of the conditions above |
 | Sign-off | Owner `<…>`; DPO `<…>`; date `<…>` |

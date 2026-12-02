@@ -8,6 +8,10 @@ Run it through ``make e2e`` (uses the backend venv, which provides httpx and pyo
 Reads demo credentials and client secrets from the repository's ``.env`` (created by ``make gen-env``).
 Talks only to http://localhost:8088 (edge proxy) and http://localhost:8080 (Keycloak); checks Postgres through
 ``docker compose exec``. Prints one line per check and exits non-zero on the first failure. Never prints secrets.
+
+Module 8 (step 6, skipped with ``E2E_REGIONAL=0``): read-only GETs as the analyst. The regional API answers, the
+admin-only status endpoints refuse the analyst, and every regional page returns 200. Nothing is switched on, no
+source is run, and nothing reaches a third party (the analyst cannot call the LLM or Telegram status checks).
 """
 
 from __future__ import annotations
@@ -33,6 +37,31 @@ ROOT = Path(__file__).resolve().parent.parent
 BASE = os.environ.get("E2E_BASE_URL", "http://localhost:8088")
 ISSUER = os.environ.get("E2E_ISSUER", "http://localhost:8080/realms/sentinel")
 COMPOSE = ["docker", "compose", "-p", os.environ.get("COMPOSE_PROJECT", "sentinelcti")]
+
+# Module 8 (Central Asia threat feed). Every static page under frontend/src/app/regional (a unit test keeps this in
+# step with the files) and the read API an analyst uses; the status endpoints are regional:configure only.
+REGIONAL_PAGES = (
+    "/regional/overview",
+    "/regional",
+    "/regional/items",
+    "/regional/review",
+    "/regional/publications",
+    "/regional/sources",
+    "/regional/dictionary",
+    "/regional/settings",
+)
+REGIONAL_API = (
+    "overview",
+    "incidents",
+    "items",
+    "review",
+    "publications",
+    "sources",
+    "candidates",
+    "dictionary",
+    "settings",
+)
+REGIONAL_ADMIN_ONLY = ("llm/status", "telegram/status")
 
 
 class CheckFailed(Exception):
@@ -212,9 +241,33 @@ def expected_permissions(role: str) -> set[str] | None:
         return None
 
 
+def regional_checks(analyst: Browser, *, web: bool) -> None:
+    """Module 8 as the analyst: GETs only, so no gate, default or source is touched."""
+    api = f"{BASE}/api/v1/regional"
+    for path in REGIONAL_API:
+        r = analyst.get(f"{api}/{path}")
+        check(r.status_code == 200, f"analyst: GET /api/v1/regional/{path} -> {r.status_code}")
+    overview = analyst.get(f"{api}/overview").json()
+    check([w["days"] for w in overview["windows"]] == [7, 30], "analyst: regional overview has 7- and 30-day counts")
+    switches = ", ".join(f"{k.removesuffix('_enabled')}={v}" for k, v in overview["pipeline"].items())
+    print(f"  ..  regional pipeline as stored: {switches}", flush=True)
+    for path in REGIONAL_ADMIN_ONLY:
+        r = analyst.get(f"{api}/{path}")
+        check(r.status_code == 403, f"analyst: GET /api/v1/regional/{path} -> {r.status_code} (admin only)")
+    if not web:
+        print("  --  regional page checks skipped (E2E_WEB=0)")
+        return
+    newest = analyst.get(f"{api}/incidents", params={"limit": 1}).json()["items"]
+    pages = [*REGIONAL_PAGES, *(f"/regional/incidents/{i['id']}" for i in newest)]
+    for page in pages:
+        r = analyst.get(f"{BASE}{page}")
+        check(r.status_code == 200, f"analyst: web {page} -> {r.status_code}")
+
+
 def main() -> int:
     env = load_env(ROOT / ".env")
     started = time.monotonic()
+    web = os.environ.get("E2E_WEB", "1" if (ROOT / "frontend" / "package.json").exists() else "0") == "1"
     print(f"SentinelCTI e2e against {BASE} (issuer {ISSUER})")
 
     # 1. readiness through the edge proxy
@@ -226,7 +279,7 @@ def main() -> int:
     # 2. ID token claims as issued by Keycloak (proves the MFA configuration, independent of the app)
     claims = direct_token_claims(env, "viewer")
     amr = claims.get("amr") or []
-    roles = (claims.get("realm_access") or {}).get("roles")  # type: ignore[union-attr]
+    roles = (claims.get("realm_access") or {}).get("roles")  # type: ignore[attr-defined]
     check(isinstance(amr, list) and "otp" in amr, f"viewer: ID token amr={amr} acr={claims.get('acr')!r}")
     check(roles == ["sentinel-viewer"], f"viewer: ID token realm_access.roles={roles}")
     check(claims.get("iss") == ISSUER, f"viewer: ID token iss={claims.get('iss')}")
@@ -296,7 +349,13 @@ def main() -> int:
     r = httpx.get(f"{BASE}/api/v1/integrations", headers=bearer, timeout=10)
     check(r.status_code == 403, f"siem-connector: GET /api/v1/integrations -> {r.status_code} (forbidden)")
 
-    # 6. logout ends the session
+    # 6. Module 8 (regional): the read API and every regional page, as the analyst (skipped with E2E_REGIONAL=0)
+    if os.environ.get("E2E_REGIONAL", "1") == "1":
+        regional_checks(analyst, web=web)
+    else:
+        print("  --  regional checks skipped (E2E_REGIONAL=0)")
+
+    # 7. logout ends the session
     r = analyst.post(
         f"{BASE}/api/auth/logout",
         headers={"X-CSRF-Token": analyst.get(f"{BASE}/api/auth/me").json()["csrf_token"], "Origin": BASE},
@@ -304,8 +363,8 @@ def main() -> int:
     check(r.status_code == 200, "analyst: POST /api/auth/logout -> 200")
     check(analyst.get(f"{BASE}/api/auth/me").status_code == 401, "analyst: /api/auth/me after logout -> 401")
 
-    # 7. web UI through the edge proxy (skipped when the stack runs without the frontend: E2E_WEB=0)
-    if os.environ.get("E2E_WEB", "1" if (ROOT / "frontend" / "package.json").exists() else "0") == "1":
+    # 8. web UI through the edge proxy (skipped when the stack runs without the frontend: E2E_WEB=0)
+    if web:
         r = httpx.get(f"{BASE}/", timeout=20)
         csp = r.headers.get("content-security-policy", "")
         check(r.status_code == 200, f"web: GET / -> {r.status_code}")

@@ -56,7 +56,8 @@ TERM_KINDS = ("country", "city", "tld", "org", "actor", "campaign", "keyword")
 SOURCED_TERM_KINDS = ("actor", "campaign")  # need an evidence URL (source_ref)
 SCRIPTS = ("latn", "cyrl")
 # new -> relevant | needs_review (both always carry an incident) | deleted (irrelevant: only a tombstone remains).
-# published/rejected are reserved for the publication flow (stage 3).
+# relevant -> published when a post or update of its incident is sent (app.regional.publish.sender, RG-03c);
+# relevant | needs_review -> rejected when an analyst reviews the incident as irrelevant.
 ITEM_STATUSES = ("new", "relevant", "needs_review", "published", "rejected")
 ITEM_CATEGORIES = (
     "ransomware",

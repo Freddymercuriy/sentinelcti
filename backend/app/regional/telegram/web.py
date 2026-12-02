@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from selectolax.lexbor import LexborHTMLParser, LexborNode
 
-from app.regional.connectors.common import parse_datetime
+from app.regional.dates import parse_datetime
 from app.regional.media.policy import TELEGRAM_CDN_HOSTS, pick_urls
 from app.regional.telegram.observe import TelegramPost
 

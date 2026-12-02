@@ -15,12 +15,13 @@ import respx
 from sqlalchemy import func, select
 
 from app.core.privacy import purge_expired
-from app.models import Alert, Notification, RegionalIncident, RegionalSettings
+from app.models import Alert, EventOutbox, FeedSource, Notification, RegionalIncident, RegionalItem, RegionalSettings
 from app.models.regional import RegionalPublication
 from app.outputs.channels.telegram import API_BASE
 from app.outputs.delivery import MAX_ATTEMPTS
 from app.regional.pipeline.summary import template_summary
 from app.regional.publish import digest, sender
+from tests.helpers.regional_factories import make_item
 from tests.helpers.regional_publish_factories import (
     CHAT,
     NOW,
@@ -370,6 +371,140 @@ async def test_update_of_a_reviewed_incident_goes_back_to_review(session):
     await run()
     assert (await fresh(session, incident.id)).publish_review is None
     assert route.call_count == 1
+
+
+# --------------------------------------------------------------------------- items published (RG-03c)
+
+
+async def items_of(session, incident_id) -> list[RegionalItem]:
+    stmt = (
+        select(RegionalItem)
+        .where(RegionalItem.incident_id == incident_id)
+        .order_by(RegionalItem.fetched_at, RegionalItem.id)
+        .execution_options(populate_existing=True)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def add_item(session, incident: RegionalIncident, status: str, minutes_ago: int = 2) -> RegionalItem:
+    """Another item of the incident's source (no new source, so the publication decision does not change)."""
+    first = (await items_of(session, incident.id))[0]
+    source = await session.get(FeedSource, first.source_id)
+    return await make_item(
+        session, source, incident_id=incident.id, status=status, fetched_at=NOW - dt.timedelta(minutes=minutes_ago)
+    )
+
+
+async def item_published_events(session) -> list[EventOutbox]:
+    stmt = select(EventOutbox).where(EventOutbox.event_type == "regional.item_published").order_by(EventOutbox.id)
+    return list((await session.execute(stmt)).scalars())
+
+
+@respx.mock
+async def test_a_sent_post_marks_the_relevant_items_published_with_ids_only_events(session):
+    token = random_token()
+    await make_channel(session, token)
+    incident = await make_incident(session)
+    waiting = await add_item(session, incident, "needs_review")
+    await set_publishing(session, True)
+    await session.commit()
+    mock_send(respx.mock, token)
+
+    await run()
+    await run()
+    [post] = await publications(session)
+    assert (post.kind, post.status) == ("post", "sent")
+    statuses = {item.id: item.status for item in await items_of(session, incident.id)}
+    assert statuses.pop(waiting.id) == "needs_review"  # waiting for an analyst: left alone
+    [(published_id, status)] = statuses.items()
+    assert status == "published"
+    [event] = await item_published_events(session)  # once: the second run sends nothing and marks nothing
+    assert (event.entity_type, event.entity_id) == ("regional_item", str(published_id))
+    assert event.payload == {
+        "item_id": str(published_id),
+        "incident_id": str(incident.id),
+        "publication_id": str(post.id),
+    }
+
+
+@respx.mock
+async def test_items_stay_relevant_until_the_post_is_sent(session):
+    token = random_token()
+    await make_channel(session, token)
+    incident = await make_incident(session)
+    await set_publishing(session, True)
+    await session.commit()
+    mock_send(
+        respx.mock,
+        token,
+        httpx.Response(400, json={"ok": False, "error_code": 400, "description": "Bad Request: chat not found"}),
+    )
+    await run()
+    [post] = await publications(session)
+    assert post.status != "sent"
+    assert [item.status for item in await items_of(session, incident.id)] == ["relevant"]
+    assert await item_published_events(session) == []
+
+
+@respx.mock
+async def test_an_update_publishes_the_items_that_joined_after_the_post(session):
+    token = random_token()
+    await make_channel(session, token)
+    incident = await make_incident(session, severity="high")
+    await set_publishing(session, True)
+    await session.commit()
+    mock_send(respx.mock, token)
+    await run()
+    late = await add_item(session, incident, "relevant", minutes_ago=1)
+    incident = await fresh(session, incident.id)
+    incident.severity = "critical"
+    await session.commit()
+    await run()
+    rows = await publications(session)
+    assert [(r.kind, r.status) for r in rows] == [("post", "sent"), ("update", "sent")]
+    assert [item.status for item in await items_of(session, incident.id)] == ["published", "published"]
+    events = await item_published_events(session)
+    assert [(e.payload["item_id"], e.payload["publication_id"]) for e in events][-1] == (str(late.id), str(rows[1].id))
+    assert len(events) == 2
+
+
+@respx.mock
+async def test_a_digest_does_not_mark_items(session):
+    token = random_token()
+    await make_channel(session, token)
+    low = await make_incident(session, severity="medium", last_seen=NOW - dt.timedelta(hours=3))
+    await set_publishing(session, True)
+    await session.commit()
+    mock_send(respx.mock, token)
+    result = await digest.run_digest(now=NOW, sleep=no_sleep)
+    assert result["planned"] == 1
+    [row] = await publications(session)
+    assert (row.kind, row.status) == ("digest", "sent")
+    assert [item.status for item in await items_of(session, low.id)] == ["relevant"]
+    assert await item_published_events(session) == []
+
+
+@respx.mock
+async def test_a_failure_while_marking_items_never_undoes_the_sent_status(session, monkeypatch, caplog):
+    token = random_token()
+    await make_channel(session, token)
+    incident = await make_incident(session)
+    await set_publishing(session, True)
+    await session.commit()
+    route = mock_send(respx.mock, token)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("outbox unavailable")
+
+    monkeypatch.setattr(sender, "emit", broken)
+    caplog.set_level(logging.WARNING)
+    await run()
+    await run()
+    [post] = await publications(session)
+    assert post.status == "sent" and route.call_count == 1  # recorded as sent, so never sent twice
+    assert [item.status for item in await items_of(session, incident.id)] == ["relevant"]  # savepoint rolled back
+    assert await item_published_events(session) == []
+    assert any(r.getMessage() == "regional items not marked published" for r in caplog.records)
 
 
 # --------------------------------------------------------------------------- isolation from alerting

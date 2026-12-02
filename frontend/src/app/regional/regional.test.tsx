@@ -194,7 +194,7 @@ describe("regional navigation", () => {
     expect(regional).toBeDefined();
     const visible = (user: Me) => regional!.items.filter((i) => can(user, i.perm)).map((i) => i.href);
     expect(visible(me("other", ["alerts:read"]))).toEqual([]);
-    expect(visible(viewer)).toEqual(["/regional", "/regional/items", "/regional/publications", "/regional/sources", "/regional/dictionary"]);
+    expect(visible(viewer)).toEqual(["/regional/overview", "/regional", "/regional/items", "/regional/publications", "/regional/sources", "/regional/dictionary"]);
     expect(visible(analyst)).toContain("/regional/review");
     expect(visible(admin)).toContain("/regional/settings");
   });
@@ -234,7 +234,7 @@ describe("regional incident feed", () => {
   it("sends the filters to the backend", async () => {
     const { wrap, fetchImpl } = setup(viewer, { "GET /regional/incidents": { items: [], next_cursor: null } });
     wrap(<RegionalIncidentsPage />);
-    expect(await screen.findByText("No incidents match")).toBeInTheDocument();
+    expect(await screen.findByText("No incidents yet")).toBeInTheDocument();
     expect(incidentUrls(fetchImpl)[0]).not.toContain("review_status");
     await userEvent.selectOptions(screen.getByLabelText("Country"), "KZ");
     await userEvent.selectOptions(screen.getByLabelText("Category"), "ransomware");
@@ -256,6 +256,7 @@ describe("regional incident feed", () => {
         limit: "50",
       });
     });
+    expect(screen.getByText("No incidents match")).toBeInTheDocument();
   });
 
   it("is gated by regional:read", () => {
@@ -505,6 +506,14 @@ describe("Telegram reading (stage 4)", () => {
     expect(within(tgRow!).getByText("telegram gate")).toBeInTheDocument();
     expect(within(rssRow!).queryByText("Telegram")).not.toBeInTheDocument();
     expect(within(rssRow!).queryByRole("link", { name: "Open in Telegram" })).not.toBeInTheDocument();
+  });
+
+  it("tells an empty item list apart from filters that match nothing", async () => {
+    const { wrap } = setup(viewer, { "GET /regional/items": { items: [], next_cursor: null } });
+    wrap(<RegionalItemsPage />);
+    expect(await screen.findByText("No items yet")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Status"), "published");
+    expect(await screen.findByText("No items match")).toBeInTheDocument();
   });
 
   it("marks Telegram incidents in the feed and on the incident page", async () => {

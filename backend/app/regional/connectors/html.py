@@ -30,7 +30,8 @@ from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 from app.feeds.base import Batch, FeedContext, ReportObservation, register_connector
 from app.regional import fetch as regional_fetch
-from app.regional.connectors.common import make_fetcher, max_items, parse_datetime, stats_of
+from app.regional.connectors.common import make_fetcher, max_items, stats_of
+from app.regional.dates import parse_datetime
 from app.regional.media.refs import ImageRef
 
 SEEN_LIMIT = 500

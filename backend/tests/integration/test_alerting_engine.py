@@ -294,6 +294,20 @@ async def test_feed_failures_dedupe_per_source(session, sessionmaker, notified):
     assert alert.evidence["consecutive_failures"] == 4
 
 
+async def test_feed_failed_rule_on_a_regional_source_key_fires_only_for_that_source(session, sessionmaker, notified):
+    # RG-02e: the runner emits feed.failed for regional sources as for the built-in feeds; a rule names the key
+    await make_rule(
+        session, event_type="feed.failed", conditions={"field": "feed.source_key", "op": "eq", "value": "uz_cert_news"}
+    )
+    await session.commit()
+    regional = feed_failed_payload(source_key="uz_cert_news", error="regional fetch: HTTP 503")
+    await emit_and_dispatch(session, sessionmaker, "feed.failed", feed_failed_payload(source_key="otx"))
+    await emit_and_dispatch(session, sessionmaker, "feed.failed", regional)
+    (alert,) = await all_alerts(session)
+    assert (alert.entity_type, alert.entity_id) == ("feed_run", regional["run_id"])
+    assert alert.evidence["source_key"] == "uz_cert_news"
+
+
 # --------------------------------------------------------------------------- dedup
 
 

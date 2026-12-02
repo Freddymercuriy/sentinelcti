@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { StackedAreaChart, StackedBarChart, rows } from "@/components/charts/StackedBars";
 import { SeverityBadge, StatusBadge } from "@/components/ui/Badge";
-import { PageHeader } from "@/components/ui/Display";
+import { Kpi, PageHeader } from "@/components/ui/Display";
 import { ErrorState, NotPermitted, Skeleton } from "@/components/ui/States";
 import { useAuth } from "@/lib/auth";
 import { cx, formatNumber, timeAgo } from "@/lib/format";
@@ -16,23 +16,6 @@ import { IOC_TYPES, type AlertSummary, type DashboardSummary, type Timeseries } 
 const SEV_SERIES = [...SEVERITIES].reverse().map((s) => ({ key: s, color: severityStyle(s).hex }));
 const IOC_COLORS = ["#38bdf8", "#a78bfa", "#34d399", "#f472b6", "#2dd4bf", "#a3e635", "#818cf8"];
 const IOC_SERIES = IOC_TYPES.map((t, i) => ({ key: t, color: IOC_COLORS[i] ?? "#94a3b8" }));
-
-function Kpi({ label, value, sub, href, accent }: { label: string; value: React.ReactNode; sub?: React.ReactNode; href?: string; accent?: string }) {
-  const body = (
-    <div className={cx("card h-full p-3 transition-colors", href && "hover:border-line-strong")}>
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">{label}</div>
-      <div className={cx("mt-1 text-2xl font-semibold tabular-nums", accent ?? "text-fg")}>{value}</div>
-      {sub ? <div className="mt-0.5 text-xs text-muted">{sub}</div> : null}
-    </div>
-  );
-  return href ? (
-    <Link href={href} className="block rounded-lg">
-      {body}
-    </Link>
-  ) : (
-    body
-  );
-}
 
 function ChartCard({ title, ts, children }: { title: string; ts: { loading: boolean; error: unknown; reload: () => void }; children: React.ReactNode }) {
   return (

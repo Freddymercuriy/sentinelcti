@@ -1124,3 +1124,30 @@ export interface RegionalSettingsInput {
   };
   legal_ref?: string | null;
 }
+
+// ---------- Module 8 overview (stage 7): GET /regional/overview ----------
+/** Incidents with activity (last_seen_at) in the last `days` days, without those reviewed as irrelevant. */
+export interface RegionalOverviewWindow {
+  days: number;
+  since: IsoDateTime;
+  total: number;
+  /** Incidents that name no country (e.g. global-critical KEV entries). */
+  without_country: number;
+  by_country: Record<string, number>;
+  by_category: Record<string, number>;
+  by_severity: Record<string, number>;
+}
+/** The Module 8 switches as stored (settings row, enabled sources); all off on a fresh install. */
+export interface RegionalPipeline {
+  llm_enabled: boolean;
+  media_enabled: boolean;
+  vision_enabled: boolean;
+  publishing_enabled: boolean;
+  telegram_sources_enabled: number;
+  onion_sources_enabled: number;
+}
+export interface RegionalOverview {
+  generated_at: IsoDateTime;
+  windows: RegionalOverviewWindow[];
+  pipeline: RegionalPipeline;
+}

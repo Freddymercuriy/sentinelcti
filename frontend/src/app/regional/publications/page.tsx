@@ -52,7 +52,11 @@ export default function RegionalPublicationsPage() {
       ) : !log.data ? (
         <TableSkeleton rows={8} cols={7} />
       ) : log.data.items.length === 0 ? (
-        <EmptyState title="Nothing published yet">Publishing is off by default; posts appear here once an admin turns it on.</EmptyState>
+        status || kind ? (
+          <EmptyState title="No publications match">No publication matches these filters.</EmptyState>
+        ) : (
+          <EmptyState title="Nothing published yet">Publishing is off by default; posts appear here once an admin turns it on.</EmptyState>
+        )
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>

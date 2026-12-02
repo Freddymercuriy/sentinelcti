@@ -7,7 +7,8 @@ handler fails the event is retried for all handlers.
 
 Event catalogue (payloads are JSON objects; see docs/API.md for fields):
   ioc.created, ioc.asset_match, vuln.created, vuln.kev_added, vuln.asset_match,
-  exposure.detected, feed.failed, feed.run_finished, alert.created, alert.updated
+  exposure.detected, feed.failed, feed.run_finished, alert.created, alert.updated,
+  regional.item_created, regional.asset_match, regional.item_published
 """
 
 from __future__ import annotations

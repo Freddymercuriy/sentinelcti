@@ -201,6 +201,14 @@ describe("publications page", () => {
     expect(screen.getByText("77")).toBeInTheDocument();
     expect(screen.getByText(/labelled unverified/)).toBeInTheDocument();
   });
+
+  it("tells an empty log apart from filters that match nothing", async () => {
+    const { wrap } = setup(viewer, { "GET /regional/publications": page([]) });
+    wrap(<RegionalPublicationsPage />);
+    expect(await screen.findByText("Nothing published yet")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Status"), "dead");
+    expect(await screen.findByText("No publications match")).toBeInTheDocument();
+  });
 });
 
 describe("settings publishing switch", () => {

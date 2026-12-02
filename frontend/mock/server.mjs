@@ -127,7 +127,7 @@ function feedOut(f) {
 }
 
 // ---------- rules: schema + evaluation ----------
-const ENUMS = { IocType: ["ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256"], Tlp: ["clear", "green", "amber", "amber+strict", "red"], Env: ["prod", "staging", "dev", "corp"], AssetType: ["domain", "hostname", "ipv4", "ipv6", "cidr", "application", "brand"], Feed: ["nvd", "cisa_kev", "urlhaus", "malwarebazaar", "threatfox", "otx", "misp"] };
+const ENUMS = { IocType: ["ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256"], Tlp: ["clear", "green", "amber", "amber+strict", "red"], Env: ["prod", "staging", "dev", "corp"], AssetType: ["domain", "hostname", "ipv4", "ipv6", "cidr", "application", "brand"] };
 const F = (name, type, label, e) => ({ name, type, label, ...(e ? { enum: e } : {}) });
 const G = {
   IOC: [F("ioc.type", "enum", "Indicator type", ENUMS.IocType), F("ioc.value", "string", "Indicator value"), F("ioc.confidence", "number", "Confidence (0-100)"), F("ioc.sources", "string_list", "Reporting feeds"), F("ioc.tags", "string_list", "Tags"), F("ioc.threat_types", "string_list", "Threat types"), F("ioc.malware_families", "string_list", "Malware families"), F("ioc.tlp", "enum", "TLP", ENUMS.Tlp), F("ioc.attack_techniques", "string_list", "ATT&CK techniques")],
@@ -135,7 +135,7 @@ const G = {
   KEV: [F("cve.kev_name", "string", "KEV vulnerability name")],
   VULN_MATCH: [F("match.type", "enum", "Asset match type", ["cpe", "vendor_product", "manual"])],
   EXPOSURE: [F("breach.name", "string", "Breach name"), F("breach.data_classes", "string_list", "Compromised data classes"), F("breach.is_sensitive", "boolean", "Sensitive breach"), F("breach.is_verified", "boolean", "Verified breach"), F("breach.is_stealer_log", "boolean", "Stealer-log breach"), F("breach.added_days_ago", "number", "Days since the breach was added")],
-  FEED: [F("feed.source_key", "enum", "Feed", ENUMS.Feed), F("feed.consecutive_failures", "number", "Consecutive failures"), F("feed.error", "string", "Last error")],
+  FEED: [F("feed.source_key", "string", "Feed source key"), F("feed.consecutive_failures", "number", "Consecutive failures"), F("feed.error", "string", "Last error")],
   ASSET: [F("asset.criticality", "number", "Asset criticality (1-5)"), F("asset.internet_facing", "boolean", "Internet-facing asset"), F("asset.environment", "enum", "Asset environment", ENUMS.Env), F("asset.type", "enum", "Asset type", ENUMS.AssetType), F("asset.tags", "string_list", "Asset tags")],
   RISK: [F("risk_score", "number", "Risk score (0-100)"), F("severity", "enum", "Severity", ["info", "low", "medium", "high", "critical"])],
 };
@@ -799,6 +799,33 @@ function incidentDetail(i) {
     items: items.map((it) => ({ ...pickKeys(it, INCIDENT_ITEM_KEYS), media: mediaOf(it.id) })), sources,
   };
 }
+// Stage 7 overview: counts per window as the incident feed shows them (irrelevant hidden), and the switches.
+const countBy = (keys, values) => {
+  const out = Object.fromEntries(keys.map((k) => [k, 0]));
+  for (const v of values) out[v] = (out[v] ?? 0) + 1;
+  return out;
+};
+route("GET", `${V}/regional/overview`, "regional:read", () => {
+  const now = Date.now();
+  const windows = [7, 30].map((days) => {
+    const since = new Date(now - days * 864e5).toISOString();
+    const l = DB.REGIONAL_INCIDENTS.filter((i) => i.review_status !== "irrelevant" && new Date(i.last_seen_at).toISOString() >= since);
+    return {
+      days, since, total: l.length, without_country: l.filter((i) => i.countries.length === 0).length,
+      by_country: countBy(COUNTRIES5, l.flatMap((i) => i.countries)), by_category: countBy(CATEGORIES, l.map((i) => i.category)),
+      by_severity: countBy(SEVERITIES5, l.map((i) => i.severity)),
+    };
+  });
+  const enabled = (connectors) => DB.REGIONAL_SOURCES.filter((s) => s.enabled && connectors.includes(s.connector)).length;
+  const s = DB.REGIONAL_SETTINGS;
+  return {
+    generated_at: new Date(now).toISOString(), windows,
+    pipeline: {
+      llm_enabled: !!s.llm.enabled, media_enabled: !!s.media?.enabled, vision_enabled: !!s.media?.vision_enabled, publishing_enabled: !!s.publishing.enabled,
+      telegram_sources_enabled: enabled(["telegram_web", "telegram_mtproto"]), onion_sources_enabled: enabled(["onion"]),
+    },
+  };
+});
 route("GET", `${V}/regional/incidents`, "regional:read", (_p, q) => {
   enumQuery(q, "country", COUNTRIES5);
   enumQuery(q, "category", CATEGORIES);

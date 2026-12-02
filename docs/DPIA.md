@@ -8,7 +8,7 @@
 | Processing owner | SOC manager (role) |
 | Prepared by | Security architect (role), with the backend lead |
 | DPO | `<DPO name / contact>` (placeholder); advice in §10 |
-| Scope baseline | `main` at f801c5f. Implemented: Modules 1, 2 and 7. Planned: Modules 3–6, web frontend (feat/web), deployment (feat/deploy) |
+| Scope baseline | `main` at f801c5f. Implemented: Modules 1, 2 and 7. Planned: Modules 3–6, web frontend (feat/web), deployment (feat/deploy). Module 8 (Central Asia threat feed) as built through its Stage 7: §2.2, §3.1 and §8.2 (2026-12-03) |
 | Related | [LIA.md](LIA.md) (LIA-SENTINEL-001), [THREAT_MODEL.md](THREAT_MODEL.md) (TM-xx risk ids), [DATA_MODEL.md](DATA_MODEL.md), [ARCHITECTURE.md](ARCHITECTURE.md) |
 
 **Status words** used below: **Implemented** (code on `main`, path under `backend/`, with a test where one exists), **Designed (contract)** (specified in the design documents, no code yet), **Planned (feat/web)** / **Planned (feat/deploy)** (parallel streams, nothing in this repo yet), **Gap** (an action in §9).
@@ -53,6 +53,7 @@ SentinelCTI is an internal SOC platform. It watches external threats against the
 | **M3 Brand** / **M4 ASM** | Designed | Look-alike domains; exposure of org network services | WHOIS/registrant data of look-alike domains (M3); service banners of org hosts (M4) | Registrants of look-alike domains | CT logs, DNS, Shodan/Censys (verified CIDRs only) | SOC |
 | **M5 Leak monitoring** | Designed | Detect leaked org data on approved public sources | Redacted snippets that may contain personal data | Employees, customers, third parties named in leaks | Approved public paste sites and channels (legal sign-off per source) | SOC reviewers |
 | **M6 Customer identity risk** | Designed | Fraud prevention at signup/login for the org's own services | HMAC of the submitted identifier, score, reason codes, decision, minimized signals | Customers of the org's services | The identifier the customer submits; Twilio Lookup, disposable-domain list, MX check, reputation provider | The calling org service |
+| **M8 Central Asia threat feed** | Implemented; every source and processing switch off by default (§8.2.1) | Network and information security: regional threat intelligence from published sources (Recital 49) | Masked report text that may name organisations and people; masked claimed victims (organisations); Telegram channel usernames and message ids; masked OCR text of images; image files for at most 7 days | Organisations in UZ, KZ, KG, TJ and TM and people named in published reports or shown in images (§8.2.2) | The admin-approved registry: RSS/HTML sites, GDELT, ransomware.live, public Telegram channels, owner-entered onion listings | SOC (`regional:*` roles); the public, through the organisation's Telegram channel, only if publishing is switched on (§8.2.6) |
 
 ### 2.3 Module 2 personal-data flow
 
@@ -104,6 +105,9 @@ Every check writes a `processing_records` row with `lawful_basis`, `purpose` and
 | `asm_scan`, `brand_scan` | M3/M4 | (f) | LIA to be extended before build | Purposes pre-registered in `app/core/privacy.py::SYSTEM_PURPOSES` | Designed |
 | `leak_watch` | M5 | (f), plus a legal sign-off per source | LIA to be extended | Purpose pre-registered | Designed |
 | `identity_risk_check` | M6 | (b) contract or (a) consent; DPO to assess (f) with Recital 47 (fraud prevention) as an alternative | `consent_ref` NOT NULL (DATA_MODEL "Later phases") | Enum value reserved in `app/models/foundation.py::CHECK_TYPES` | Designed |
+| `regional_watch` | M8 | (f) legitimate interests; Recital 49 | `LIA-SENTINEL-001` part D | Written per run of a published source; purpose and `lia_ref` from the source's registry profile (`app/regional/registry.py`, `app/core/privacy.py::SYSTEM_PURPOSES`) | Implemented |
+| `darkweb_watch` | M8 | (f) legitimate interests | `LIA-SENTINEL-001` part D | Written per run of an owner-entered onion source (`app/regional/registry.py`) | Implemented |
+| `media_analysis` | M8 | (f) legitimate interests | `LIA-SENTINEL-001` part D | Written per image intake, only while image analysis is on (`app/regional/media/intake.py`) | Implemented |
 | `manual_lookup` | — | Not used | — | Enum value exists; no code path uses it. It must never become a lookup of arbitrary identifiers (TM-27, §9 DA-10) | — |
 
 Platform users (logins, audit trail, sessions) are processed under Art. 6(1)(f) (security and accountability of the platform, Art. 5(2), Art. 32) and the employment-context rules that apply (Art. 88 and national law).
@@ -261,184 +265,237 @@ Must be re-assessed in this DPIA before build. Design commitments (BACKLOG Phase
 - **No profiling across identifiers or platforms**: identifiers are never joined to each other; no cross-platform account discovery; no API searches by identifier, enforced by a contract test (BACKLOG ID-03).
 - **Basis**: `consent_ref` required by the DB design, or contract; the calling service must hold the consent or contract record.
 
-### 8.2 Module 5 — leak monitoring (planned)
-- Approved-source registry with a legal sign-off reference per source (BACKLOG LK-01); no closed or criminal forums without explicit legal approval.
+### 8.2 Module 8 — Central Asia threat feed (as built)
+Module 8 collects threat information that is already **published** about organisations in Uzbekistan, Kazakhstan,
+Kyrgyzstan, Tajikistan and Turkmenistan, turns it into incidents for the SOC and, if the owner switches it on, posts
+short Uzbek summaries to the organisation's public Telegram channel. Its boundary is the owner-approved amendment to
+guardrail 1 (2026-12-02): only published threat information, from the admin-approved registry; no scanning, probing
+or logging into third-party assets; no contact with actors. Code: `backend/app/regional/`; flows: ARCHITECTURE
+§3.1a–§3.1g; security: THREAT_MODEL AC-13 to AC-20. This section describes the module as built through its Stage 7
+and is the documented analysis that closes **DA-12** (§8.2.12). It contains no legal conclusion: the questions that
+depend on a lawyer are listed in §8.2.11 and stay open.
+
+#### 8.2.1 Purpose, lawful basis and switches
+- **Purpose**: network and information security, regional threat intelligence (Recital 49): knowing early about
+  attacks, leaks, fraud campaigns and vulnerabilities that hit organisations in the region, including the
+  organisation's own assets and its sector.
+- **Basis**: Art. 6(1)(f) legitimate interests, LIA-SENTINEL-001 Part D (LIA.md). Which basis the local law of the
+  organisation and of the five countries offers is open lawyer question L12 (§8.2.11).
+- **Processing records**: every run of a published source writes a `regional_watch` record, every run of an onion
+  source a `darkweb_watch` record, every image intake a `media_analysis` record (purposes in
+  `app/core/privacy.py::SYSTEM_PURPOSES`; `lia_ref` from the source profile, else the platform default
+  `LIA-SENTINEL-001`, `app/regional/registry.py`). Every regional source also has a `legal_ref` and an approver in
+  its registry profile.
+- **What is off until an admin or the owner switches it on** (none of these was switched on in the build):
+
+  | Processing | Switch | Default |
+  |---|---|---|
+  | Collecting from a source | the source's `enabled` flag; sources are created disabled, each with a `legal_ref` and an approver | Off |
+  | Local LLM classification | `regional_settings.llm.enabled`, a configured `SENTINEL_REGIONAL_LLM_URL` (compose profile `llm`) | Off |
+  | Telegram content in the LLM | `llm.telegram_content_allowed` **and** `llm.telegram_legal_ref` | Off |
+  | Image analysis | `media.enabled` and the `media-worker` (compose profile `media`; Kubernetes replicas 0) | Off |
+  | Image description by the model | `media.vision_enabled` (needs `media.enabled` and `llm.enabled`) | Off |
+  | Publishing to the Telegram channel | `publishing.enabled` and an enabled `telegram` channel marked `regional_feed` | Off |
+  | LLM summaries in unreviewed posts | `publishing.auto_llm_summary` | Off |
+  | Onion listings | an `onion` source the owner types in, and `tor` + `darkweb-worker` (compose profile `darkweb`; Kubernetes replicas 0) | Off |
+  | IP-to-country ranges (RIPE NCC) | the refresh task is not scheduled (BACKLOG RG-02b) | Off |
+  | Global-critical incidents from CISA KEV | `global_critical_enabled`; uses the CVE id only, no personal data | On |
+
+#### 8.2.2 Data subjects in published reports
+Victims in this module are organisations, but published reports also mention people. Who can appear, and what the
+platform keeps:
+
+| Who | Where they appear | What is kept | Who can see it | Published to the channel? |
+|---|---|---|---|---|
+| Organisations reported or claimed as victims (a sole trader or a small practice can be an identifiable person) | Report text; `claimed_victim` from ransomware.live and onion listings | The name, masked by `redact_text`; the incident's `victim_disclosure` defaults to `sector_only` | The masked name: `regional:review` only; everyone else sees sector and country | Only with `victim_disclosure = named` (set by `regional:review`, audited) **and** an A–B source or two independent source families; never for ransomware.live or onion incidents |
+| People named in report text: employees, officials, spokespeople, suspects, researchers | Article snippets, Telegram posts, OCR text, onion listing snippets | Names are not detected or masked; contact data and identifiers are (§8.2.3); the snippet is at most 1000 characters, never the full text | `regional:read` (admin, analyst, viewer) | The incident title is never posted; an unreviewed post carries the template summary, which names no one; an LLM or analyst summary only after an analyst's approval (or the admin opt-in), post-validated |
+| Authors: journalists, channel owners, Telegram post authors | Bylines, signatures, forwards, replies | No author field exists. Telegram authors, signatures, forwards, replies, reactions and views are never read (`app/regional/telegram/observe.py`); a byline that sits inside the selected article text can remain in the snippet | As above | No |
+| Threat actors (groups, aliases of individuals) | Report text; the group of a claim | Actor names only as dictionary terms with a published `source_ref`, and the group the owner configured for an onion source | `regional:read` | Not in the template summary; an approved summary may name a group |
+| People shown in images (faces, identity documents, lists of people) | Telegram photos, RSS enclosures, an article's `og:image` | No image in the database or the UI; a metadata-free PNG for at most 7 days; masked OCR text. A detected document or list of people: the file is deleted at once and the item goes to review | Derived fields; the OCR text of a personal-data image: `regional:review` only | Never |
+| People whose data was stolen (customers and staff of a victim) | Leaked files and "proof" samples behind a claim | Nothing: no file, archive or sample is ever downloaded, only listing metadata | — | Never |
+| Channel members and commenters on Telegram | Member lists, comments | Never read | — | — |
+
+There is no search by person, no profile and no join across sources about a person; the asset matcher compares
+reports with the organisation's own verified assets only.
+
+#### 8.2.3 Minimisation and masking
+- **Masking before storage.** HTML is stripped (nh3) and `redact_text` (`app/core/redact.py`) masks e-mail
+  addresses, phone numbers of the five countries, payment cards, national ids (JShShIR/PINFL, IIN/BIN), passport
+  numbers, secrets and street addresses before anything is stored; raw text is never persisted. Title and snippet
+  are cut on word boundaries; no full article text is kept. URLs are canonicalised without tracking parameters.
+  IOCs and CVE ids are left as they are.
+- **Irrelevant items are not kept.** An item below the region threshold is deleted; only its hashes stay, for 14
+  days, so it is not fetched again.
+- **No person data is derived.** Person names are not extracted; actors are dictionary terms; victims are
+  organisations, masked and shown only to reviewers unless the incident may name them.
+- **Telegram**: one observation boundary keeps the channel username (from the source config), message id, date,
+  masked text, message URL and an attachment flag or attachment-metadata hashes; any other field is refused
+  (`check_minimal`). Media are never downloaded through MTProto; groups are never read.
+- **Onion listings**: per listing only the masked claimed victim, the date, the configured group and a masked
+  snippet in which the victim's name is replaced by `[claimed victim]`; no page, file, link or URL is stored.
+- **Images**: derived fields only (kind, size, masked OCR text of at most 4,000 characters, validated vision
+  fields, a personal-data flag); EXIF/GPS and other metadata never leave the sandbox.
+- **LLM**: the model sees stored, masked text cut to about 4,000 characters; its cache holds validated output, no
+  input text; usage counters hold numbers only.
+- **Publication log**: ids, status, attempts, Telegram message ids and a snapshot of severity, claim flag, source
+  counts and CVE ids; no post text. Events (`regional.item_created`, `regional.item_published`,
+  `regional.asset_match`) carry ids only.
+
+#### 8.2.4 Retention per class
+Defaults from §5, purged nightly by `sentinel.maintenance.retention_purge` (a legal hold blocks the purge of its
+class, except for image files):
+
+| Data class | Default | Personal data |
+|---|---|---|
+| `regional_items` | 180 d | Masked text; may name organisations and people (§8.2.2) |
+| `regional_tombstones` | 14 d | No (hashes) |
+| `regional_incidents` | 365 d after the last sighting | Masked; masked claimed victim |
+| `llm_cache` | 30 d | Masked summaries at most |
+| `regional_publications` | 730 d | No (ids and counts) |
+| `regional_media_files` | 7 d, strict: deleted by the media worker before the deadline; a legal hold does not extend it | **Yes**: an image may show people or documents |
+| `regional_media_derived` | 180 d, or sooner once no item refers to the image | Masked OCR text |
+| `processing_records` | 1095 d | No |
+| `feed_runs` | 180 d | No (sanitized errors name no onion host) |
+
+#### 8.2.5 The local LLM and the gates
+- **Local only.** Classification, summaries and image descriptions use a model on the platform host (Ollama,
+  `qwen3.5:9b`) behind `ollama-proxy`, which passes only the chat, tags and version calls. No collected text or
+  image is sent to a third party for this, and none crosses a border. A hosted fallback is undecided (BACKLOG
+  RG-02a); it would need a DPA, a transfer assessment (§2.4) and lawyer question L2 first.
+- **Gates** (`app/regional/llm/gate.py`), all checked before any call: Telegram text and images need
+  `telegram_content_allowed` **and** a recorded legal reference (both off); onion content never reaches a model, and
+  no setting changes that; an image with personal data, or one whose OCR failed, never reaches a model; a daily call
+  cap and a single in-flight lock bound the volume.
+- **Post-validation**: countries without evidence in the input are dropped, and a summary that adds countries,
+  indicators or Cyrillic text is dropped; a vision answer must be supported by the OCR text.
+
+#### 8.2.6 Disclosure: publishing to the Telegram channel
+Posting is a **disclosure** of processed information to the public, so the defaults are restrictive:
+- **Off by default.** `regional_settings.publishing.enabled` is false; only `regional:configure` switches it on
+  (audited `regional.settings.publishing`). Switching it on never posts the backlog: only incidents seen afterwards,
+  or approved by an analyst within the 72 h publication window. While it is off the decision is still computed and
+  the review queue works, but nothing is sent (tested).
+- **Victim disclosure.** A post never carries the incident title (it may contain the masked victim). It names the
+  organisation only as described in §8.2.2; otherwise it says sector and country. A summary that contains the
+  claimed victim falls back to the template summary when the victim may not be named.
+- **No unreviewed LLM text.** A post or digest line that no analyst approved carries the template summary, built
+  only from structured fields (category, severity, countries, CVE ids, claim flag, source count) and naming no one.
+  The LLM summary is used only after an analyst approves the publication (the review queue shows the exact text
+  first, and the analyst can replace it), when an analyst wrote the summary, or when an admin opts in with
+  `publishing.auto_llm_summary` (off, audited).
+- **No personal data in posts.** Posts are built from masked incident fields and at most one link (the stored
+  source URL of the best-graded source; never an onion, ransomware.live, download or credential-bearing URL). URLs,
+  IP addresses and domains in the text are defanged. Attacker claims carry a claim label; `auto_labeled` posts an
+  "unverified" label.
+- **Human review where the risk is higher.** Telegram-sourced incidents are published only after an analyst
+  approves them; uncorroborated claims and weakly graded sources need review; an incident with a personal-data image
+  is capped at review; ransomware.live and onion incidents are never published. Every approve, reject and summary
+  edit is audited.
+- **Record of what was disclosed.** `regional_publications` (730 d); nothing goes to `alerts` or `notifications`.
+  Since Stage 7 a sent post or update marks the incident's `relevant` items `published` (event with ids only).
+- **Secrets.** The bot token is a Vault-encrypted channel secret, never returned, logged or audited, and masked in
+  URLs and errors (tested).
+- **Not yet in place**: a correction or retraction procedure for a sent post (BACKLOG RG-14), the native-speaker
+  review of the Uzbek wording (RG-03a), and the lawyer's answers in §8.2.11. Publishing stays off until then.
+
+#### 8.2.7 Reading Telegram
+`telegram_web` reads the public web preview `t.me/s/<username>` with no account (the default); `telegram_mtproto`
+reads through a separate reader account, per source, for channels without a preview.
+- **Owner decision of 2026-12-02** (also in BACKLOG RG-04/RG-10). MTProto reading is built and its login is allowed
+  **before** the lawyer answers L7 (Telegram's terms); the owner accepts that risk. The Telegram→LLM gate stays
+  closed (§8.2.5; tested end to end in `test_regional_telegram.py`).
+- **Read only, no joins, no profiling.** The MTProto client allows only resolve-username, channel information and
+  history requests (the login adds the sign-in calls); join, send, contacts and participants are refused before
+  they are sent. Invite links need a recorded owner approval and still fail with `invite_join_not_implemented`.
+- **Secrets.** The api_id/api_hash and the session string are Vault-encrypted integrations. The phone number, the
+  login code and the 2FA password are typed by the owner at `make telegram-login` and are never stored, printed,
+  logged or audited.
+- **Account-ban risk.** Telegram may limit or ban an account that it considers abusive. The reader account is a
+  separate account (a separate SIM is recommended), never a person's own, so a ban costs only the reader. The
+  reader stays well inside limits: one client, at most 100 messages per run, runs at least 900 s apart, no update
+  stream; a flood wait above 60 s pauses the source until Telegram's retry time.
+
+#### 8.2.8 Images
+Images attached to kept reports are read for what they say (a defacement banner, a leak-claim screenshot, a
+phishing page); the platform keeps text, not images.
+- **Off twice by default** (§8.2.1); while off, no image URL is even kept.
+- **Minimisation** as in §8.2.3: the original is deleted right after decoding; the sanitized PNG (no EXIF/GPS, ICC,
+  XMP or text chunks; tested with a generated GPS-tagged JPEG) waits in a quarantine volume only the media worker
+  mounts and is deleted no later than 7 days after the fetch; no endpoint serves an image.
+- **Identity documents and lists of people.** OCR text is checked for a passport/ID machine-readable zone,
+  identity-document field labels (seven languages) and lists of contact data or identifiers. On a hit the PNG is
+  deleted at once, `contains_personal_data` is set, the item goes to `needs_review`, its incident is published only
+  after an analyst approves it, the masked OCR text is shown to `regional:review` only, and no model sees the image.
+  The detector errs towards "personal"; faces or photos of people without text are **not** detected (§8.2.10).
+- **Security of processing (Art. 32).** Images are decoded only in the media worker, in a child process with
+  memory, CPU, file-size and time limits and no secrets; decompression bombs, polyglots, mismatched magic bytes and
+  oversized files are refused (tested; THREAT_MODEL AC-15).
+
+#### 8.2.9 Onion listings
+Some ransomware groups list the organisations they claim to have attacked only on an onion site. The reader turns
+those listing pages into unverified claims about organisations; the stolen data itself stays out of the platform.
+- **Owner rules.** The owner enters every onion address personally; no address is searched for, guessed, seeded or
+  proposed (onion candidates are impossible by DB CHECK). A source needs `regional:configure` and a `legal_ref`
+  (audited), is created disabled, and runs only while the operator starts compose profile `darkweb`. Reading is
+  passive: listing pages only; no login, CAPTCHA, form, JavaScript, download or link following, and actors are
+  never contacted.
+- **Minimisation** as in §8.2.3: only `text/html` up to 2 MB is read (tested); contact data and identifiers in a
+  listing are masked before storage (tested with a listing that quotes a contact address and a phone number).
+- **No LLM, no publication.** Onion content never reaches any model (`classify_note = onion_gate`), an image linked
+  to an onion item is never described, onion sources are locked to publication policy `never`, and an incident with
+  an onion report is never posted. The claims are internal corroboration for analysts, labelled as unverified.
+- **Security of processing.** The darkweb worker parses hostile pages without JavaScript, has no route but Tor (no
+  internet network, no DNS, no Vault token), and never names the site in errors; onion names never reach a DNS
+  resolver anywhere in the platform (THREAT_MODEL AC-18).
+
+#### 8.2.10 Residual risks
+
+| ID | Risk to data subjects | Likelihood | Severity | Measures | Residual |
+|---|---|---|---|---|---|
+| R-11 | **A false or unverified claim names an organisation publicly**; for a sole trader or small practice this is a natural person | Low while publishing is off; Medium once on | High | Publishing off by default; naming needs `named` plus strong evidence; claims labelled; template summaries; review queue; ransomware.live and onion never published (§8.2.6). No correction procedure yet (RG-14) | Medium once publishing is on, until RG-14 and the lawyer's answers (L5) |
+| R-12 | **People named in report text** are kept for 180 days and visible to `regional:read` (names are not masked) | Medium | Low | Short snippets, no full text; contact data and identifiers masked; no person search or profile; not published unless an analyst approves a summary | Low |
+| R-13 | **Photos of people without text** stay up to 7 days and, with the vision switch on, may be described by the local model (BACKLOG RG-05c) | Low | Medium | Both media switches off; derived-only UI; strict 7-day deletion; the description is limited to kind, domains, organisations and actors and is dropped when the OCR text does not support it | Low with vision off; DPO view needed before it is switched on (DA-15) |
+| R-14 | **OCR misses a document** (handwriting, low contrast), so it is not flagged | Low | Medium | 7-day file limit; derived-only UI; masked OCR text | Low |
+| R-15 | **Leak-site listings link organisations or a named person to a crime**; a listing may name a person (a sole trader, a quoted contact) | Medium | Medium | Victim masked and replaced in the snippet; snippet ≤ 1000 characters; no model, no publication; 180-day retention | Low–Medium; lawyer question L6 |
+| R-16 | **Telegram content processed in breach of Telegram's terms**, or the reader account banned | Medium | Low | Web preview by default; read-only allowlist; Telegram→LLM gate closed; minimal fields | Owner-accepted (2026-12-02) pending L7 |
+| R-17 | **Function creep**: the regional feed used to watch a person (a journalist, an activist) | Low | High | Sources must be threat-information sources approved with a `legal_ref`; no search by person and no person profile; dictionary terms are countries, cities, organisations, actors and keywords, and every source and dictionary change is audited, so a person's name added as a term would show in the audit log | Low |
+
+#### 8.2.11 Open lawyer questions per country
+The questions are in **LEGAL_QUESTIONS.md**, the questionnaire for the organisation's lawyer (Uzbek, 2026-12-02,
+kept with the module plan outside this repository; its §3 says which answers are needed before which stage). They
+are **open**, and this DPIA does not answer them. Until they are answered, the features that depend on them stay
+off, as the questionnaire itself states.
+
+| Country | Open questions (ids in LEGAL_QUESTIONS.md) | Features that wait for the answer |
+|---|---|---|
+| Uzbekistan (UZ) | L1 personal-data law: is masked public threat information personal data; server localisation; registration of the database. L2 masked text to a foreign LLM provider as a cross-border transfer (no such provider is used). L3 cybersecurity law: limits on publishing attacks on critical information infrastructure; any duty to notify the competent authority. L4 status of the channel (mass media or blogger) and its duties. L5 naming an organisation in an unverified claim; the "unverified claim" label; the correction and rebuttal procedure. L6 reading onion listings and any restriction on anonymisers. L8 copyright of the "headline + own 2–4 sentence summary + link" format. L12 the local equivalent of the legitimate-interests basis. Q7.6 re-telling a Telegram post with a link. Q7.9 processing names of third parties from public posts without consent; database registration and localisation. Q7.10 restrictions or licences for a private organisation's regular monitoring of public Telegram channels | Publishing; Telegram reading; onion reading; the basis recorded in processing records |
+| Kazakhstan (KZ) | L11: do Kazakhstan's laws (personal data, business reputation, information) apply when the channel reports on Kazakh organisations? | Publishing about KZ organisations; onion listings about them |
+| Kyrgyzstan (KG) | L11, as for KZ | Publishing about KG organisations; onion listings about them |
+| Tajikistan (TJ) | L11, as for KZ | Publishing about TJ organisations; onion listings about them |
+| Turkmenistan (TM) | L11, as for KZ | Publishing about TM organisations; onion listings about them |
+
+Questions that are not tied to one country: L7 (Q7.1–Q7.5, Q7.7, Q7.8) Telegram's terms, including the reader
+account, AI use of Telegram content, the bot's privacy policy and what applies when the terms are breached; L9 the
+ransomware.live terms (French law); L10 the RIPE NCC terms for IP-to-country data. Two further facts for the lawyer:
+the questionnaire asks the L1, L3, L5 and L6 points for Uzbekistan only, so the country-specific versions for KZ,
+KG, TJ and TM may have to be added once L11 is answered; and the platform's hosting location, which several answers
+may depend on, is still an open owner decision (REGIONAL_PLAN §E.18).
+
+#### 8.2.12 Status of DA-12
+DA-12 is closed as a documented analysis (2026-12-03): data subjects in published reports (§8.2.2), minimisation
+and masking (§8.2.3), retention per class (§8.2.4), the local LLM and the Telegram and onion gates (§8.2.5,
+§8.2.7, §8.2.9), disclosure by publishing (§8.2.6), images (§8.2.8) and the residual risks (§8.2.10). Still open,
+tracked in §9: the DPO's review and sign-off of this section and of LIA Part D (§10), the lawyer's answers in
+§8.2.11 (DA-14), and the DPO's view on photos of people without text before the vision switch is turned on
+(DA-15).
+
+### 8.3 Module 5 — leak monitoring (planned)
+- Approved-source registry with a legal sign-off reference per source (BACKLOG LK-01); no closed or criminal forums without explicit legal approval. Module 8's registry (a `legal_ref` and an approver per source) is the pattern to reuse.
 - Watch terms limited to the org's domains, brands and project names.
 - **Redaction at capture**: secrets and personal data masked before storage; no raw dumps stored.
 - **Human review before escalation**: an alert is created only when a reviewer escalates a hit (DATA_MODEL `leak_hits.review_status`).
 - Short retention for unescalated hits (proposal: 30 days).
-
-Module 8 (Central Asia threat feed), Stage 1 (2026-12-02): under the owner-approved amendment to guardrail 1, this
-module will read threat information already *published* about third parties in Uzbekistan, Kazakhstan, Kyrgyzstan,
-Tajikistan and Turkmenistan, from an admin-approved registry only. Stage 1 adds the registry (a `legal_ref` and an
-approver per source; sources are created disabled), PII and secret masking before storage (`app/core/redact.py`;
-raw text is never persisted), storage of masked items (`regional_items`, 180-day retention, a `regional_watch`
-processing record per run) and a region dictionary. It adds **no collectors**: no regional source can be enabled
-yet, so no personal data is processed. Telegram content is not sent to an external LLM unless an admin records a
-legal reference, and the default is off. The full DPIA update for Module 8 (sources, data subjects in published
-reports, Telegram, images, onion listings, local law questions) lands before Stage 2 goes live; DA-12 stays open.
-
-Module 8, Stage 2 (2026-12-02): collectors for RSS, HTML, the GDELT DOC API and ransomware.live, the region filter,
-local-LLM classification and incident clustering. Facts relevant to this assessment:
-- **Masking first, then everything else.** The pipeline reads only stored, masked text; an LLM sees at most 4000
-  characters of it. Items below the region threshold are deleted and only their hashes kept (14 days).
-- **No profiling of individuals.** Victims are organisations; `claimed_victim` (from ransomware.live) is masked,
-  `victim_disclosure` defaults to `sector_only` and the API shows the masked name only to `regional:review`. No
-  person names are extracted; actors are dictionary terms with a published `source_ref`. ransomware.live claims are
-  internal corroboration only (`publication_policy` locked to `never`) until legal review.
-- **Local LLM, no cross-border transfer.** Classification runs on the platform host (Ollama behind an allowlisting
-  proxy); the model's output is post-validated and its summary dropped when it adds countries or indicators that
-  are not in the input. Cache 30 days; usage counters hold numbers only.
-- **Telegram gate.** Telegram content never reaches any LLM unless `telegram_content_allowed` is on **and** a
-  `telegram_legal_ref` is recorded (audited). Stage 2 has no Telegram collector yet.
-- **Asset matches** compare reports with the organisation's own verified assets only.
-- Retention: incidents 365 d, LLM cache 30 d (table in §5).
-Still open before go-live: DA-12 (full Module 8 DPIA section incl. published-report data subjects and local law),
-the ransomware.live terms and lawful basis for internal use, and the RIPE IP-to-country terms (refresh stays off).
-
-Module 8, Stage 4 (2026-12-02): reading public Telegram channels (`telegram_web` through the public web preview
-`t.me/s/<username>`, no account; optional `telegram_mtproto` through a separate reader account).
-- **Owner decision of 2026-12-02 (recorded here and in BACKLOG RG-04/RG-12).** Stage 4 is built and the MTProto
-  login is allowed **before** the lawyer answers question L7 (Telegram terms: reading public channels with a
-  separate account; analysing Telegram text with an LLM; showing channel content in the UI). The owner accepts
-  that risk. The Telegram→LLM gate stays closed: Telegram content reaches no LLM, the local one included, unless
-  `telegram_content_allowed` is on **and** a `telegram_legal_ref` is recorded (items get `classify_note =
-  telegram_gate`; tested end to end in `test_regional_telegram.py`).
-- **Minimisation at the observation boundary.** `app/regional/telegram/observe.py` is the only place a post becomes
-  a report. It keeps the channel username (from the source config), message id, date, the text (masked by the sink
-  with `redact_text` before storage), the message URL `https://t.me/<username>/<id>`, an attachment flag and the
-  sha256 of each attachment's file metadata. Author, signature (`post_author`), `from_id`, forwards (`fwd_from`),
-  replies and their authors, comments, reactions, views and member lists are never read; the t.me/s parser removes
-  those elements before reading the post. Any other observation field raises an error (tested). Media are not
-  downloaded (Stage 5). Groups (megagroups) are refused: only broadcast channels are read.
-- **No profiling, no joins, read only.** The MTProto client allows only resolve-username, channel info and history
-  requests (login adds the sign-in calls); everything else, including join, send, contacts and participants, is
-  refused before it is sent. Invite links need a recorded owner approval and still fail with
-  `invite_join_not_implemented`.
-- **Secrets.** The api_id/api_hash and the session string are Vault-encrypted integrations. The phone number, the
-  login code and the 2FA password are typed by the owner at `make telegram-login` and are never stored, printed,
-  logged or audited.
-- **Account-ban risk.** Telegram may limit or ban an account that uses the API in ways it considers abusive. The
-  reader account is a separate account (a separate SIM is recommended), never the owner's personal one, so a ban
-  costs only the reader. The reader stays well inside limits: one client, at most 100 messages per run, runs at
-  least 900 s apart, no update stream; a flood wait above 60 s stops the source until Telegram's retry time.
-  `telegram_web` remains the default and needs no account.
-- Retention as other regional items (180 d). Still open: L7 (lawyer), DA-12.
-
-Module 8, Stage 3 (2026-12-02): publishing incidents to the organisation's Telegram channel through a bot, plus a
-daily digest. This is a **disclosure** of processed information to the public, so the defaults are restrictive:
-- **Off by default.** `regional_settings.publishing.enabled` is false; only `regional:configure` switches it on
-  (audited `regional.settings.publishing`). Switching it on never posts the backlog: only incidents seen afterwards,
-  or explicitly approved by an analyst within the 72 h publication window, are posted. While it is off the policy is
-  still computed and the review queue works, but nothing is sent (tested).
-- **Victim disclosure.** A post never carries the incident title (it may contain the masked victim). It names the
-  organisation only when **all** hold: `victim_disclosure = named` (only an analyst with `regional:review` can set
-  it), and the incident has a reliability A–B source or at least two independent `source_family` values; otherwise
-  it says sector + country. Any summary that contains the claimed victim falls back to the template summary when
-  the victim may not be named.
-- **No unreviewed LLM text (names, false claims).** A model summary of published text could name an organisation
-  that was not captured as `claimed_victim`, repeat a person's name, or present an attacker's claim as fact. So a
-  post or digest line that no analyst has approved carries the **template summary**, built only from structured
-  fields (category, severity, countries, CVE ids, claim flag, source count) and naming no one. The LLM summary is
-  used only after an analyst approves the publication (the review queue shows the exact text first, and the
-  analyst can replace it with `edit-summary`), when an analyst wrote the summary, or when an admin opts in with
-  `publishing.auto_llm_summary` (default **off**, audited `regional.settings.publishing`). Tested in
-  `test_regional_publish.py`.
-- **No personal data in posts.** Posts are built from masked incident fields only (`summary_uz`, category, sector,
-  country, CVE ids, confidence, source counts) and at most one link: the stored source URL of the best-graded
-  source (never an onion, ransomware.live or download URL, never a URL with credentials). URLs, IP addresses and
-  domain names in the text are defanged. Contact data and identifiers are masked before storage, so they cannot
-  reach a post. Person names are not extracted and the template summary names no one; an LLM summary reaches the
-  channel only as described above. Attacker claims are labelled as unverified claims.
-- **Human review where the risk is higher.** Telegram-sourced incidents are published only after an analyst
-  approves them (never automatically, whatever the settings); attacker claims without corroboration and weakly
-  graded sources need review; ransomware.live and onion sources are never published. Every approve, reject and
-  summary edit is audited.
-- **Separate from alerting.** Posts are logged in `regional_publications` (730 d, the accountability record of
-  what was disclosed and when); nothing is written to `alerts` or `notifications`.
-- **Secrets.** The bot token is a Vault-encrypted channel secret, loaded with `make load-secrets`; it is never
-  returned, logged or audited, and it is masked in URLs and errors (`redact_url`, `sanitize_error`; tested).
-- Still open: DA-12, the native-speaker review of the Uzbek wording, a DPO view on publishing claims about named
-  organisations (the default is sector + country), and on whether `auto_llm_summary` may ever be switched on.
-
-Module 8, Stage 5 (2026-12-07): image analysis. Images attached to kept reports (Telegram web-preview photos, RSS
-enclosures, an article's `og:image`) are fetched, re-encoded without metadata and read with OCR, optionally
-described by the local vision model. Images can show people, faces, identity documents and lists of victims, so the
-design keeps text, not images, and keeps people's documents away from any model:
-- **Off by default, twice.** `regional_settings.media.enabled` and `media.vision_enabled` are false; only
-  `regional:configure` switches them (audited `regional.settings.media`), and the media worker runs only when the
-  operator starts compose profile `media` (Kubernetes: replicas 0). While off, no image URL is even kept.
-- **Lawful basis.** Art. 6(1)(f), the same purpose as the reports themselves; each intake writes a processing
-  record `media_analysis` ("analysis of images attached to published threat reports", the platform LIA,
-  `default_lia_ref`, `LIA-SENTINEL-001` by default). The LIA
-  should mention images explicitly (DA-12).
-- **Minimisation.** No image is stored in the database or shown in the UI, and no endpoint serves one: the API
-  returns derived fields only (kind, size, masked OCR text, the validated vision fields, a personal-data flag). The
-  fetched original is deleted right after decoding; the sanitized PNG (no EXIF/GPS, ICC, XMP or text chunks; tested
-  with a generated GPS-tagged JPEG) waits in a quarantine volume only the media worker mounts, and is deleted no
-  later than 7 days after the fetch (`regional_media_files`, strict: a legal hold does not extend it; a policy can
-  only shorten it). OCR text is masked with `redact_text` before storage, like collected text (at most 4,000
-  characters).
-- **Identity documents and lists of people.** OCR text is checked for a passport/ID machine-readable zone,
-  identity-document field labels (seven languages) and lists of contact data or identifiers. On a hit the PNG is
-  deleted at once, `contains_personal_data` is set, the item goes to `needs_review`, its incident is published only
-  after an analyst approves it, the masked OCR text is shown to `regional:review` only, and **no LLM ever sees the
-  image**. An image whose OCR fails is not sent to any model either (the check could not run). The detector is a
-  heuristic that errs towards "personal"; faces or photos of people without text are **not** detected (residual
-  risk, below).
-- **Telegram images** follow the Stage 4 gate: they reach the vision model only while `telegram_content_allowed`
-  is on with a recorded legal reference.
-- **Local model only.** The vision step uses the local model on the platform host (no transfer); it receives a
-  1024 px copy, never the original, and its answer is validated against the OCR text (organisations and domains
-  must appear in it) before it is stored.
-- **Security of processing (Art. 32).** Untrusted images are decoded only in the media worker, in a child process
-  with memory, CPU, file-size and time limits and no secrets in its environment; decompression bombs, polyglots
-  (an image with an archive appended), mismatched magic bytes and oversized files are refused (tested).
-- **Residual risks.** (1) A photo of a person (a face, an arrested suspect, a hostage image) without text is kept as
-  a sanitized PNG for up to 7 days and, with the vision switch on, may be described by the local model; the
-  description is limited to the kind of image, domains, organisations and actors, and is dropped when it names
-  something the OCR text does not support. (2) OCR misses (handwriting, low contrast) can let a document through as
-  "clean". Mitigations: both switches default off, the 7-day file limit, the derived-only UI. DPO view needed on
-  whether the vision switch may be turned on (DA-12).
-- Retention: files 7 d (strict), derived rows 180 d and sooner once no item refers to the image (table in §5).
-  Still open: DA-12, L7 for Telegram images.
-
-Module 8, Stage 6 (2026-12-03): onion leak-site listings. Some ransomware groups list the organisations they claim
-to have attacked only on an onion site. The reader turns those listing pages into unverified claims about
-organisations, like the ransomware.live claims of Stage 2. Leak sites exist to publish stolen data, so the design
-keeps the stolen data itself out of the platform:
-- **Owner decision (BRIEF guardrail-1 amendment).** The owner enters every onion address personally; no address is
-  searched for, guessed, seeded or proposed (onion candidates are impossible by DB CHECK). A source needs
-  `regional:configure` and a `legal_ref` (audited), is created disabled, and runs only while the operator starts
-  compose profile `darkweb` (Kubernetes: replicas 0). Reading is passive: listing pages only; no login, CAPTCHA,
-  form, JavaScript, download or link following, and actors are never contacted.
-- **Lawful basis.** Art. 6(1)(f), the same purpose as the other regional reports; each run writes a processing
-  record `darkweb_watch` ("Network and information security: regional threat intelligence from published
-  leak-site listings", the platform LIA, `LIA-SENTINEL-001` by default). The LIA should name leak-site listings
-  explicitly (DA-12).
-- **Minimisation.** Per listing only the claimed victim (an organisation; masked by `redact_text` and shown only to
-  `regional:review` unless the incident's `victim_disclosure` is `named`), the date, the group (the actor the owner
-  configured) and a masked snippet in which the victim's name is replaced by `[claimed victim]` are stored. The page
-  itself is never stored; no file, archive, image or "proof" sample is ever downloaded (only `text/html` up to
-  2 MB is read, tested), no link on the page is read, and the item keeps no URL. E-mail addresses, phone numbers,
-  card and identity numbers in a listing are masked before storage (tested with a listing that quotes a contact
-  address and a phone number).
-- **No LLM, no publication.** Onion content never reaches any model, local or external, and no setting can change
-  that (`classify_note = onion_gate`, tested end to end); an image linked to an onion item is never described by the
-  vision model. Onion sources are locked to publication policy `never`, and an incident with an onion report is
-  never posted. The claims are internal corroboration for analysts only, labelled as unverified claims.
-- **Security of processing (Art. 32).** The darkweb worker parses hostile pages without JavaScript, has no route but
-  Tor (no internet network, no DNS, no Vault token), and never names the site in errors; onion names never reach a
-  DNS resolver anywhere in the platform (THREAT_MODEL AC-18).
-- **Residual risks.** (1) A listing may name a person (a sole trader, a doctor, an employee quoted as a contact)
-  or describe the stolen data; names are not detected, only contact data and identifiers are masked, so such text
-  can stay for 180 days in the masked snippet visible to `regional:read`. Mitigations: listing text is short (the
-  snippet is cut to 1000 characters), the victim's name is replaced, and nothing is published or sent to a model.
-  (2) The claim may be false (actors exaggerate or list wrong victims): it is stored and shown as an unverified
-  claim and is never published. (3) Reading criminal sites may raise local-law questions in the five countries and
-  where the platform runs: the lawyer's view is needed before the first source is enabled (the `legal_ref`).
-- Retention as other regional items (180 d) and incidents (365 d). Still open: DA-12, the local-law question
-  above, the LIA update.
+- This DPIA must be updated for Module 5 before its build starts (DA-13).
 
 ---
 
@@ -457,7 +514,10 @@ keeps the stolen data itself out of the platform:
 | DA-09 | Sign DPAs and confirm transfer tools for Slack, SIEM and hosting; restrict email recipients to org domains | R-09, TM-09 | DPO, SOC manager | Before go-live |
 | DA-10 | Validate `lia_ref` against a register; remove or guard the unused `manual_lookup` check type | R-03, TM-27 | Backend lead, DPO | Next release |
 | DA-11 | Publish the employee notice; conclude the works agreement where required | R-01 | DPO, HR | Before go-live |
-| DA-12 | Update this DPIA for Modules 5 and 6 before their build starts | §8.1, §8.2 | DPO, security architect | Before Phase 4/5 |
+| DA-12 | Module 8 section of this DPIA: data subjects in published reports, minimisation, masking, retention per class, the local LLM, the Telegram and onion gates | §8.2 | Security architect | **Closed 2026-12-03** as a documented analysis (§8.2.12); DPO review and sign-off in §10 |
+| DA-13 | Update this DPIA for Modules 5 and 6 before their build starts (the former scope of DA-12) | §8.1, §8.3 | DPO, security architect | Before Phase 4/5 |
+| DA-14 | Obtain the lawyer's answers to the Module 8 questions (§8.2.11, LEGAL_QUESTIONS.md) and record them in §8.2 and LIA Part D; the features they gate stay off until then | R-11, R-15, R-16 | Owner, DPO | Before publishing, Telegram→LLM or onion reading is switched on |
+| DA-15 | DPO view on photos of people without text (BACKLOG RG-05c) before `media.vision_enabled` is switched on | R-13 | DPO | Before the vision switch |
 
 ---
 

@@ -26,7 +26,8 @@ from typing import Any, ClassVar
 
 from app.feeds.base import Batch, FeedContext, ReportObservation, register_connector
 from app.regional import fetch as regional_fetch
-from app.regional.connectors.common import make_fetcher, parse_datetime, stats_of
+from app.regional.connectors.common import make_fetcher, stats_of
+from app.regional.dates import parse_datetime
 
 API_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 API_HOST = "api.gdeltproject.org"

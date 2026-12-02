@@ -18,7 +18,9 @@ One run:
    second per chat (Redis). HTTP 429 honours ``parameters.retry_after``; other failures reuse the alert delivery
    backoff (``app.outputs.delivery``: 30 s ... 2 h, dead after ``MAX_ATTEMPTS``).
 
-Nothing here writes to ``alerts`` or ``notifications``. ``last_error`` is sanitized with the bot token as a secret.
+A sent ``post`` or ``update`` publishes the incident's ``relevant`` items (``mark_items_published``: status
+``published`` and one ``regional.item_published`` event each, ids only). Nothing here writes to ``alerts`` or
+``notifications``. ``last_error`` is sanitized with the bot token as a secret.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from sqlalchemy import and_, any_, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.events import emit
 from app.core.redis import get_redis
 from app.db import get_sessionmaker
 from app.models import (
@@ -577,8 +580,53 @@ async def deliver(
             },
         )
         status = pub.status
+        if status == "sent":
+            await mark_items_published(session, pub)
         await session.commit()
         return status
+
+
+async def mark_items_published(session: AsyncSession, pub: RegionalPublication) -> int:
+    """RG-03c: a sent ``post`` or ``update`` publishes the incident's ``relevant`` items (status ``published``, one
+    ``regional.item_published`` event each with ids only). Items waiting for review keep their status, and a digest
+    marks nothing (it may cut lines, so which incidents it carried is not recorded). The policy counts ``relevant``
+    and ``published`` items alike, so no publication decision changes. Runs in a savepoint: the message is already
+    out, so a failure here is logged and never undoes the ``sent`` status (rolling it back would send it again)."""
+    if pub.kind not in ("post", "update") or pub.incident_id is None:
+        return 0
+    publication_id, incident_id = pub.id, pub.incident_id
+    try:
+        async with session.begin_nested():
+            item_ids = list(
+                (
+                    await session.execute(
+                        update(RegionalItem)
+                        .where(RegionalItem.incident_id == incident_id, RegionalItem.status == "relevant")
+                        .values(status="published")
+                        .returning(RegionalItem.id)
+                        .execution_options(synchronize_session=False)
+                    )
+                ).scalars()
+            )
+            for item_id in item_ids:
+                await emit(
+                    session,
+                    "regional.item_published",
+                    entity_type="regional_item",
+                    entity_id=item_id,
+                    payload={
+                        "item_id": str(item_id),
+                        "incident_id": str(incident_id),
+                        "publication_id": str(publication_id),
+                    },
+                )
+    except Exception as exc:
+        logger.warning(
+            "regional items not marked published",
+            extra={"publication_id": str(publication_id), "error_type": type(exc).__name__},
+        )
+        return 0
+    return len(item_ids)
 
 
 def _failed(pub: RegionalPublication, error: str, now: dt.datetime, *, delay: float | None = None) -> None:

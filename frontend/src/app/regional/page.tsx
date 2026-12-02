@@ -35,6 +35,7 @@ export default function RegionalIncidentsPage() {
   const dSource = useDebounced(filters.source);
   const query = useMemo(() => incidentQuery({ ...filters, q: dq, source: dSource }), [filters, dq, dSource]);
   const list = useCursorList<RegionalIncident>(allowed ? "/regional/incidents" : null, query);
+  const filtered = Object.values(filters).some((v) => v !== "");
   if (!allowed) return <NotPermitted />;
   return (
     <div>
@@ -96,7 +97,11 @@ export default function RegionalIncidentsPage() {
               ) : list.items.length === 0 ? (
                 <tr>
                   <td colSpan={8}>
-                    <EmptyState title="No incidents match">Incidents appear once relevant items from enabled sources are classified and clustered.</EmptyState>
+                    {filtered ? (
+                      <EmptyState title="No incidents match">No incident matches these filters. Clear them to see the whole feed.</EmptyState>
+                    ) : (
+                      <EmptyState title="No incidents yet">Incidents appear once relevant items from enabled sources are classified and clustered.</EmptyState>
+                    )}
                   </td>
                 </tr>
               ) : (

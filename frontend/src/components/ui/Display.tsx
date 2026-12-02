@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { defang } from "@/lib/defang";
 import { cx } from "@/lib/format";
@@ -78,6 +79,24 @@ export function Section({ title, children, actions }: { title: string; children:
       </div>
       {children}
     </section>
+  );
+}
+
+/** A dashboard tile: label, big value, optional sub-line; a link when `href` is set. */
+export function Kpi({ label, value, sub, href, accent }: { label: string; value: ReactNode; sub?: ReactNode; href?: string; accent?: string }) {
+  const body = (
+    <div className={cx("card h-full p-3 transition-colors", href && "hover:border-line-strong")}>
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">{label}</div>
+      <div className={cx("mt-1 text-2xl font-semibold tabular-nums", accent ?? "text-fg")}>{value}</div>
+      {sub ? <div className="mt-0.5 text-xs text-muted">{sub}</div> : null}
+    </div>
+  );
+  return href ? (
+    <Link href={href} className="block rounded-lg">
+      {body}
+    </Link>
+  ) : (
+    body
   );
 }
 

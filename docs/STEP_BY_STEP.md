@@ -5,7 +5,9 @@ This guide walks through SentinelCTI in the order it was built, as recorded by
 how to try it. Baseline: `main` at `a195411`. Paths are relative to the repository root unless a section says
 otherwise; inside `backend/` code, `app/...` means `backend/app/...`.
 
-Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#coming-next). Step 13 starts Module 8.
+Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#coming-next). Steps 13 to 19 build
+Module 8, the Central Asia threat feed; the [Module 8 operator checklist](#module-8-operator-checklist) after Step 19
+lists, in order, everything an operator switches on, all of it off by default.
 
 ## Contents
 
@@ -33,6 +35,8 @@ Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#c
 - [Step 16: Module 8, Stage 3: publishing to a Telegram channel](#step-16-module-8-stage-3-publishing-to-a-telegram-channel)
 - [Step 17: Module 8, Stage 5: image analysis](#step-17-module-8-stage-5-image-analysis)
 - [Step 18: Module 8, Stage 6: onion listings](#step-18-module-8-stage-6-onion-listings)
+- [Step 19: Module 8, Stage 7: overview, follow-ups and documents](#step-19-module-8-stage-7-overview-follow-ups-and-documents)
+- [Module 8 operator checklist](#module-8-operator-checklist)
 - [Coming next](#coming-next)
 - [Appendix A: Domain events](#appendix-a-domain-events)
 - [Appendix B: Celery tasks and beat schedule](#appendix-b-celery-tasks-and-beat-schedule)
@@ -57,12 +61,13 @@ From the product brief; they override every other consideration:
 - "Secrets in Vault or a cloud secrets manager; API keys encrypted at rest."
 - "Rate limiting, input validation, OWASP ASVS L2 baseline."
 
-Amendment to the first guardrail (owner-approved 2026-12-02): Module 8, the Central Asia threat feed, may collect
-information that has already been *published* about threats to third parties (news, advisories, vendor research,
-public channel posts and leak-site listings), taken only from an admin-approved source registry. It never scans or
-probes third-party assets, never logs into them, and never contacts threat actors. The own-assets rule still governs
-every active check (HIBP, ASM, brand scans). Until a lawyer approves otherwise, content collected from Telegram is
-never sent to an external LLM.
+Amendment to the first guardrail (owner-approved 2026-12-02), the boundary of Module 8, the Central Asia threat
+feed: **only published threat information, from the admin-approved registry; no scanning, probing or logging into
+third-party assets; no contact with actors.** Published information means news, advisories, vendor research, public
+channel posts and leak-site listings about threats to third parties in the five countries. The own-assets rule
+still governs every active check (HIBP, ASM, brand scans). The optional Telegram reader logs into the
+organisation's own dedicated account and only reads (owner decision 2026-12-02). Until a lawyer approves otherwise,
+content collected from Telegram reaches no LLM, the local one included.
 
 How the code enforces them, in one line each:
 
@@ -74,7 +79,8 @@ How the code enforces them, in one line each:
 | Minimization and retention | `retention_policies` table and `purge_expired()`; e-mails encrypted with a blind index and stored masked for display |
 | Secrets | `backend/app/core/crypto.py` (AES-GCM locally or Vault Transit); integration and channel secrets are write-only |
 | ASVS L2 | `backend/app/security/` (OIDC + PKCE, server-side sessions, CSRF, RBAC, rate limits, security headers), pydantic bodies with `extra="forbid"` |
-| Published information only (Module 8) | Regional sources exist only through the registry (`regional_source_profiles.legal_ref` NOT NULL, created disabled, no onion candidates); `redact_text()` in `backend/app/core/redact.py` masks text before `backend/app/regional/sink.py` stores it; `regional_settings.llm.telegram_content_allowed` defaults to false and needs a `legal_ref` to change |
+| Published information only (Module 8) | Regional sources exist only through the registry (`regional_source_profiles.legal_ref` NOT NULL, created disabled, no onion candidates; onion addresses only as the owner types them in). Web requests go through the host-pinned fetcher `backend/app/regional/fetch.py` (robots.txt, no cookies; 401/403/429 and challenge pages end the run), Telegram requests through the read-only allowlist `backend/app/regional/telegram/allowlist.py`, onion requests through Tor only (`backend/app/regional/darkweb/client.py`: listed paths only, no redirects, forms or links). `redact_text()` in `backend/app/core/redact.py` masks text before `backend/app/regional/sink.py` stores it. The gate `backend/app/regional/llm/gate.py` keeps Telegram content from every model unless `telegram_content_allowed` and a legal reference are both set, and onion content always |
+| Off by default (Module 8) | Sources, the LLM, image analysis, the vision step, publishing and LLM summaries in posts all start off (`regional_settings`, `backend/app/models/regional.py`); `ollama-proxy`, `media-worker`, `tor` and `darkweb-worker` run only under their compose profiles (Kubernetes: replicas 0). See the [Module 8 operator checklist](#module-8-operator-checklist) |
 
 ## Backend package tree
 
@@ -1418,7 +1424,9 @@ x-backend: &backend
   admin `PUT` of the same integration that is stored as `vault:` ciphertext with no plaintext in Postgres; an
   `auth.login` audit entry with `mfa=true` and the client IP from `X-Forwarded-For`; a `siem-connector`
   client-credentials token that reads `/api/v1/alerts` but gets 403 on `/api/v1/integrations`; logout (then 401);
-  and, unless `E2E_WEB=0`, the web UI's per-request nonce CSP (exactly one header, none added at the edge).
+  and, unless `E2E_WEB=0`, the web UI's per-request nonce CSP (exactly one header, none added at the edge). Since
+  Module 8 Stage 7 a regional step runs before logout ([Step 19](#step-19-module-8-stage-7-overview-follow-ups-and-documents);
+  `E2E_REGIONAL=0` skips it).
 - `make k8s-validate` renders both overlays with `kubectl kustomize` into `out/k8s/{dev,prod}.yaml` and runs
   kubeconform `-strict` against Kubernetes 1.31.0. At `a195411`: dev 45 resources, prod 36, all valid.
 - `make actionlint` lints `.github/workflows/ci.yml`; clean at `a195411`.
@@ -1430,7 +1438,7 @@ x-backend: &backend
 ```bash
 make gen-env                  # .env from .env.example with random secrets (refuses to overwrite; FORCE=1 does)
 make up                       # build, start, wait until healthy (300 s), then make bootstrap
-make e2e                      # OIDC + TOTP login, RBAC, Vault ciphertext and web CSP checks
+make e2e                      # OIDC + TOTP login, RBAC, Vault ciphertext, Module 8 pages and web CSP checks
 make totp USER=analyst        # current TOTP code of a demo user
 make ps                       # service status; make logs S=api follows one service
 make down                     # stop, keep volumes (make clean also deletes them)
@@ -1445,7 +1453,17 @@ admin console is at `http://localhost:8080`, user `KEYCLOAK_ADMIN_USER` in the m
 
 ## Step 13: Module 8, Central Asia threat feed (Stage 1: foundation)
 
-Branch `feat/regional-1-foundation` (first commit `fd615a6`), built on `main` at `6b58ebb`; not merged yet.
+Branch `feat/regional-1-foundation` (first commit `fd615a6`), built on `main` at `6b58ebb`; now merged.
+
+**Module 8 at a glance.** Steps 13 to 19 build Module 8, one stage per branch and step, in merge order: Stage 1
+foundation (this step), Stage 2 open-web ingest and the local LLM (Step 14), Stage 4 reading Telegram (Step 15),
+Stage 3 publishing (Step 16), Stage 5 image analysis (Step 17), Stage 6 onion listings (Step 18), and Stage 7 the
+overview, follow-ups and documents (Step 19). Its boundary is the amendment to guardrail 1 (see
+[Guardrails](#guardrails)): only published threat information, from the admin-approved registry; no scanning,
+probing or logging into third-party assets; no contact with actors. Everything that collects, analyses or
+discloses starts off; the [Module 8 operator checklist](#module-8-operator-checklist) switches it on, in order.
+Design: ARCHITECTURE §1, §3.1a–§3.1g and §4.5; security: THREAT_MODEL AC-13 to AC-20; privacy: DPIA §8.2 and LIA
+Part D; plan: BACKLOG RG-01 to RG-16.
 
 **Goal.** Lay the ground for a feed of *published* threat information about Uzbekistan, Kazakhstan, Kyrgyzstan,
 Tajikistan and Turkmenistan without collecting anything yet: let one connector type serve many sources, mask
@@ -1571,7 +1589,7 @@ cd frontend && npm run mock & npm run dev:mock                   # then open /re
 
 ## Step 14: Module 8, Stage 2: open-web ingest, region filter, local LLM and incidents
 
-Branch `feat/regional-2-ingest`, built on `main` at `18ba163` (Stage 1 merged); not merged yet.
+Branch `feat/regional-2-ingest`, built on `main` at `18ba163` (Stage 1 merged); now merged too.
 
 **Goal.** Collect published Central Asia threat reports from approved RSS/HTML sources, GDELT and ransomware.live;
 keep only what concerns UZ, KZ, KG, TJ or TM; classify it with rules and, when allowed, a local model; cluster the
@@ -1644,14 +1662,14 @@ cd backend && uv run python scripts/regional_llm_eval.py --rules-only   # the no
 
 ## Step 15: Module 8, Stage 4: reading Telegram
 
-Branch `feat/regional-4-telegram`, built on `main` at `8a28352` (Stages 1 and 2 merged); not merged yet. Stage 3
+Branch `feat/regional-4-telegram`, built on `main` at `8a28352` (Stages 1 and 2 merged); now merged too. Stage 3
 (publishing) comes later: the owner chose to build Stage 4 first.
 
 **Goal.** Read public Telegram channels about Central Asia security as two more regional connectors. `telegram_web`
 (the default) reads the public web preview `https://t.me/s/<username>` and needs no account. `telegram_mtproto`
 reads the same channels through a separate reader account (Telethon) when the preview is not enough. Both keep only
 the message id, date, masked text, message link and attachment hashes. Owner decision of 2026-12-02: the MTProto
-login is allowed before the lawyer's answer to L7 (DPIA §8, BACKLOG RG-04/RG-10); Telegram content still reaches no
+login is allowed before the lawyer's answer to L7 (DPIA §8.2.7, BACKLOG RG-04/RG-10); Telegram content still reaches no
 LLM unless an admin allows it with a legal reference.
 
 **Files** (under `backend/` unless noted)
@@ -1684,7 +1702,7 @@ LLM unless an admin allows it with a legal reference.
 **Set up the reader account (MTProto, optional)**
 
 1. Create a **separate** Telegram account for the reader, never a personal one; a separate SIM is recommended.
-   Telegram may limit or ban accounts it considers abusive, and the ban should cost only the reader (DPIA §8).
+   Telegram may limit or ban accounts it considers abusive, and the ban should cost only the reader (DPIA §8.2.7).
 2. Sign in with that account at https://my.telegram.org → "API development tools", create an application and copy
    `api_id` and `api_hash`.
 3. Put them in the host's `.env` (never commit it):
@@ -1731,7 +1749,7 @@ MTProto needs direct egress to Telegram's ranges (ARCHITECTURE §4.5, BACKLOG RG
 
 ## Step 16: Module 8, Stage 3: publishing to a Telegram channel
 
-Branch `feat/regional-3-publish`, built on `main` at `d253e36` (Stages 1, 2 and 4 merged); not merged yet.
+Branch `feat/regional-3-publish`, built on `main` at `d253e36` (Stages 1, 2 and 4 merged); now merged too.
 
 **Goal.** Post Central Asia incidents to the organisation's Telegram channel through a bot: high and critical
 incidents at once, everything else in a daily digest at 09:00 Asia/Tashkent. Publishing is **off by default**; the
@@ -1796,7 +1814,7 @@ Below the switch, "Use LLM summaries in automatic posts" stays **off** by defaul
 analyst approved carries the template summary (category, severity, countries, CVEs, claim flag, source count),
 never the local LLM's text, which could repeat a name or overstate a claim. Approved incidents and summaries an
 analyst wrote are posted as reviewed. Turning the option on (with a confirmation; audited) lets automatic posts
-carry the LLM summary; leave it off unless the owner decides otherwise (DPIA §8).
+carry the LLM summary; leave it off unless the owner decides otherwise (DPIA §8.2.6).
 
 **Daily work.**
 - Regional → Publication review (`regional:review`): incidents that need a decision (Telegram sources, uncorroborated
@@ -1831,7 +1849,7 @@ contain the token.
 
 ## Step 17: Module 8, Stage 5: image analysis
 
-Branch `feat/regional-5-media`, built on `main` at `024064d` (Stages 1-4 merged); not merged yet.
+Branch `feat/regional-5-media`, built on `main` at `024064d` (Stages 1-4 merged); now merged too.
 
 **Goal.** Read what images attached to Central Asia reports say (a defacement banner, a leak-claim screenshot, a
 phishing page) without keeping the images: download them into a quarantine, re-encode them without metadata in a
@@ -1930,7 +1948,7 @@ runs; to delete them at once, stop and remove its container (`docker compose --p
 
 ## Step 18: Module 8, Stage 6: onion listings
 
-Branch `feat/regional-6-darkweb`, built on `main` at `3d29254` (Stages 1-5 merged); not merged yet. No migration:
+Branch `feat/regional-6-darkweb`, built on `main` at `3d29254` (Stages 1-5 merged); now merged too. No migration:
 the `onion` connector, the `onion_site` source type and the `darkweb_watch` check type exist since migration 0002.
 
 **Goal.** Read the listing pages of ransomware leak sites that exist only as onion services, as unverified claims
@@ -1957,7 +1975,7 @@ about organisations, the way ransomware.live claims are used. The owner's rules 
 | `app/regional/pipeline/process.py`, `pipeline/region.py`, `app/feeds/runner.py`, `app/regional/fetch.py` | The claimed victim counts for the region score; onion runs record `darkweb_watch`; the Redis request slot shared with the web fetcher |
 | `app/core/ssrf.py` | `.onion` names are refused before any DNS lookup (RFC 7686) everywhere else in the platform |
 | `app/regional/egress.py`, `app/cli.py` | `egress-allowlist` never lists onion hosts and says so in a comment |
-| `../deploy/tor/Dockerfile`, `../deploy/tor/torrc` | The tor image: Debian trixie `tor` 0.4.9.15, uid 10050, `SocksPort 0.0.0.0:9050 OnionTrafficOnly`, `SafeSocks 1`, `ClientOnly 1`; no DNS, control, trans, NATD or HTTP tunnel port |
+| `../deploy/tor/Dockerfile`, `../deploy/tor/torrc` | The tor image: Debian trixie `tor` 0.4.9.15, uid 10050, `SocksPort 0.0.0.0:9050 OnionTrafficOnly`, `SafeSocks 1`, `ClientOnly 1`; no DNS, control, trans, NATD or HTTP tunnel port. Debian security updates are applied on top of the pinned base (`apt-get upgrade`, as in the backend image; added after the Stage 6 merge, when CI's Trivy scan found a fixable HIGH CVE in `libzstd1`) |
 | `../docker-compose.yml` | Profile `darkweb`: `tor` (networks `darkweb` + `tor-egress`) and `darkweb-worker` (networks `darkweb` + `data`, no `app`) |
 | `../deploy/k8s/` | `tor` and `darkweb-worker` deployments (replicas 0), service accounts, NetworkPolicies (worker → tor:9050 and the data stores, no DNS; tor → public internet), dev and prod overlay patches |
 | `../.github/workflows/ci.yml` | The tor image is built and scanned in CI (never started) |
@@ -2036,7 +2054,8 @@ kubectl -n sentinelcti exec deploy/darkweb-worker -- python -m app.regional.dark
 The worker has no DNS (`dnsPolicy: None`), so its data-store URLs must not need it: the dev overlay builds them from
 service variables; in prod replace the `hostAliases` and the /32 addresses in `overlays/prod/darkweb-patch.yaml`
 with the managed PostgreSQL and Redis addresses. The check also proves that the cluster's CNI enforces the
-NetworkPolicies.
+NetworkPolicies. Since Step 19 the `tor` pod has no DNS either: check its log for "Bootstrapped 100%" after the
+first scale-up (`kubectl -n sentinelcti logs deploy/tor`).
 
 **Turning it off.** Disable the onion sources, then `docker compose --profile darkweb stop darkweb-worker tor`
 (Kubernetes: scale both to 0). A pull already queued expires by itself; stored claims follow the regional retention.
@@ -2060,17 +2079,191 @@ NetworkPolicies.
 - Frontend: the onion cases in `src/app/regional/regional.test.tsx`, `src/lib/regional.test.ts` and
   `mock/server.test.mjs`.
 
+## Step 19: Module 8, Stage 7: overview, follow-ups and documents
+
+Branch `feat/regional-7-docs`, built on `main` at `9af8e80` (Stages 1-6 merged); now merged too. No migration (the
+head stays 0006), no new dependency and no new permission.
+
+**Goal.** Finish Module 8 without opening anything: an overview page, the owner-free follow-ups that earlier stages
+left (RG-02e, RG-03c, RG-06c, an import cycle, a lint error), a regional step in the end-to-end smoke, and the
+documents and threat model for the module as built. The owner asked for the most conservative option, so no gate,
+default or publication policy changed.
+
+**Files** (under `backend/` unless noted)
+
+| Path | Purpose |
+|---|---|
+| `app/api/v1/regional.py`, `app/regional/schemas.py` | `GET /regional/overview` (`regional:read`): `OverviewOut` with two `OverviewWindowOut` (7 and 30 days) and `PipelineOut` |
+| `frontend/src/app/regional/overview/page.tsx`, `frontend/src/components/ui/Display.tsx`, `frontend/src/lib/types.ts` | The overview page; the `Kpi` tile moved from the dashboard into the shared display components |
+| `frontend/src/components/layout/nav.ts`, `frontend/src/app/regional/{page,items/page,publications/page,sources/page}.tsx` | "Regional overview" first in the Regional group; nav labels equal page titles; empty states say "yet" without filters and "match" with them |
+| `frontend/mock/server.mjs` | `GET /regional/overview`; `feed.source_key` as a string field |
+| `app/alerting/conditions.py` | `feed.source_key` is free text instead of an enum of the built-in feed keys (RG-02e) |
+| `app/regional/publish/sender.py`, `app/core/events.py`, `app/models/regional.py` | `mark_items_published()` and the `regional.item_published` event (RG-03c) |
+| `app/regional/dates.py`, `app/regional/connectors/*.py`, `app/regional/telegram/web.py` | Date helpers moved out of `connectors/common.py` to break the import cycle `telegram/web.py` → `connectors/common.py` → `connectors/__init__.py` → `telegram_web.py` → `telegram/web.py` |
+| `migrations/versions/20261204_0003_regional_ingest.py` | One comment in ASCII ("Azerbaijani qarsi", ruff RUF003); no SQL changed |
+| `../deploy/k8s/base/tor.yaml`, `../deploy/k8s/base/networkpolicies.yaml` | The `tor` pod without DNS (RG-06c) |
+| `../scripts/e2e_login.py` | Step 6 of `make e2e`: the Module 8 pages and read API |
+| `docs/`, `../deploy/README.md`, `../README.md` | ARCHITECTURE (§1, §2, §3.1f, §3.1g, §4.5, §6), THREAT_MODEL (AC-13 to AC-20, TM-28 to TM-33), DPIA (§8.2 rewritten, DA-12 closed, DA-13 to DA-15), LIA Part D, BACKLOG (Phase 5, RG statuses, RG-14 to RG-16), API, DATA_MODEL, this guide, the Module 8 operations in deploy/README |
+
+**How it works**
+
+- *Overview.* `GET /regional/overview` counts the incidents whose `last_seen_at` falls in the last 7 and 30 days,
+  as the incident feed does by default (incidents reviewed as irrelevant are left out): `total`, `by_country`
+  (every country, zero-filled), `without_country` (global incidents), `by_category` and `by_severity`. `pipeline`
+  repeats the stored switches: `llm_enabled`, `media_enabled`, `vision_enabled`, `publishing_enabled`, and the
+  numbers of enabled Telegram (`telegram_web`, `telegram_mtproto`) and onion sources. These are settings, not
+  worker health: the API cannot see whether a compose profile runs. The page (Regional → Regional overview) shows
+  four tiles (incidents in 7 and in 30 days, enabled sources, sources that need attention), the three breakdowns
+  side by side for 7 and 30 days, the pipeline card (on/off per switch; "Open regional settings" only for
+  `regional:configure`) and source health from `GET /regional/sources` (counts per status and the failing sources
+  or missing keys). Every regional page now has the same empty-state rule: "No incidents yet" before anything
+  exists, "No incidents match" when filters hide everything.
+- *Alert rules on regional sources (RG-02e).* `feed.failed` comes from every source run, regional ones included,
+  but `feed.source_key` was an enum of the built-in intel feeds, so a rule could not name a regional source. It is
+  now a string field: `eq`, `ne`, `in`, `not_in`, `starts_with`, `contains` and `exists`, compared
+  case-insensitively. The enum operators are a subset of the string operators, so every stored rule stays valid.
+- *Item status (RG-03c).* When the sender marks a `post` or an `update` `sent`, `mark_items_published()` sets the
+  incident's `relevant` items to `published` and emits `regional.item_published` per item (ids only: item,
+  incident, publication). It runs in a savepoint after the send: a failure there is logged and leaves the
+  publication `sent` (no second send) and the items `relevant`. Items in review and digest lines are never marked.
+  The publication policy treats `published` items like relevant ones, so nothing else changes.
+- *Import cycle.* Importing `app.regional.telegram.web` first used to fail (a partly initialised module). The date
+  helpers now live in the leaf module `app/regional/dates.py`, and `tests/unit/test_regional_imports.py` imports
+  every `app.regional.*` module alone in a fresh interpreter.
+- *Tor without DNS (RG-06c).* The `tor` pod gets the `sentinelcti.io/no-dns: "true"` label (out of `allow-dns`)
+  and `dnsPolicy: None` with nameserver 127.0.0.1, like the darkweb worker. Tor's directory authorities and
+  fallback directories are compiled in as IP addresses (torrc(5) of the packaged 0.4.9.15) and the torrc names no
+  host, so bootstrapping needs no lookup. This was checked against the manual, not observed (Tor was not
+  started): the first start must show "Bootstrapped 100%" ([checklist](#module-8-operator-checklist), step 6).
+- *End-to-end smoke.* `make e2e` (Step 12) gained a step 6, before logout, that runs only against a started stack:
+  as the analyst, `GET` on every static regional API path answers 200 (`overview` with windows 7 and 30,
+  `incidents`, `items`, `review`, `publications`, `sources`, `candidates`, `dictionary`, `settings`); the stored
+  switches are printed for information; the admin-only `llm/status` and `telegram/status` answer 403; and unless
+  `E2E_WEB=0`, every regional page and the newest incident's page answer 200. It switches nothing on, runs no
+  source and contacts no third party. `E2E_REGIONAL=0` skips it. It was written and tested for parity, not run.
+
+**Tests**
+
+- `tests/integration/test_regional_overview.py` (the windows, zero-filled maps, the irrelevant filter, the switches
+  off by default and following the settings and enabled sources, 403 for `service_reader`);
+  `tests/integration/test_route_permissions.py::test_regional_stage_7_routes_use_the_documented_permissions`.
+- RG-02e: `tests/unit/test_alerting_conditions.py` (free text, the old enum operators still valid, regional and
+  built-in keys both match), `tests/integration/test_alerting_rules_api.py` (schema, a rule on regional keys),
+  `tests/integration/test_alerting_engine.py` (the rule fires only for its source).
+- RG-03c: five tests in `tests/integration/test_regional_publish.py` (relevant items only, ids-only events, once;
+  nothing before the send; an update publishes late items; a digest marks nothing; a failing event leaves the row
+  `sent`).
+- `tests/unit/test_regional_imports.py`, `tests/unit/test_e2e_regional.py` (the e2e lists equal the frontend's
+  static regional pages and the API's regional GET routes and permissions), `tests/unit/test_deploy_darkweb.py`
+  (the torrc names no host; the tor pod has no DNS; every other pod keeps it).
+- Frontend: `src/app/regional/overview.test.tsx` (7 tests), the empty states in `regional.test.tsx` and
+  `publish.test.tsx`, and `mock/server.test.mjs` (the overview route; free-text `feed.source_key`).
+
+**Try it** (with the dev stack from Step 12)
+
+```bash
+sc "$API/api/v1/regional/overview" | jq '{windows: [.windows[] | {days, total, by_country}], pipeline}'
+# a rule that fires when one of two regional sources fails twice in a row (rules:write)
+sc -X POST "$API/api/v1/rules" -d '{"name":"Regional sources failing","event_type":"feed.failed",
+  "conditions":{"all":[{"field":"feed.source_key","op":"in","value":["<source key>","<source key>"]},
+  {"field":"feed.consecutive_failures","op":"gte","value":2}]}}'
+make e2e                      # step 6 checks Module 8 (E2E_REGIONAL=0 skips it)
+make k8s-validate             # the tor pod without DNS renders and validates
+```
+
+## Module 8 operator checklist
+
+Everything in Module 8 that collects, analyses or discloses is **off** after installation, and stays off until
+someone does the step below. Work in this order. Each step names the page or command, its default, and who may do
+it; Regional → Regional overview shows the stored switches. Some steps wait for a lawyer's answer or the owner's
+consent (BACKLOG RG-02c, RG-06b, RG-10, RG-14, RG-15, RG-16); the platform runs without any of them.
+
+1. **Approve and enable sources.** Default: no source is enabled; candidates and new sources start disabled.
+   - Regional → Regional sources (admin, `regional:configure`): approve a candidate with a legal reference, or
+     add a source; an `html` source needs its selector profile first; then Enable. API:
+     `sc -X POST "$API/api/v1/regional/candidates/<candidate id>/approve" -d '{"legal_ref":"<legal reference>"}'`
+     and `sc -X POST "$API/api/v1/regional/sources/<key>/enable"`.
+   - Production: after every enable or edit, `python -m app.cli egress-allowlist` and put the hosts on the
+     egress proxy's allowlist.
+   - Check: `sc -X POST "$API/api/v1/feeds/<key>/run"`, then Regional → Regional items and the overview's source
+     health.
+2. **Local LLM.** Default: off (`regional_settings.llm.enabled` false, `SENTINEL_REGIONAL_LLM_URL` empty, profile
+   `llm` not started); "Telegram content to the LLM" off.
+   - Read docs/REGIONAL_LLM_EVAL.md and THREAT_MODEL AC-14 / TM-29 first.
+   - On the host: `ollama pull qwen3.5:9b` (once, by the host's operator); in `.env`:
+     `SENTINEL_REGIONAL_LLM_URL=http://host.docker.internal:11434`; then `docker compose --profile llm up -d`.
+   - Check: `sc "$API/api/v1/regional/llm/status"` shows configured, reachable and the model present.
+   - Switch: Regional → Regional settings → LLM enabled (admin, audited). Leave "Telegram content to the LLM" off
+     until RG-10 is answered; it needs a legal reference anyway.
+3. **Image analysis.** Default: off twice (`media.enabled` and `media.vision_enabled` false; the `media-worker`
+   not started; Kubernetes replicas 0).
+   - `docker compose --profile media up -d`. Kubernetes: build and pin the image, then
+     `kubectl -n sentinelcti scale deployment/media-worker --replicas=1`.
+   - Switch: Regional → Regional settings → Image analysis → "Analyse attached images" (admin, confirmed,
+     audited). Production: regenerate the egress allowlist (it adds the Telegram CDN while analysis is on).
+   - "Describe images with the vision model" (needs step 2) stays off until the DPO's view (DPIA DA-15, BACKLOG
+     RG-05c); the first run on real images is RG-05b (owner consent).
+4. **Publishing.** Default: off (`publishing.enabled` false; no feed channel; `publishing.auto_llm_summary`
+   false).
+   - First: the lawyer's answers for publishing (RG-15), the Uzbek wording review (RG-03a) and a correction
+     procedure (RG-14).
+   - Bot: BotFather → `/newbot`. Channel: add the bot as administrator with only "Post messages" (Step 16).
+   - In `.env`: `TELEGRAM_BOT_TOKEN=<token>` and `TELEGRAM_CHANNEL_ID=@<channel>` (or `-100<digits>`); then
+     `make load-secrets` creates the **disabled** channel "Telegram regional feed".
+   - Channels → "Telegram regional feed" → Edit → Enabled (the bot is checked on save). Production: regenerate
+     the egress allowlist (`api.telegram.org`).
+   - Smoke, with the owner's consent only: `make regional-smoke CONFIRM=yes` sends one test post (RG-03b).
+   - Switch: Regional → Regional settings → Publishing to Telegram → Turn publishing on (admin, audited). Leave
+     "Use LLM summaries in automatic posts" off. Then watch Regional → Publication review and Publications.
+5. **Telegram reading.** Default: no Telegram source, no API credentials, no session.
+   - Web preview, no account: Regional sources → New source → connector `telegram_web`, the channel username, a
+     legal reference; enable; production: regenerate the egress allowlist (`t.me`). Compare the first run with the
+     channel page (RG-13).
+   - Reader account (MTProto, optional): a separate account on an organisation SIM; `api_id` and `api_hash` from
+     https://my.telegram.org; in `.env`: `TELEGRAM_API_ID=<api_id>` and `TELEGRAM_API_HASH=<api_hash>`;
+     `make load-secrets`; `make telegram-login` on the host (interactive; the owner types the number, the code and
+     the 2FA password); Regional settings → Telegram reader shows the state; then add and enable a
+     `telegram_mtproto` source (Step 15). In Kubernetes MTProto cannot pass the egress proxy: use `telegram_web`
+     there until RG-12.
+   - Log out: `make telegram-logout` when the reader is no longer needed or a leak is suspected; then end the
+     session in a Telegram app (Settings → Devices).
+6. **Onion listings.** Default: no onion source; profile `darkweb` not started; Kubernetes `tor` and
+   `darkweb-worker` at replicas 0.
+   - First: the lawyer's view on reading leak sites (RG-06b). Addresses: only the ones the owner types in; never
+     searched for, guessed or proposed.
+   - `docker compose --profile darkweb up -d`; wait for `docker compose --profile darkweb logs tor | grep
+     "Bootstrapped 100%"`; then `make darkweb-check` (three PASS) after every start and network change.
+   - Regional sources → New source → connector "onion" (the address, a legal reference; policy locked to Never),
+     then its group and selector profile, then Enable (heed the ransomware.live overlap warning; Step 18).
+   - Kubernetes: build and pin the tor image; `kubectl -n sentinelcti scale deployment/tor --replicas=1`;
+     `kubectl -n sentinelcti logs deploy/tor | grep "Bootstrapped 100%"` (the pod has no DNS: if it never
+     bootstraps, see THREAT_MODEL AC-18); then `kubectl -n sentinelcti scale deployment/darkweb-worker
+     --replicas=1` and `kubectl -n sentinelcti exec deploy/darkweb-worker -- python -m app.regional.darkweb.check`.
+7. **ransomware.live key.** Default: no key; a `ransomwarelive` source without it shows `missing_key`.
+   - Admin → Integrations → ransomware.live, or
+     `sc -X PUT "$API/api/v1/integrations/ransomwarelive" -d '{"kind":"ransomwarelive","secret":"<key>","enabled":true}'`
+     (never in `.env`). Then approve and enable the ransomware.live source as in step 1. Its claims stay internal
+     (publication locked to Never) until RG-02c is answered.
+
+To switch something off again, reverse its step: disable the source or the switch (audited), `make
+telegram-logout`, or stop the profile (`docker compose --profile <name> stop ...`; Kubernetes: scale to 0).
+
 ## Coming next
 
-Nothing is left in the MVP build: every work stream in the build plan has merged and has a step above. The
-follow-up backlog lives in the Step 10 documents:
+Nothing is left in the MVP build: every work stream in the build plan has merged and has a step above. Module 8 is
+complete in code with Step 19; what it still needs is the owner's and the lawyer's, listed in BACKLOG RG-02a to
+RG-16 (each with an acceptance line) and switched on through the
+[Module 8 operator checklist](#module-8-operator-checklist). The follow-up backlog lives in the Step 10 documents:
 
 - `docs/THREAT_MODEL.md` §10 "Open items": close the High risks TM-01, TM-04, TM-19 and TM-20 before production;
   reconcile the HIBP-verified domains with `assets` (TM-01); decide the TLP policy (TM-08, TM-09); agree the SIEM
   destination and Object Lock bucket for audit anchors (TM-05); re-run the model now that feat/web and feat/deploy
-  have merged (§5.1, §5.7, §8); review at every new module or integration and at least every six months.
-- `docs/DPIA.md` §9 "Actions": DA-01 to DA-12. Eight are due before go-live (DA-01 to DA-06, DA-09, DA-11), three in
-  the next release (DA-07, DA-08, DA-10), and DA-12 before Modules 5 and 6 are built.
+  have merged (§5.1, §5.7, §8); review at every new module or integration and at least every six months; for
+  Module 8, close TM-28 (High) before publishing is switched on and run the owner's live checks (item 7).
+- `docs/DPIA.md` §9 "Actions": DA-01 to DA-15. Eight are due before go-live (DA-01 to DA-06, DA-09, DA-11), three in
+  the next release (DA-07, DA-08, DA-10); DA-12 (Module 8) is closed as a documented analysis and awaits the DPO's
+  sign-off; DA-13 before Modules 5 and 6 are built; DA-14 and DA-15 before the Module 8 features they gate are
+  switched on.
 
 ## Appendix A: Domain events
 
@@ -2088,6 +2281,7 @@ Outbox events (`app.core.events.emit`, dispatched by `sentinel.events.dispatch` 
 | `exposure.detected` | exposure: `app/exposure/service.py` | alerting engine |
 | `feed.failed` | feeds: `app/feeds/runner.py` | alerting engine |
 | `regional.item_created` | regional: `app/regional/sink.py` (ids, source key and status only) | none (processing is driven by `sentinel.regional.pull`) |
+| `regional.item_published` | regional: `app/regional/publish/sender.py` (item, incident and publication ids only) after a post or update is sent | none yet |
 | `regional.asset_match` | regional: `app/regional/pipeline/process.py` | alerting engine |
 
 Realtime messages (Redis pub/sub `sentinel:events`, `publish_realtime`, served by `GET /api/v1/stream`):
