@@ -40,7 +40,10 @@ LABEL org.opencontainers.image.title="sentinelcti-web" \
       org.opencontainers.image.description="SentinelCTI web UI (Next.js standalone server)"
 WORKDIR /app
 # No package managers at runtime (npm/npx/yarn/corepack only widen the attack surface and the CVE count).
+# apk upgrade: the node:20 images are no longer rebuilt (EOL), so pull the fixed Alpine packages (openssl,
+# musl, zlib) here.
 RUN set -eux; \
+    apk upgrade --no-cache; \
     addgroup -S -g 10001 sentinel; \
     adduser -S -D -H -u 10001 -G sentinel -h /nonexistent -s /sbin/nologin sentinel; \
     rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \

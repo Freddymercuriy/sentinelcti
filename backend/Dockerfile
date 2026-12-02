@@ -40,7 +40,12 @@ LABEL org.opencontainers.image.title="sentinelcti-backend" \
       org.opencontainers.image.description="SentinelCTI API, Celery worker/beat and migrations"
 # No compilers or package managers in the final image: drop pip (the venv has none) and create the
 # unprivileged runtime user plus the report volume mount point it owns.
+# Debian security updates are applied on top of the pinned base so fixable CVEs do not wait for a base rebuild.
 RUN set -eux; \
+    apt-get update; \
+    apt-get -y upgrade --no-install-recommends; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/*; \
     python -m pip uninstall --yes --quiet pip setuptools wheel 2>/dev/null || true; \
     rm -rf /usr/local/bin/pip* /root/.cache; \
     groupadd --system --gid 10001 sentinel; \

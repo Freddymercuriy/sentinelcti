@@ -9,6 +9,8 @@ COMPOSE ?= docker compose -p $(PROJECT)
 UV ?= env -u PYTHONPATH uv
 WAIT_TIMEOUT ?= 300
 
+FRONTEND_DEPS := $(if $(wildcard frontend/package.json),frontend/node_modules)
+
 # The web service needs ./frontend (Next.js). Until the frontend exists in this checkout it is left out of
 # `make up`/`make build` automatically; WEB=0 or WEB=1 overrides the detection.
 WEB ?= $(if $(wildcard frontend/package.json),1,0)
@@ -80,15 +82,19 @@ totp: .env ## Print the current TOTP of a demo user (USER=admin|analyst|viewer)
 psql: .env ## psql shell as the postgres superuser
 	$(COMPOSE) exec postgres psql -U postgres -d sentinel
 
-test: ## Backend tests (needs the test Postgres on 127.0.0.1:55432) and frontend tests if present
+frontend/node_modules: frontend/package-lock.json
+	cd frontend && npm ci --no-audit --no-fund
+	@touch $@
+
+test: $(FRONTEND_DEPS) ## Backend tests (needs the test Postgres on 127.0.0.1:55432) and frontend tests if present
 	cd backend && $(UV) run pytest tests -q -p no:cacheprovider
 	@if [ -f frontend/package.json ]; then cd frontend && npm test --if-present; fi
 
-lint: ## ruff check + format check (backend), npm lint (frontend if present)
+lint: $(FRONTEND_DEPS) ## ruff check + format check (backend), npm lint (frontend if present)
 	cd backend && $(UV) run ruff check app tests && $(UV) run ruff format --check app tests
 	@if [ -f frontend/package.json ]; then cd frontend && npm run lint --if-present; fi
 
-typecheck: ## mypy (backend), tsc (frontend if present)
+typecheck: $(FRONTEND_DEPS) ## mypy (backend), tsc (frontend if present)
 	cd backend && $(UV) run mypy app
 	@if [ -f frontend/package.json ]; then cd frontend && npm run typecheck --if-present; fi
 

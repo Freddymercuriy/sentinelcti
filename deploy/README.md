@@ -14,7 +14,10 @@ make down         # stop (keeps volumes)        make clean   # stop and delete v
 - Demo users `admin`, `analyst`, `viewer` (passwords and base32 TOTP seeds in `.env`; `make totp USER=analyst`
   prints the current code). Keycloak admin console: user `KEYCLOAK_ADMIN_USER` in the master realm.
 - **Web service:** `make up` starts `web` only when `frontend/package.json` exists (override with `WEB=1` or
-  `WEB=0`). Without it the proxy still serves `/api` and returns 502 for `/`.
+  `WEB=0`; `E2E_WEB=0 make e2e` skips the web checks). Without it the proxy still serves `/api` and returns 502
+  for `/`. The image bakes the `/api/*` rewrite target at build time: build arg `SENTINEL_API_ORIGIN`
+  (default `http://api:8000`, right for compose and for the api Service in Kubernetes). The edge proxy adds no
+  CSP; the app sets a per-request nonce CSP in its middleware.
 - Data stores sit on an internal network without egress; only the proxy, Keycloak and Mailpit publish ports.
 
 ## MFA with Keycloak
