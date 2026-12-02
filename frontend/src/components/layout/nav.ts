@@ -27,6 +27,15 @@ export const NAV: NavGroup[] = [
       { href: "/feeds", label: "Feeds", perm: "feeds:read", icon: "≋" },
     ],
   },
+  {
+    label: "Regional",
+    items: [
+      { href: "/regional/items", label: "Regional feed", perm: "regional:read", icon: "◈" },
+      { href: "/regional/sources", label: "Sources", perm: "regional:read", icon: "⌖" },
+      { href: "/regional/dictionary", label: "Dictionary", perm: "regional:read", icon: "Ⓐ" },
+      { href: "/regional/settings", label: "Regional settings", perm: "regional:configure", icon: "⚙" },
+    ],
+  },
   { label: "Exposure", items: [{ href: "/exposures", label: "Exposures", perm: "exposures:read", icon: "⚠" }] },
   {
     label: "Automation",

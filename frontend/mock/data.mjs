@@ -625,3 +625,75 @@ export const AUDIT = [];
     prev = hash;
   }
 }
+
+// ---------------- regional threat feed (Module 8) ----------------
+// Synthetic registry: publishers use reserved .example hosts; actor names and report links are invented.
+export const REGIONAL_SETTINGS = {
+  publication_policy_by_reliability: { A: "auto", B: "auto", C: "auto_labeled", D: "auto_labeled", E: "review", F: "review" },
+  thresholds: { immediate_min_severity: "high", region_min_score: 40 },
+  digest: { time: "09:00", timezone: "Asia/Tashkent", enabled: true },
+  global_critical_enabled: true,
+  llm: { enabled: false, telegram_content_allowed: false, daily_budget_usd: 0, telegram_legal_ref: null },
+  updated_by: null,
+  updated_at: iso(10 * D),
+};
+const candidate = (key, name, url, connector, source_type, country_focus, language, suggested_reliability, rationale = null) => ({
+  id: uuid(`regional-candidate-${key}`), key, name, url, connector, source_type, country_focus, language, suggested_reliability,
+  evidence_url: null, rationale, status: "proposed", decided_by: null, decided_at: null, decision_note: null, source_key: null,
+});
+export const REGIONAL_CANDIDATES = [
+  candidate("example_cert_uz_rss", "Example CERT (UZ)", "https://cert-uz.example/feed/", "rss", "cert", ["UZ"], "uz", "A"),
+  candidate("example_regulator_html", "Example Regulator", "https://regulator-uz.example/news", "html", "regulator", ["UZ"], "uz", "A"),
+  candidate("example_cert_kz_html", "Example CERT (KZ)", "https://cert-kz.example/news/", "html", "cert", ["KZ"], "ru", "B"),
+  candidate("example_vendor_rss", "Example Vendor Research", "https://research.example/feed/", "rss", "vendor_research", [], null, "B"),
+  candidate("example_news_rss", "Example Security News", "https://news.example/rss.xml", "rss", "news", [], null, "C"),
+  candidate("example_media_kg_rss", "Example Media (KG)", "https://media-kg.example/rss/", "rss", "regional_media", ["KG"], null, "C"),
+  candidate("example_aggregator", "Example Aggregator", "https://api.aggregator.example/v2/doc", "gdelt", "aggregator", ["UZ", "KZ", "KG", "TJ", "TM"], null, "C", "use FIPS TI/TX for TJ/TM"),
+];
+export const REGIONAL_SOURCES = [
+  {
+    key: "example_cert_tj_rss", name: "Example CERT (TJ)", connector: "rss", connector_available: false, enabled: false, status: "disabled",
+    reliability: "A", interval_seconds: 3600, config: { url: "https://cert-tj.example/feed/" }, lawful_basis: "legitimate_interests",
+    purpose: "Network and information security: regional threat intelligence from published sources", lia_ref: "LIA-SENTINEL-001",
+    last_run_at: null, last_success_at: null, consecutive_failures: 0, last_run: null,
+    profile: { source_type: "cert", country_focus: ["TJ"], language: "tg", publication_policy: "auto", legal_ref: "LIA-REG-EXAMPLE-01", approved_by: USERS[0].id, approved_at: iso(3 * D), source_family: "cert-tj.example", attribution: null, notes: null },
+  },
+];
+let termSeq = 0;
+const term = (kind, value, country, weight, aliases = [], source_ref = null) => ({
+  id: uuid(`regional-term-${++termSeq}`), kind, value, normalized: value.toLowerCase(), country, lang: null, script: /[Ѐ-ӿ]/.test(value) ? "cyrl" : "latn",
+  weight, sector: null, aliases, enabled: true, source_ref, created_by: null, created_at: iso(10 * D), updated_at: iso(10 * D), seeded: true,
+});
+export const REGIONAL_TERMS = [
+  term("country", "Uzbekistan", "UZ", 40, ["O'zbekiston", "Ўзбекистон"]),
+  term("country", "Kazakhstan", "KZ", 40, ["Qazaqstan", "Қазақстан"]),
+  term("country", "Kyrgyzstan", "KG", 40, ["Кыргызстан"]),
+  term("country", "Tajikistan", "TJ", 40, ["Тоҷикистон"]),
+  term("country", "Turkmenistan", "TM", 40, ["Türkmenistan"]),
+  term("city", "Tashkent", "UZ", 40, ["Toshkent", "Ташкент"]),
+  term("city", "Almaty", "KZ", 40, ["Алматы"]),
+  term("city", "Bishkek", "KG", 40),
+  term("city", "Dushanbe", "TJ", 40),
+  term("city", "Ashgabat", "TM", 40),
+  term("city", "Mary", "TM", 5),
+  term("tld", ".uz", "UZ", 40),
+  term("org", "Example Payments", "UZ", 5),
+  term("actor", "Example Panda", null, 40, ["EXAMPLE-01"], "https://vendor.example/reports/example-panda"),
+];
+export const REGIONAL_ITEMS = Array.from({ length: 24 }, (_, i) => ({
+  id: uuid(`regional-item-${i}`),
+  source_key: "example_cert_tj_rss",
+  title: ["Phishing wave imitates a payment service in Tashkent", "Defacement of municipal sites in the .uz zone", "Advisory: patch the mail gateway (CVE-2024-3400)"][i % 3],
+  snippet: i % 2 ? "Victims were asked to call [PHONE] and send card data ([CARD]) to a fake support desk." : "The advisory lists indicators such as 198.18.0.10 and update.example.net.",
+  canonical_url: `https://cert-tj.example/advisories/${1000 + i}`,
+  language: "en",
+  published_at: iso(i * 5 * H + H),
+  fetched_at: iso(i * 5 * H),
+  last_seen_at: iso(i * 5 * H),
+  status: "new",
+  countries: i % 3 === 2 ? [] : ["UZ"],
+  category: null,
+  severity: null,
+  contains_personal_data: i % 2 === 1,
+  redaction_counts: i % 2 ? { phone: 1, card: 1 } : {},
+}));

@@ -104,7 +104,7 @@ function ConfigureDialog({ feed, onClose, onSaved }: { feed: Feed | null; onClos
 export default function FeedsPage() {
   const { client, can } = useAuth();
   const allowed = can("feeds:read");
-  const feeds = useApiQuery<Feed[]>(allowed ? "/feeds" : null);
+  const feeds = useApiQuery<Feed[]>(allowed ? "/feeds" : null, { module: "intel" });
   const { attempt, busy } = useAction();
   const [history, setHistory] = useState<Feed | null>(null);
   const [configuring, setConfiguring] = useState<Feed | null>(null);
