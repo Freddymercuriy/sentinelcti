@@ -1,10 +1,12 @@
 """Module 8 (Central Asia threat feed) tables: source registry, candidates, dictionary, masked items, incidents,
-settings and the local-LLM cache/usage counters.
+settings, the local-LLM cache/usage counters and the derived results of image analysis (``regional_media``).
 
 Sources themselves are ``feed_sources`` rows with ``module = 'regional'`` (one connector type, many sources); the
 registry-specific fields live 1:1 in ``regional_source_profiles``. ``regional_items`` and ``regional_incidents`` only
 ever hold masked text (``app.core.redact``); raw published text is never stored. ``llm_cache`` holds model outputs
-for masked inputs (keyed by a hash, never the input itself).
+for masked inputs (keyed by a hash, never the input itself). ``regional_media`` keeps what was derived from an image
+(masked OCR text, the validated vision answer, a personal-data flag); the image itself lives at most 7 days in the
+media worker's quarantine volume and is never served.
 """
 
 from __future__ import annotations
@@ -85,6 +87,14 @@ MAX_NOTE = 500
 MAX_VICTIM = 300
 MAX_CLASSIFY_NOTE = 64
 MAX_MEDIA = 10
+# Stage 5 (image analysis, ``app.regional.media``)
+MAX_MEDIA_URLS = 4  # image URLs kept on an item until the media worker claims them
+MAX_MEDIA_URL = 2048
+MEDIA_STATUSES = ("queued", "processing", "done", "rejected", "failed")
+IMAGE_KINDS = ("screenshot_leak_claim", "defacement", "phishing_page", "document", "chart", "other")
+IMAGE_MIME_TYPES = ("image/jpeg", "image/png", "image/webp")
+MAX_OCR_TEXT = 4000
+MAX_MEDIA_NOTE = 64
 
 _COUNTRY_ARRAY = "ARRAY[" + ", ".join(f"'{c}'" for c in COUNTRIES) + "]::text[]"
 
@@ -100,6 +110,9 @@ DEFAULT_THRESHOLDS = {"immediate_min_severity": "high", "region_min_score": 40, 
 DEFAULT_DIGEST = {"time": "09:00", "timezone": "Asia/Tashkent", "enabled": True}
 # Owner default (2026-12-02): nothing is published until an admin turns publishing on.
 DEFAULT_PUBLISHING = {"enabled": False}
+# Owner default (stage 5): no image is fetched until an admin turns media analysis on; the vision LLM is a second,
+# separate switch (also off).
+DEFAULT_MEDIA = {"enabled": False, "vision_enabled": False}
 # model None = the deployment default (SENTINEL_REGIONAL_LLM_MODEL); daily_budget_usd is kept for future paid providers
 DEFAULT_LLM = {
     "enabled": False,
@@ -262,7 +275,12 @@ class RegionalItem(TimestampMixin, Base):
     # Telegram posts: whether the post had attachments, and sha256 of each attachment's file metadata (never the
     # file itself; media are not downloaded)
     has_media: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # Telegram MTProto posts: sha256 of each attachment's file metadata (never downloaded). Items whose images were
+    # analysed (stage 5): sha256 of each image file, the key of ``regional_media``.
     media_sha256: Mapped[list[str]] = mapped_column(default=list, server_default=text("'{}'"))
+    # Image URLs (stage 5) waiting for the media worker: kept only while media analysis is on, claimed (emptied) by
+    # the intake task. Telegram CDN or the source's own/allowed hosts only (``app.regional.media.policy``).
+    media_urls: Mapped[list[str]] = mapped_column(default=list, server_default=text("'{}'"))
     incident_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("regional_incidents.id", ondelete="SET NULL"))
     processing_record_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("processing_records.id"))
     retention_until: Mapped[dt.datetime | None]
@@ -274,6 +292,7 @@ class RegionalItem(TimestampMixin, Base):
         CheckConstraint("jsonb_typeof(iocs) = 'array'", name="iocs_array"),
         CheckConstraint("jsonb_typeof(mentions) = 'array'", name="mentions_array"),
         CheckConstraint(f"cardinality(media_sha256) <= {MAX_MEDIA}", name="media_sha256_count"),
+        CheckConstraint(f"cardinality(media_urls) <= {MAX_MEDIA_URLS}", name="media_urls_count"),
         enum_check("category", ITEM_CATEGORIES, nullable=True),
         enum_check("severity", SEVERITIES, nullable=True),
         _countries_subset("countries"),
@@ -358,6 +377,10 @@ class RegionalSettings(Base):
     )
     publishing: Mapped[dict[str, Any]] = mapped_column(
         default=lambda: dict(DEFAULT_PUBLISHING), server_default=text("""'{"enabled": false}'::jsonb""")
+    )
+    media: Mapped[dict[str, Any]] = mapped_column(
+        default=lambda: dict(DEFAULT_MEDIA),
+        server_default=text("""'{"enabled": false, "vision_enabled": false}'::jsonb"""),
     )
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[dt.datetime] = mapped_column(default=utcnow, server_default=func.now(), onupdate=utcnow)
@@ -519,6 +542,57 @@ class RegionalPublication(TimestampMixin, Base):
         Index("ix_regional_publications_due", "status", "next_attempt_at"),
         Index("ix_regional_publications_created_id", "created_at", "id"),
         Index("ix_regional_publications_incident_id", "incident_id"),
+    )
+
+
+class RegionalMedia(Base):
+    """What was derived from one image attached to a report (``app.regional.media``), keyed by the image's sha256.
+
+    The image is fetched only while ``regional_settings.media.enabled`` is on, re-encoded to a metadata-free PNG in
+    a resource-limited child process and kept in the media worker's quarantine volume (``stored_path``, relative to
+    ``SENTINEL_REGIONAL_MEDIA_DIR``) until ``stored_until`` (at most 7 days, data class ``regional_media_files``).
+    It is never served. ``ocr_text`` is masked (``app.core.redact``). When the OCR text looks like an identity
+    document or a list of people, ``contains_personal_data`` is set, the file is deleted at once, nothing goes to an
+    LLM and the item goes to review. ``vision`` holds the post-validated vision answer (no image, no prompt).
+    ``item_id`` is the item that first brought the image; other items with the same image list its sha256 in
+    ``regional_items.media_sha256``. Derived rows follow data class ``regional_media_derived`` (180 days).
+    """
+
+    __tablename__ = "regional_media"
+
+    sha256: Mapped[str] = mapped_column(CHAR(64), primary_key=True)
+    item_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("regional_items.id", ondelete="SET NULL"))
+    mime: Mapped[str]
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    stored_path: Mapped[str | None]
+    stored_until: Mapped[dt.datetime | None]
+    ocr_text: Mapped[str | None]
+    ocr_langs: Mapped[str | None]
+    image_kind: Mapped[str | None]
+    vision: Mapped[dict[str, Any] | None]
+    contains_personal_data: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    status: Mapped[str] = mapped_column(default="queued", server_default=text("'queued'"))
+    note: Mapped[str | None]  # a reason code (e.g. decode_bomb, ocr_timeout, mrz), never text from the image
+    created_at: Mapped[dt.datetime] = mapped_column(default=utcnow, server_default=func.now())
+    updated_at: Mapped[dt.datetime] = mapped_column(default=utcnow, server_default=func.now(), onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="sha256_hex"),
+        enum_check("mime", IMAGE_MIME_TYPES),
+        enum_check("status", MEDIA_STATUSES),
+        enum_check("image_kind", IMAGE_KINDS, nullable=True),
+        CheckConstraint("width > 0 AND height > 0", name="dimensions_positive"),
+        CheckConstraint(f"char_length(ocr_text) <= {MAX_OCR_TEXT}", name="ocr_text_length"),
+        CheckConstraint(f"char_length(note) <= {MAX_MEDIA_NOTE}", name="note_length"),
+        CheckConstraint("stored_path ~ '^[a-z]+/[0-9a-f]{64}[.][a-z]{3,4}$'", name="stored_path_format"),
+        CheckConstraint("stored_path IS NULL OR stored_until IS NOT NULL", name="stored_has_deadline"),
+        CheckConstraint("NOT contains_personal_data OR stored_path IS NULL", name="personal_data_not_stored"),
+        CheckConstraint("vision IS NULL OR jsonb_typeof(vision) = 'object'", name="vision_object"),
+        Index("ix_regional_media_item_id", "item_id"),
+        Index("ix_regional_media_status_updated", "status", "updated_at"),
+        Index("ix_regional_media_stored_until", "stored_until", postgresql_where=text("stored_path IS NOT NULL")),
+        Index("ix_regional_media_created_at", "created_at"),
     )
 
 

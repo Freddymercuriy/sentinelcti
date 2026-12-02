@@ -83,6 +83,8 @@ DATA_CLASSES = (
     "regional_incidents",
     "llm_cache",
     "regional_publications",
+    "regional_media_files",
+    "regional_media_derived",
 )
 OUTBOX_STATUSES = ("pending", "done", "parked")
 

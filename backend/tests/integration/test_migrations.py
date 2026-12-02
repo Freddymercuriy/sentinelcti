@@ -15,6 +15,7 @@ downgrades cleanly and upgrades again.
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import subprocess
 import sys
@@ -43,6 +44,7 @@ REGIONAL_TABLES = (
     "llm_cache",
     "llm_usage_daily",
     "regional_publications",
+    "regional_media",
 )
 
 
@@ -298,6 +300,59 @@ async def test_0005_downgrade_removes_telegram_channels_and_the_publication_log(
         async with engine.connect() as conn:
             assert await conn.scalar(text("SELECT to_regclass('public.regional_publications')")) is None
             assert (await conn.execute(text("SELECT type FROM notification_channels"))).scalars().all() == ["slack"]
+        _alembic(url, "upgrade", "head")
+    finally:
+        await engine.dispose()
+
+
+async def test_0006_adds_image_analysis_off_by_default_and_downgrades_cleanly(migrated_database):
+    url, _ = migrated_database
+    _alembic(url, "upgrade", "head")
+    engine = create_async_engine(url)
+    sha = "ab" * 32
+    until = dt.datetime(2026, 12, 14, tzinfo=dt.UTC)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("INSERT INTO regional_settings (id) VALUES (1) ON CONFLICT DO NOTHING"))
+            media = await conn.scalar(text("SELECT media FROM regional_settings WHERE id = 1"))
+            assert media == {"enabled": False, "vision_enabled": False}
+            await conn.execute(
+                text(
+                    "INSERT INTO retention_policies (data_class, retention_days, legal_hold) VALUES "
+                    "('regional_media_files', 7, false), ('regional_media_derived', 180, false)"
+                )
+            )
+            await conn.execute(
+                text("INSERT INTO regional_media (sha256, mime, status) VALUES (:sha, 'image/png', 'queued')"),
+                {"sha": sha},
+            )
+            insert = text(
+                "INSERT INTO regional_media (sha256, mime, contains_personal_data, stored_path, stored_until) "
+                "VALUES (:sha, :mime, :personal, :path, :until)"
+            )
+            for bad in (
+                {"sha": "not-a-hash", "mime": "image/png"},
+                {"sha": "cd" * 32, "mime": "image/gif"},
+                {"sha": "ef" * 32, "personal": True, "path": f"png/{'ef' * 32}.png", "until": until},
+                {"sha": "aa" * 32, "path": "../outside.png", "until": until},
+                {"sha": "bb" * 32, "path": f"png/{'bb' * 32}.png"},  # a stored file needs a deadline
+            ):
+                params = {"mime": "image/png", "personal": False, "path": None, "until": None} | bad
+                async with conn.begin_nested() as nested:
+                    with pytest.raises(Exception, match="check constraint"):
+                        await conn.execute(insert, params)
+                    await nested.rollback()
+        _alembic(url, "downgrade", "0005")
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT to_regclass('public.regional_media')")) is None
+            for table, column in (("regional_settings", "media"), ("regional_items", "media_urls")):
+                found = await conn.scalar(
+                    text("SELECT count(*) FROM information_schema.columns WHERE table_name = :t AND column_name = :c"),
+                    {"t": table, "c": column},
+                )
+                assert found == 0
+            classes = set((await conn.execute(text("SELECT data_class FROM retention_policies"))).scalars())
+            assert not {"regional_media_files", "regional_media_derived"} & classes
         _alembic(url, "upgrade", "head")
     finally:
         await engine.dispose()
