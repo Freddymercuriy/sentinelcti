@@ -177,6 +177,7 @@ Configuration per channel type:
 | webhook | `{url}` | HMAC signing key; requests carry `X-Sentinel-Timestamp` and `X-Sentinel-Signature: sha256=hex(HMAC(key, ts + "." + body))` |
 | syslog_cef | `{host, port, protocol: tcp|tls|udp}` | — |
 | splunk_hec | `{url, index?, sourcetype?}` | HEC token |
+| telegram | `{chat_id, regional_feed?}`: `chat_id` is a channel `@username` or its `-100…` id; `regional_feed: true` makes it receive Module 8 posts and digests (default false: alerts only) | bot token from @BotFather (`<bot id>:<key>`). Saving, and `POST /channels/{id}/test` before its test message, check it with the Bot API: `getMe`, `getChat` (must be a channel) and `getChatMember` (the bot must be an administrator with `can_post_messages`, or the creator); 422 with the reason (`Telegram rejected the bot token (401 Unauthorized)`, `chat not found: …`, `the bot is not an administrator of the channel…`, `…cannot post: enable its 'Post messages' right`). The token is never returned, logged or audited |
 
 ### Reports
 | Endpoint | Permission | Notes |
@@ -204,11 +205,12 @@ Configuration per channel type:
   - Events: `alert.created`, `alert.updated` (data = `AlertSummary`), `feed.run_finished` (`{source_key, status, created, updated}`), `exposure.detected` (`{id, severity}`).
   - A `: keepalive` comment is sent every 15 s.
 
-## Module 8: Central Asia threat feed (Stages 1-2)
+## Module 8: Central Asia threat feed (Stages 1-4)
 
 Router `app/api/v1/regional.py`, prefix `/regional`. Published threat information only, from admin-approved sources.
 No endpoint takes an e-mail, phone number or handle as a lookup key; items are masked before storage. Every change is
-audited (`regional.source.*`, `regional.candidate.*`, `regional.dictionary.*`, `regional.settings.*`).
+audited (`regional.source.*`, `regional.candidate.*`, `regional.dictionary.*`, `regional.settings.*`,
+`regional.incident.*`).
 
 Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$`;
 `country` one of `UZ`, `KZ`, `KG`, `TJ`, `TM`; `interval_seconds` 900–604800. `config` is validated per connector
@@ -284,7 +286,26 @@ Run failure codes of the Telegram connectors: `telegram_not_logged_in`, `telegra
 | `PUT /regional/settings` | `regional:configure` | `{publication_policy_by_reliability: {A..F}, thresholds: {immediate_min_severity, region_min_score 1–100, region_borderline_score? 1–100 ≤ region_min_score (default half the minimum)}, digest: {time HH:MM, timezone (IANA), enabled}, global_critical_enabled, llm: {enabled, telegram_content_allowed, daily_budget_usd, provider? ("ollama"), model? (null = server default), max_daily_calls? (1–20000, default 500)}, legal_ref?}`; switching `telegram_content_allowed` on needs `legal_ref` (422 `legal_ref_required`) |
 
 - `Item` = `{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, last_seen_at, status, countries, category, severity, contains_personal_data, redaction_counts, incident_id, is_claim, classifier, classify_note, connector, has_media}`; `connector` is the source's connector (`telegram_web`/`telegram_mtproto` mark Telegram posts, whose `canonical_url` is `https://t.me/<username>/<id>`); `has_media` says the post had attachments (never downloaded); `status` is `new`, `relevant`, `needs_review`, `published` or `rejected`; `classifier` is `rules` or `llm:<model>`; `classify_note` a reason code (`telegram_gate`: a Telegram item the LLM was not allowed to see). Text fields are masked; `redaction_counts` holds counts per category (`email`, `phone`, `card`, `national_id`, `passport`, `secret`, `address`), never values.
-- `Settings` = the `PUT` body without `legal_ref`, plus `llm.telegram_legal_ref`, `updated_by`, `updated_at`.
+- `Settings` = the `PUT` body without `legal_ref`, plus `llm.telegram_legal_ref`, `publishing: {enabled, enabled_at, auto_llm_summary}` (Stage 3), `updated_by`, `updated_at`. The `PUT` body refuses `publishing` (422): it has its own endpoint.
+
+### Publishing (Stage 3)
+Posts go to enabled `telegram` channels with `config.regional_feed = true` (see Channels), only while publishing is
+switched on. The flow and the policy matrix are in ARCHITECTURE §3.1c.
+
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `GET /regional/review?limit=&cursor=` | `regional:review` | `Page[ReviewItem]`: incidents with `publish_decision = review` and no publication decision yet, not `irrelevant`, seen in the last 72 h; newest `last_seen_at` first |
+| `POST /regional/incidents/{id}/publish` | `regional:review` | `{note? (1–500), victim_disclosure? ("named" or "sector_only")}` → `PublishDecision`; audited `regional.incident.publish_approve` (`decision`, `from`, `victim_disclosure`, `note`). 409 `publication_never` for incidents with a `never` source (ransomware.live, onion). `named` shows the organisation only when the incident has a reliability A–B source or ≥ 2 independent source families; otherwise the post still says sector + country |
+| `POST /regional/incidents/{id}/reject` | `regional:review` | `{note? (1–500)}` → `PublishDecision`; audited `regional.incident.publish_reject`. The incident stays in the feed; only its publication is refused |
+| `POST /regional/incidents/{id}/edit-summary` | `regional:review` | `{summary_uz}` (10–1200 characters, no control characters except newline) → `PublishDecision`; the text is masked like collected text and kept as `summary_source = analyst` (the pipeline never overwrites it); audited `regional.incident.edit_summary` with the previous `summary_source` and the length, never the text |
+| `GET /regional/publications?status=&kind=&incident_id=&limit=&cursor=` | `regional:read` | `Page[Publication]`, newest first |
+| `PUT /regional/settings/publishing` | `regional:configure` | `{enabled, auto_llm_summary?}` → `Settings`. Off by default. Switching on records `enabled_at`: only incidents seen afterwards (or approved by an analyst) are posted. `auto_llm_summary` (default false; omitted or `null` keeps the current value) lets posts no analyst approved carry the LLM summary instead of the template summary; it never moves `enabled_at`. Audited `regional.settings.publishing` (`enabled`, `auto_llm_summary`, `changed`, `feed_channels`) only when a value changes |
+
+- `ReviewItem` = `Incident` + `{publish_decision, publish_review, pending_kind ("post" or "update": a post was sent and approving sends a reply), claimed_victim (masked), victim_may_be_named, preview}`; `preview` is the post as plain text, as an approval would publish it (with the LLM summary, which approval allows).
+- Summaries in posts and digest lines: an analyst's summary always; an LLM summary only for incidents an analyst approved, or with `publishing.auto_llm_summary`; otherwise the template summary built from the structured fields (it names no one).
+- `PublishDecision` = `{incident_id, publish_decision (auto, auto_labeled, review, never), publish_review (approved, rejected or null), victim_disclosure, summary_uz, summary_source, publishing_enabled, scheduled}`. `scheduled`: `post` (within a minute), `digest` (the next daily digest), `held` (publishing is off or no feed channel is enabled; it goes out once both are on, within 72 h of the incident's last report) or `none` (not approved, older than 72 h, or below `immediate_min_severity` with the digest off).
+- `Publication` = `{id, incident_id, channel_id, channel_name, kind (post, update, digest), status (pending, sent, retrying, failed, dead), decision, attempts, next_attempt_at, sent_at, telegram_message_id, reply_to_message_id, last_error (sanitized, never the token), digest_date, incident_count, created_at}`.
+- Tasks: `sentinel.regional.publish_due` (every minute: decide, plan, send) and `sentinel.regional.digest` (every minute; sends once per local date after `digest.time`).
 
 ## Domain events (transactional outbox → `app.core.events`)
 | Event | Emitted by | Payload |

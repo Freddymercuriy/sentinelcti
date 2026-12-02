@@ -82,6 +82,7 @@ DATA_CLASSES = (
     "regional_tombstones",
     "regional_incidents",
     "llm_cache",
+    "regional_publications",
 )
 OUTBOX_STATUSES = ("pending", "done", "parked")
 

@@ -366,6 +366,9 @@ services:
       MISP_BASE_URL: ${MISP_BASE_URL:-}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
+      # Module 8 publishing: the feed bot token and channel (@username or -100...); stored as a disabled channel
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHANNEL_ID: ${TELEGRAM_CHANNEL_ID:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
       vault-init: { condition: service_completed_successfully }

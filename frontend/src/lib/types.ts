@@ -27,7 +27,7 @@ export const ALERT_EVENT_TYPES = [
   "feed.failed",
 ] as const;
 export type AlertEventType = (typeof ALERT_EVENT_TYPES)[number];
-export const CHANNEL_TYPES = ["slack", "email", "webhook", "syslog_cef", "splunk_hec"] as const;
+export const CHANNEL_TYPES = ["slack", "email", "webhook", "syslog_cef", "splunk_hec", "telegram"] as const;
 export type ChannelType = (typeof CHANNEL_TYPES)[number];
 export type NotificationStatus = "pending" | "sent" | "retrying" | "failed" | "dead";
 export const REPORT_TYPES = ["executive_summary", "alert_digest", "ioc_digest", "kev_exposure", "breach_exposure"] as const;
@@ -984,8 +984,77 @@ export interface RegionalSettings {
   digest: { time: string; timezone: string; enabled: boolean };
   global_critical_enabled: boolean;
   llm: RegionalLlmSettings;
+  /** Publishing to the Telegram channel; off by default, switched with PUT /regional/settings/publishing. */
+  publishing: RegionalPublishing;
   updated_by: Uuid | null;
   updated_at: IsoDateTime;
+}
+export interface RegionalPublishing {
+  enabled: boolean;
+  /** When publishing was last switched on: only incidents seen from then on are posted. */
+  enabled_at: IsoDateTime | null;
+  /** Admin opt-in (default off): posts no analyst approved may carry the LLM summary instead of the template. */
+  auto_llm_summary: boolean;
+}
+/** PUT /regional/settings/publishing; `auto_llm_summary` omitted or null keeps the current value. */
+export interface RegionalPublishingInput {
+  enabled: boolean;
+  auto_llm_summary?: boolean | null;
+}
+export const PUBLISH_DECISIONS = ["auto", "auto_labeled", "review", "never"] as const;
+export type PublishDecision = (typeof PUBLISH_DECISIONS)[number];
+export const PUBLICATION_KINDS = ["post", "update", "digest"] as const;
+export type PublicationKind = (typeof PUBLICATION_KINDS)[number];
+export const PUBLICATION_STATUSES = ["pending", "sent", "retrying", "failed", "dead"] as const;
+export type PublicationStatus = (typeof PUBLICATION_STATUSES)[number];
+/** GET /regional/review (regional:review): incidents whose publication waits for an analyst. */
+export interface RegionalReviewItem extends RegionalIncident {
+  publish_decision: PublishDecision | null;
+  publish_review: "approved" | "rejected" | null;
+  /** update: a post was already sent; approving sends a reply to it */
+  pending_kind: "post" | "update";
+  /** Already masked. */
+  claimed_victim: string | null;
+  /** victim_disclosure "named" would show the organization (reliability A-B source or >= 2 independent families). */
+  victim_may_be_named: boolean;
+  /** Plain-text preview of the Telegram post. */
+  preview: string;
+}
+/** POST /regional/incidents/{id}/publish | reject | edit-summary */
+export interface RegionalPublishResult {
+  incident_id: Uuid;
+  publish_decision: PublishDecision;
+  publish_review: "approved" | "rejected" | null;
+  victim_disclosure: VictimDisclosure;
+  summary_uz: string | null;
+  summary_source: SummarySource | null;
+  publishing_enabled: boolean;
+  /** held: publishing is off; none: rejected or never publishable */
+  scheduled: "post" | "digest" | "held" | "none";
+}
+export interface RegionalPublishInput {
+  note?: string;
+  victim_disclosure?: VictimDisclosure;
+}
+/** GET /regional/publications (regional:read): the publication log. */
+export interface RegionalPublication {
+  id: Uuid;
+  incident_id: Uuid | null;
+  channel_id: Uuid | null;
+  channel_name: string | null;
+  kind: PublicationKind;
+  status: PublicationStatus;
+  decision: PublishDecision | null;
+  attempts: number;
+  next_attempt_at: IsoDateTime | null;
+  sent_at: IsoDateTime | null;
+  telegram_message_id: number | null;
+  reply_to_message_id: number | null;
+  /** Sanitized; never contains the bot token. */
+  last_error: string | null;
+  digest_date: string | null;
+  incident_count: number;
+  created_at: IsoDateTime;
 }
 export interface RegionalSettingsInput {
   publication_policy_by_reliability: Record<Reliability, PublicationPolicy>;

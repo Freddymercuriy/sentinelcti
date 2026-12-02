@@ -7,6 +7,10 @@
 * ``sentinel.regional.process(item_ids)``: the pipeline (``app.regional.pipeline.process``); idempotent.
 * ``sentinel.regional.process_pending`` every 5 minutes: items still ``new`` 10 minutes after they were stored
   (a lost task, a worker restart or an earlier failure) are processed again.
+* ``sentinel.regional.publish_due`` every minute: publication policy, planning and sending
+  (``app.regional.publish.sender``). Sends nothing while ``regional_settings.publishing.enabled`` is false.
+* ``sentinel.regional.digest`` every minute: the daily digest once the configured local time has passed
+  (``app.regional.publish.digest``; idempotent per date).
 * ``sentinel.regional.refresh_ip_country``: reload ``ip_country_ranges`` from the RIPE NCC delegated-extended file.
   Deliberately NOT scheduled: it only runs when started by hand and ``SENTINEL_REGIONAL_IPCOUNTRY_ENABLED`` is true
   (the owner clears a legal question on the file's terms of use first).
@@ -21,6 +25,9 @@ from typing import Any
 # Defined before the Celery app is imported (see app/intel/tasks.py): celery_app collects BEAT_SCHEDULE on import.
 BEAT_SCHEDULE: dict[str, dict[str, Any]] = {
     "regional-process-pending": {"task": "sentinel.regional.process_pending", "schedule": 300.0},
+    # publishing (stage 3): both do nothing until regional_settings.publishing.enabled is true
+    "regional-publish-due": {"task": "sentinel.regional.publish_due", "schedule": 60.0},
+    "regional-digest": {"task": "sentinel.regional.digest", "schedule": 60.0},
 }
 
 from app.db import get_sessionmaker  # noqa: E402
@@ -28,6 +35,8 @@ from app.feeds.runner import run_feed  # noqa: E402
 from app.models import utcnow  # noqa: E402
 from app.regional import ipcountry  # noqa: E402
 from app.regional.pipeline.process import pending_item_ids, process_items, run_item_ids  # noqa: E402
+from app.regional.publish import digest as publish_digest  # noqa: E402
+from app.regional.publish import sender as publish_sender  # noqa: E402
 from app.workers.celery_app import celery_app  # noqa: E402
 from app.workers.runtime import run_async  # noqa: E402
 
@@ -85,3 +94,13 @@ def process_pending() -> int:
 @celery_app.task(name="sentinel.regional.refresh_ip_country", ignore_result=True)
 def refresh_ip_country() -> int:
     return run_async(refresh_ip_country_ranges())
+
+
+@celery_app.task(name="sentinel.regional.publish_due", ignore_result=True)
+def publish_due() -> dict[str, Any]:
+    return run_async(publish_sender.publish_due())
+
+
+@celery_app.task(name="sentinel.regional.digest", ignore_result=True)
+def digest() -> dict[str, Any]:
+    return run_async(publish_digest.run_digest())

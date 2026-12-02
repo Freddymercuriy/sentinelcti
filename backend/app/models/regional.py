@@ -72,6 +72,10 @@ RELIABILITY_GRADES = ("A", "B", "C", "D", "E", "F")
 VICTIM_DISCLOSURES = ("named", "sector_only")
 REVIEW_STATUSES = ("unreviewed", "relevant", "irrelevant")
 SUMMARY_SOURCES = ("llm", "template", "analyst")
+PUBLISH_REVIEWS = ("approved", "rejected")
+PUBLICATION_KINDS = ("post", "update", "digest")
+PUBLICATION_STATUSES = ("pending", "sent", "retrying", "failed", "dead")
+MAX_PUBLICATION_ERROR = 500
 LEGAL_REF_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$"
 MAX_LEGAL_REF = 64
 MAX_TITLE = 500
@@ -94,6 +98,8 @@ DEFAULT_PUBLICATION_POLICY_BY_RELIABILITY = {
 }
 DEFAULT_THRESHOLDS = {"immediate_min_severity": "high", "region_min_score": 40, "region_borderline_score": 20}
 DEFAULT_DIGEST = {"time": "09:00", "timezone": "Asia/Tashkent", "enabled": True}
+# Owner default (2026-12-02): nothing is published until an admin turns publishing on.
+DEFAULT_PUBLISHING = {"enabled": False}
 # model None = the deployment default (SENTINEL_REGIONAL_LLM_MODEL); daily_budget_usd is kept for future paid providers
 DEFAULT_LLM = {
     "enabled": False,
@@ -350,6 +356,9 @@ class RegionalSettings(Base):
             """"model": null, "max_daily_calls": 500}'::jsonb"""
         ),
     )
+    publishing: Mapped[dict[str, Any]] = mapped_column(
+        default=lambda: dict(DEFAULT_PUBLISHING), server_default=text("""'{"enabled": false}'::jsonb""")
+    )
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[dt.datetime] = mapped_column(default=utcnow, server_default=func.now(), onupdate=utcnow)
 
@@ -409,11 +418,21 @@ class RegionalIncident(TimestampMixin, Base):
     reviewed_at: Mapped[dt.datetime | None]
     summary_uz: Mapped[str | None]
     summary_source: Mapped[str | None]
+    # Publication (stage 3, ``app.regional.publish``): the last policy decision, and the review-queue verdict
+    publish_decision: Mapped[str | None]
+    publish_review: Mapped[str | None]
+    publish_review_note: Mapped[str | None]
+    publish_reviewed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    publish_reviewed_at: Mapped[dt.datetime | None]
     first_seen_at: Mapped[dt.datetime] = mapped_column(default=utcnow, server_default=func.now())
     last_seen_at: Mapped[dt.datetime] = mapped_column(default=utcnow, server_default=func.now())
     retention_until: Mapped[dt.datetime | None]
 
     __table_args__ = (
+        enum_check("publish_decision", PUBLICATION_POLICIES, nullable=True),
+        enum_check("publish_review", PUBLISH_REVIEWS, nullable=True),
+        CheckConstraint(f"char_length(publish_review_note) <= {MAX_NOTE}", name="publish_review_note_length"),
+        Index("ix_regional_incidents_publish_queue", "publish_decision", "last_seen_at"),
         enum_check("category", ITEM_CATEGORIES),
         enum_check("severity", SEVERITIES),
         enum_check("victim_disclosure", VICTIM_DISCLOSURES),
@@ -445,6 +464,61 @@ class RegionalIncident(TimestampMixin, Base):
             postgresql_where=text("global_critical"),
         ),
         Index("ix_regional_incidents_retention_until", "retention_until"),
+    )
+
+
+class RegionalPublication(TimestampMixin, Base):
+    """Publication log of the Telegram channel feed (``app.regional.publish``): one row per post, update or digest.
+
+    Never written to ``alerts`` or ``notifications``. ``incident_id`` and ``channel_id`` survive the deletion of the
+    incident or channel as NULL, so the log keeps its own retention (data class ``regional_publications``).
+    ``snapshot`` holds the facts that were published (severity, claim state, source counts; for a digest the
+    incident ids), never text. ``last_error`` is sanitized and never contains the bot token.
+    """
+
+    __tablename__ = "regional_publications"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("regional_incidents.id", ondelete="SET NULL"))
+    channel_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("notification_channels.id", ondelete="SET NULL"))
+    kind: Mapped[str]
+    status: Mapped[str] = mapped_column(default="pending", server_default=text("'pending'"))
+    decision: Mapped[str | None]
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    next_attempt_at: Mapped[dt.datetime | None]
+    sent_at: Mapped[dt.datetime | None]
+    telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    reply_to_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    last_error: Mapped[str | None]
+    digest_date: Mapped[dt.date | None] = mapped_column(Date)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+
+    __table_args__ = (
+        enum_check("kind", PUBLICATION_KINDS),
+        enum_check("status", PUBLICATION_STATUSES),
+        enum_check("decision", PUBLICATION_POLICIES, nullable=True),
+        CheckConstraint("attempts >= 0", name="attempts_non_negative"),
+        CheckConstraint(f"char_length(last_error) <= {MAX_PUBLICATION_ERROR}", name="last_error_length"),
+        CheckConstraint("(kind = 'digest') = (digest_date IS NOT NULL)", name="digest_date_iff_digest"),
+        CheckConstraint("kind <> 'update' OR reply_to_message_id IS NOT NULL", name="update_has_reply_to"),
+        CheckConstraint("jsonb_typeof(snapshot) = 'object'", name="snapshot_object"),
+        Index(
+            "uq_regional_publications_post",
+            "incident_id",
+            "channel_id",
+            unique=True,
+            postgresql_where=text("kind = 'post'"),
+        ),
+        Index(
+            "uq_regional_publications_digest",
+            "channel_id",
+            "digest_date",
+            unique=True,
+            postgresql_where=text("kind = 'digest'"),
+        ),
+        Index("ix_regional_publications_due", "status", "next_attempt_at"),
+        Index("ix_regional_publications_created_id", "created_at", "id"),
+        Index("ix_regional_publications_incident_id", "incident_id"),
     )
 
 

@@ -123,3 +123,7 @@ class Channel(ABC):
     @abstractmethod
     async def send(self, message: Message) -> None:
         """Deliver ``message``; raise on any failure."""
+
+    async def send_test(self, message: Message) -> None:
+        """``POST /channels/{id}/test``: channels whose destination can be checked first override this."""
+        await self.send(message)

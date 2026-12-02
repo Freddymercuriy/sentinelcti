@@ -82,6 +82,7 @@ flowchart LR
 | HIBP | Independent source (not a processor) | Receives only verified domain names and the API key | Australia (service operator) | Personal data flows *to* the controller; the request carries no personal data, so no Chapter V transfer by the controller |
 | abuse.ch, OTX, NVD, CISA, MISP communities, MITRE | Independent sources | Receive API keys and time cursors only | Switzerland, US, community | No personal data exported |
 | Module 8 sources: registry RSS/HTML sites, GDELT DOC API, ransomware.live PRO API | Independent sources | Receive a query or a time window (ransomware.live: the API key); nothing about data subjects | Per source; GDELT US, ransomware.live EU (to be confirmed) | Personal data flows *to* the controller and is masked before storage; no Chapter V transfer by the controller |
+| Telegram Bot API (`api.telegram.org`), Module 8 publishing (Stage 3) | Platform that carries the posts; recipients are the channel's audience | The rendered post (masked text about incidents at organisations; sector + country unless the victim may be named) and the bot token; nothing is read back except message ids | Telegram's infrastructure (outside the EEA; DPO to confirm) | Disclosure to the public by design: only masked, organisation-level content (contact data and identifiers masked). Off by default (`publishing.enabled`) |
 | Local LLM (Ollama `qwen3.5:9b` on the platform host, through `ollama-proxy`) | Internal component, not a processor | Stored, masked, truncated item text (≤ 4000 characters); never Telegram content without the recorded legal basis | The platform host | No transfer: classification never leaves the host. A hosted fallback (OpenRouter) is undecided and would need this table, a DPA and a transfer assessment first |
 
 The full email address leaves the platform only for a password reset, to org-owned endpoints (`app/exposure/reset.py`). Gap: email channel recipients are not restricted to org domains (TM-09).
@@ -173,6 +174,7 @@ Defaults come from `backend/app/models/seed.py::DEFAULT_RETENTION_DAYS` and are 
 | `regional_tombstones` | 14 d | Hashes of irrelevant items, `seen_at` older than 14 d | No |
 | `regional_incidents` | 365 d | Incidents past `retention_until` (moves with `last_seen_at`) or last seen more than 365 d ago; their items stay, unlinked | Masked; masked claimed victim (an organisation) |
 | `llm_cache` | 30 d | Cache entries past `expires_at` or created more than 30 d ago (validated model output, no input text) | Masked summaries at most |
+| `regional_publications` | 730 d | Publication log rows (post, update, digest) created more than 730 d ago. No post text: ids, status, attempts, Telegram message ids, a sanitized error and a snapshot of severity, claim flag, source counts and CVEs | No (ids and counts); the incident it points to is purged on its own schedule (the FK is set to NULL) |
 | `audit_log` | 2555 d (7 y) | **Not purged by the job**: the table is append-only; retention is designed as monthly partition rotation, not yet implemented (TM-06) | IP, user agent, display names |
 
 Not covered by a retention class today:
@@ -319,6 +321,42 @@ Module 8, Stage 4 (2026-12-02): reading public Telegram channels (`telegram_web`
   least 900 s apart, no update stream; a flood wait above 60 s stops the source until Telegram's retry time.
   `telegram_web` remains the default and needs no account.
 - Retention as other regional items (180 d). Still open: L7 (lawyer), DA-12.
+
+Module 8, Stage 3 (2026-12-02): publishing incidents to the organisation's Telegram channel through a bot, plus a
+daily digest. This is a **disclosure** of processed information to the public, so the defaults are restrictive:
+- **Off by default.** `regional_settings.publishing.enabled` is false; only `regional:configure` switches it on
+  (audited `regional.settings.publishing`). Switching it on never posts the backlog: only incidents seen afterwards,
+  or explicitly approved by an analyst within the 72 h publication window, are posted. While it is off the policy is
+  still computed and the review queue works, but nothing is sent (tested).
+- **Victim disclosure.** A post never carries the incident title (it may contain the masked victim). It names the
+  organisation only when **all** hold: `victim_disclosure = named` (only an analyst with `regional:review` can set
+  it), and the incident has a reliability A–B source or at least two independent `source_family` values; otherwise
+  it says sector + country. Any summary that contains the claimed victim falls back to the template summary when
+  the victim may not be named.
+- **No unreviewed LLM text (names, false claims).** A model summary of published text could name an organisation
+  that was not captured as `claimed_victim`, repeat a person's name, or present an attacker's claim as fact. So a
+  post or digest line that no analyst has approved carries the **template summary**, built only from structured
+  fields (category, severity, countries, CVE ids, claim flag, source count) and naming no one. The LLM summary is
+  used only after an analyst approves the publication (the review queue shows the exact text first, and the
+  analyst can replace it with `edit-summary`), when an analyst wrote the summary, or when an admin opts in with
+  `publishing.auto_llm_summary` (default **off**, audited `regional.settings.publishing`). Tested in
+  `test_regional_publish.py`.
+- **No personal data in posts.** Posts are built from masked incident fields only (`summary_uz`, category, sector,
+  country, CVE ids, confidence, source counts) and at most one link: the stored source URL of the best-graded
+  source (never an onion, ransomware.live or download URL, never a URL with credentials). URLs, IP addresses and
+  domain names in the text are defanged. Contact data and identifiers are masked before storage, so they cannot
+  reach a post. Person names are not extracted and the template summary names no one; an LLM summary reaches the
+  channel only as described above. Attacker claims are labelled as unverified claims.
+- **Human review where the risk is higher.** Telegram-sourced incidents are published only after an analyst
+  approves them (never automatically, whatever the settings); attacker claims without corroboration and weakly
+  graded sources need review; ransomware.live and onion sources are never published. Every approve, reject and
+  summary edit is audited.
+- **Separate from alerting.** Posts are logged in `regional_publications` (730 d, the accountability record of
+  what was disclosed and when); nothing is written to `alerts` or `notifications`.
+- **Secrets.** The bot token is a Vault-encrypted channel secret, loaded with `make load-secrets`; it is never
+  returned, logged or audited, and it is masked in URLs and errors (`redact_url`, `sanitize_error`; tested).
+- Still open: DA-12, the native-speaker review of the Uzbek wording, a DPO view on publishing claims about named
+  organisations (the default is sector + country), and on whether `auto_llm_summary` may ever be switched on.
 
 ---
 

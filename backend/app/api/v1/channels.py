@@ -209,7 +209,7 @@ async def test_channel(
     principal: Principal = Depends(require("channels:write")),
 ) -> ChannelTestResult:
     channel = await _get(session, channel_id)
-    outcome = await send_via_channel(channel, test_message(channel.name))
+    outcome = await send_via_channel(channel, test_message(channel.name), test=True)
     await audit.record(
         session,
         action="channel.test",

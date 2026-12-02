@@ -13,6 +13,7 @@ import asyncio
 import email.utils
 import json
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -37,9 +38,15 @@ class OutboundHTTPError(Exception):
         super().__init__(f"HTTP {status_code} from {self.url}")
 
 
+# Telegram Bot API URLs carry the bot token in the path (``/bot<token>/<method>``); never let it through.
+_BOT_TOKEN_PATH = re.compile(r"/bot\d+:[^/?#\s]*")
+
+
 def redact_url(url: str) -> str:
+    """Scheme, host and path only (no userinfo, query or fragment); ``/bot<token>`` path segments are masked."""
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}{parts.path}"
+    host = parts.netloc.rpartition("@")[2]
+    return f"{parts.scheme}://{host}{_BOT_TOKEN_PATH.sub('/bot***', parts.path)}"
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { KeyValue, PageHeader, Section } from "@/components/ui/Display";
 import { Field, Toggle } from "@/components/ui/Form";
+import { useConfirm } from "@/components/ui/Overlay";
 import { ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
 import { useAuth } from "@/lib/auth";
 import type { ApiError } from "@/lib/api";
@@ -19,6 +20,8 @@ import {
   type PublicationPolicy,
   type RegionalLlmProvider,
   type RegionalLlmStatus,
+  type RegionalPublishing,
+  type RegionalPublishingInput,
   type RegionalSettings,
   type RegionalSettingsInput,
   type RegionalTelegramStatus,
@@ -132,6 +135,70 @@ function TelegramStatusCard({ status, error, onRefresh, loading }: { status: Reg
   );
 }
 
+// Keeps its own state: saving here must not reset unsaved edits in the settings form below.
+function PublishingCard({ initial }: { initial: RegionalPublishing }) {
+  const { client } = useAuth();
+  const { attempt, busy } = useAction();
+  const confirm = useConfirm();
+  const [publishing, setPublishing] = useState<RegionalPublishing>(initial);
+  const enabled = publishing.enabled;
+  const save = async (key: string, body: RegionalPublishingInput, message: string) => {
+    const saved = await attempt(key, () => client.put<RegionalSettings>("/regional/settings/publishing", body), message);
+    if (saved) setPublishing(saved.publishing);
+  };
+  const setLlmSummaries = async (on: boolean) => {
+    if (on) {
+      const ok = await confirm({
+        title: "Use LLM summaries in automatic posts?",
+        body: "Posts that no analyst approved will carry the local LLM's summary instead of the template. A model summary of published text can repeat a name or overstate a claim; with this off, analysts see and approve it first.",
+        confirmLabel: "Use LLM summaries",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    await save("llm", { enabled, auto_llm_summary: on }, on ? "LLM summaries allowed in automatic posts" : "Automatic posts use the template summary");
+  };
+  const toggle = async () => {
+    const ok = await confirm(
+      enabled
+        ? { title: "Turn publishing off?", body: "Nothing more is sent to the Telegram channel. Posts already queued wait; any not sent within 24 hours of being planned are dropped.", confirmLabel: "Turn off" }
+        : {
+            title: "Turn publishing on?",
+            body: "Incidents seen from now on are posted to the Telegram channel according to the publication policy (Telegram-sourced and weakly sourced incidents still need review). Run the smoke test first.",
+            confirmLabel: "Turn on",
+            danger: true,
+          },
+    );
+    if (!ok) return;
+    await save("publishing", { enabled: !enabled }, enabled ? "Publishing turned off" : "Publishing turned on");
+  };
+  return (
+    <Section title="Publishing to Telegram">
+      <div className="card space-y-3 p-3" aria-label="Publishing">
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge className={enabled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-line text-muted"}>{enabled ? "on" : "off"}</Badge>
+          <span className="text-sm">
+            {enabled
+              ? `Publishing since ${publishing.enabled_at ? formatDateTime(publishing.enabled_at) : "—"}`
+              : "Nothing is published. The policy is still computed and the review queue works."}
+          </span>
+          <Button className="ml-auto" variant={enabled ? "secondary" : "primary"} busy={busy === "publishing"} disabled={busy !== null} onClick={() => void toggle()}>
+            {enabled ? "Turn publishing off" : "Turn publishing on"}
+          </Button>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={publishing.auto_llm_summary ?? false} disabled={busy !== null} onChange={(e) => void setLlmSummaries(e.target.checked)} />
+          Use LLM summaries in automatic posts (off: template summary until an analyst approves)
+        </label>
+        <p className="text-xs text-muted">
+          Posts go to enabled <code>telegram</code> channels marked as the regional feed (Channels page). Set the bot up with{" "}
+          <code>make load-secrets</code>, enable the channel, and run <code>make regional-smoke CONFIRM=yes</code> before turning this on.
+        </p>
+      </div>
+    </Section>
+  );
+}
+
 export default function RegionalSettingsPage() {
   const { client, can } = useAuth();
   const allowed = can("regional:configure");
@@ -165,6 +232,7 @@ export default function RegionalSettingsPage() {
   return (
     <div className="space-y-4">
       <PageHeader title="Regional settings" description={`Last changed ${formatDateTime(settings.data.updated_at)}`} />
+      <PublishingCard initial={settings.data.publishing} />
       <Section title="Publication policy by source reliability">
         <div className="grid grid-cols-3 gap-3 md:grid-cols-6">
           {RELIABILITIES.map((r) => (
@@ -182,7 +250,7 @@ export default function RegionalSettingsPage() {
       </Section>
       <Section title="Thresholds and digest">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Field label="Immediate alert from severity">
+          <Field label="Immediate post from severity" hint="Lower severities go into the daily digest">
             <select className="input" value={form.thresholds.immediate_min_severity} onChange={(e) => set({ thresholds: { ...form.thresholds, immediate_min_severity: e.target.value as Severity } })}>
               {SEVERITIES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>

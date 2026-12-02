@@ -29,6 +29,7 @@ from app.api.pagination import (
     escape_like,
 )
 from app.core import audit, integrations
+from app.core.redact import redact_text
 from app.db import get_session
 from app.feeds.base import connector_available
 from app.feeds.schemas import FeedRunOut
@@ -36,6 +37,7 @@ from app.feeds.status import configured_integrations, feed_status, has_key
 from app.models import (
     FeedRun,
     FeedSource,
+    NotificationChannel,
     RegionalDictionaryTerm,
     RegionalIncident,
     RegionalItem,
@@ -45,10 +47,14 @@ from app.models import (
     utcnow,
 )
 from app.models.intel import SOURCE_KEY_PATTERN
+from app.models.regional import RegionalPublication
 from app.regional import dictionary, registry
 from app.regional.llm import budget
 from app.regional.llm import service as llm_service
 from app.regional.llm.gate import TELEGRAM_CONNECTORS
+from app.regional.publish import policy as publish_policy
+from app.regional.publish import render as publish_render
+from app.regional.publish import sender as publisher
 from app.regional.schemas import (
     CandidateApprove,
     CandidateOut,
@@ -70,7 +76,16 @@ from app.regional.schemas import (
     LlmSettingsOut,
     LlmStatusOut,
     LlmUsageOut,
+    PublicationKind,
+    PublicationOut,
+    PublicationStatus,
+    PublishApprove,
+    PublishDecisionOut,
+    PublishingIn,
+    PublishingOut,
+    PublishReject,
     RegionalSourceOut,
+    ReviewItemOut,
     ReviewStatus,
     SettingsIn,
     SettingsOut,
@@ -78,6 +93,7 @@ from app.regional.schemas import (
     SourceCreate,
     SourceProfileOut,
     SourceUpdate,
+    SummaryEdit,
     TelegramFloodWaitOut,
     TelegramStatusOut,
     TermCreate,
@@ -824,6 +840,271 @@ async def review_incident(
     return await _incident_detail(session, incident, principal)
 
 
+# --------------------------------------------------------------------------- publication (stage 3)
+
+
+async def _publish_state(session: AsyncSession, incident: RegionalIncident) -> tuple[str, publisher.IncidentFacts]:
+    row = await registry.get_settings_row(session)
+    facts = (await publisher.incident_facts(session, [incident.id]))[incident.id]
+    return publisher.decision_for(incident, facts, dict(row.publication_policy_by_reliability or {})), facts
+
+
+def _preview(
+    incident: RegionalIncident, facts: publisher.IncidentFacts, decision: str, *, update: bool, auto_llm_summary: bool
+) -> str:
+    """The post an approval would publish (``as_approved``: an approved incident may carry its LLM summary, so the
+    analyst sees, and consents to, the exact text; they can replace it with ``edit-summary`` first)."""
+    view = publisher.build_view(
+        incident, facts, decision, auto_llm_summary=auto_llm_summary, update_post=update, as_approved=True
+    )
+    return publish_render.visible_text(publish_render.render_post(view))
+
+
+@router.get("/review", response_model=Page[ReviewItemOut])
+async def review_queue(
+    limit: Limit = 50,
+    cursor: Cursor = None,
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require("regional:review")),
+) -> Page[ReviewItemOut]:
+    """Incidents whose publication needs an analyst's decision (policy ``review``), newest activity first. Only
+    incidents seen in the publication window (72 h) are listed: older ones are no longer posted."""
+    now = utcnow()
+    stmt = select(RegionalIncident).where(
+        RegionalIncident.publish_decision == "review",
+        RegionalIncident.publish_review.is_(None),
+        RegionalIncident.review_status != "irrelevant",
+        RegionalIncident.last_seen_at >= now - publisher.WINDOW,
+    )
+    keyset = created_keyset(decode_cursor(cursor), RegionalIncident.last_seen_at, RegionalIncident.id)
+    if keyset is not None:
+        stmt = stmt.where(keyset)
+    rows = list(
+        (
+            await session.execute(
+                stmt.order_by(RegionalIncident.last_seen_at.desc(), RegionalIncident.id.desc()).limit(limit + 1)
+            )
+        ).scalars()
+    )
+    next_cursor = None
+    if len(rows) > limit:
+        rows = rows[:limit]
+        next_cursor = created_cursor(rows[-1].last_seen_at, rows[-1].id)
+    ids = [r.id for r in rows]
+    facts = await publisher.incident_facts(session, ids)
+    telegram = await _telegram_incidents(session, ids)
+    auto_llm_summary = publisher.auto_llm_summary(await registry.get_settings_row(session))
+    posted = set(
+        (
+            await session.execute(
+                select(RegionalPublication.incident_id).where(
+                    RegionalPublication.incident_id.in_(ids),
+                    RegionalPublication.kind == "post",
+                    RegionalPublication.status == "sent",
+                )
+            )
+        ).scalars()
+    )
+    items = []
+    for incident in rows:
+        f = facts[incident.id]
+        grades = [s.reliability for s in f.sources.values()] + (["A"] if incident.global_critical else [])
+        base = IncidentOut.model_validate(incident).model_dump() | {"telegram": incident.id in telegram}
+        items.append(
+            ReviewItemOut(
+                **base,
+                publish_decision=incident.publish_decision,
+                publish_review=incident.publish_review,
+                pending_kind="update" if incident.id in posted else "post",
+                claimed_victim=incident.claimed_victim,
+                victim_may_be_named=publish_policy.victim_may_be_named(
+                    victim_disclosure="named", grades=grades, independent_families=incident.independent_source_count
+                ),
+                preview=_preview(
+                    incident, f, "review", update=incident.id in posted, auto_llm_summary=auto_llm_summary
+                ),
+            )
+        )
+    return Page[ReviewItemOut](items=items, next_cursor=next_cursor)
+
+
+async def _scheduled(session: AsyncSession, row: Any, incident: RegionalIncident, approved: bool) -> str:
+    """What happens to an approved incident: ``post`` (next minute), ``digest`` (next daily digest), ``held``
+    (publishing is off or no feed channel is enabled: it goes out once both are on, within the window) or ``none``
+    (not approved, older than the 72 h publication window, or below the immediate threshold with the digest off)."""
+    if not approved:
+        return "none"
+    if incident.last_seen_at.astimezone(dt.UTC) < utcnow() - publisher.WINDOW:
+        return "none"
+    immediate = publisher.SEVERITY_RANK.get(incident.severity, 0) >= publisher.immediate_floor(row)
+    if not immediate and (row.digest or {}).get("enabled") is False:
+        return "none"
+    if publisher.enabled_since(row) is None or not await publisher.publishing_channels(session):
+        return "held"
+    return "post" if immediate else "digest"
+
+
+async def _decision_out(session: AsyncSession, incident: RegionalIncident, decision: str) -> PublishDecisionOut:
+    row = await registry.get_settings_row(session)
+    return PublishDecisionOut(
+        incident_id=incident.id,
+        publish_decision=decision,
+        publish_review=incident.publish_review,
+        victim_disclosure=incident.victim_disclosure,
+        summary_uz=incident.summary_uz,
+        summary_source=incident.summary_source,
+        publishing_enabled=publisher.enabled_since(row) is not None,
+        scheduled=await _scheduled(
+            session, row, incident, incident.publish_review == "approved" and decision != "never"
+        ),
+    )
+
+
+@router.post("/incidents/{incident_id}/publish", response_model=PublishDecisionOut)
+async def approve_publication(
+    incident_id: uuid.UUID,
+    body: PublishApprove,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:review")),
+) -> PublishDecisionOut:
+    """Approve publication (the review queue). ``never`` incidents (ransomware.live, onion) cannot be approved.
+    Optionally set ``victim_disclosure``: ``named`` shows the organization only with a reliability A-B source or at
+    least two independent source families; otherwise the post still says sector + country. Nothing is sent while
+    publishing is off; high/critical incidents are posted, others go into the daily digest."""
+    incident = await _incident_or_404(session, incident_id, lock=True)
+    decision, _facts = await _publish_state(session, incident)
+    if decision == "never":
+        raise ApiError(409, "publication_never", "This incident can never be published (source policy 'never')")
+    previous = {"publish_review": incident.publish_review, "victim_disclosure": incident.victim_disclosure}
+    now = utcnow()
+    incident.publish_review = "approved"
+    incident.publish_review_note = body.note
+    incident.publish_reviewed_by = principal.user_id
+    incident.publish_reviewed_at = now
+    incident.publish_decision = decision
+    if body.victim_disclosure is not None:
+        incident.victim_disclosure = body.victim_disclosure
+    await audit.record(
+        session,
+        action="regional.incident.publish_approve",
+        actor=principal,
+        target_type="regional_incident",
+        target_id=str(incident.id),
+        details={
+            "decision": decision,
+            "from": previous,
+            "victim_disclosure": incident.victim_disclosure,
+            "note": body.note,
+        },
+    )
+    await session.commit()
+    await session.refresh(incident)
+    return await _decision_out(session, incident, decision)
+
+
+@router.post("/incidents/{incident_id}/reject", response_model=PublishDecisionOut)
+async def reject_publication(
+    incident_id: uuid.UUID,
+    body: PublishReject,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:review")),
+) -> PublishDecisionOut:
+    """Do not publish this incident (it stays in the feed; only the publication is refused)."""
+    incident = await _incident_or_404(session, incident_id, lock=True)
+    decision, _facts = await _publish_state(session, incident)
+    previous = incident.publish_review
+    incident.publish_review = "rejected"
+    incident.publish_review_note = body.note
+    incident.publish_reviewed_by = principal.user_id
+    incident.publish_reviewed_at = utcnow()
+    incident.publish_decision = decision
+    await audit.record(
+        session,
+        action="regional.incident.publish_reject",
+        actor=principal,
+        target_type="regional_incident",
+        target_id=str(incident.id),
+        details={"decision": decision, "from": previous, "note": body.note},
+    )
+    await session.commit()
+    await session.refresh(incident)
+    return await _decision_out(session, incident, decision)
+
+
+@router.post("/incidents/{incident_id}/edit-summary", response_model=PublishDecisionOut)
+async def edit_summary(
+    incident_id: uuid.UUID,
+    body: SummaryEdit,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:review")),
+) -> PublishDecisionOut:
+    """Replace the Uzbek summary with an analyst's text (``summary_source = analyst``; the pipeline keeps it).
+    The text is masked like collected text before it is stored."""
+    incident = await _incident_or_404(session, incident_id, lock=True)
+    text_out = redact_text(body.summary_uz).text
+    previous_source = incident.summary_source
+    incident.summary_uz = text_out[:1200]
+    incident.summary_source = "analyst"
+    decision, _facts = await _publish_state(session, incident)
+    await audit.record(
+        session,
+        action="regional.incident.edit_summary",
+        actor=principal,
+        target_type="regional_incident",
+        target_id=str(incident.id),
+        details={"from_source": previous_source, "length": len(incident.summary_uz)},
+    )
+    await session.commit()
+    await session.refresh(incident)
+    return await _decision_out(session, incident, decision)
+
+
+@router.get("/publications", response_model=Page[PublicationOut])
+async def list_publications(
+    status: PublicationStatus | None = None,
+    kind: PublicationKind | None = None,
+    incident_id: uuid.UUID | None = None,
+    limit: Limit = 50,
+    cursor: Cursor = None,
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require("regional:read")),
+) -> Page[PublicationOut]:
+    """The publication log, newest first. ``last_error`` is sanitized (never the bot token)."""
+    stmt = select(RegionalPublication, NotificationChannel.name).outerjoin(
+        NotificationChannel, NotificationChannel.id == RegionalPublication.channel_id
+    )
+    if status is not None:
+        stmt = stmt.where(RegionalPublication.status == status)
+    if kind is not None:
+        stmt = stmt.where(RegionalPublication.kind == kind)
+    if incident_id is not None:
+        stmt = stmt.where(RegionalPublication.incident_id == incident_id)
+    keyset = created_keyset(decode_cursor(cursor), RegionalPublication.created_at, RegionalPublication.id)
+    if keyset is not None:
+        stmt = stmt.where(keyset)
+    rows = (
+        await session.execute(
+            stmt.order_by(RegionalPublication.created_at.desc(), RegionalPublication.id.desc()).limit(limit + 1)
+        )
+    ).all()
+    next_cursor = None
+    if len(rows) > limit:
+        rows = rows[:limit]
+        last = rows[-1][0]
+        next_cursor = created_cursor(last.created_at, last.id)
+    items = []
+    for pub, channel_name in rows:
+        ids = (pub.snapshot or {}).get("incident_ids") if pub.kind == "digest" else None
+        out = PublicationOut.model_validate(pub).model_copy(
+            update={
+                "channel_name": channel_name,
+                "incident_count": len(ids) if isinstance(ids, list) else int(pub.incident_id is not None),
+            }
+        )
+        items.append(out)
+    return Page[PublicationOut](items=items, next_cursor=next_cursor)
+
+
 # --------------------------------------------------------------------------- local LLM
 
 
@@ -942,9 +1223,22 @@ def _settings_out(row: Any) -> SettingsOut:
             model=llm.get("model"),
             max_daily_calls=int(llm.get("max_daily_calls") or 500),
         ),
+        publishing=PublishingOut(
+            enabled=publisher.enabled_since(row) is not None,
+            enabled_at=_enabled_at(row),
+            auto_llm_summary=publisher.auto_llm_summary(row),
+        ),
         updated_by=row.updated_by,
         updated_at=row.updated_at,
     )
+
+
+def _enabled_at(row: Any) -> dt.datetime | None:
+    raw = publisher.publishing_settings(row).get("enabled_at")
+    try:
+        return dt.datetime.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return None
 
 
 @router.get("/settings", response_model=SettingsOut)
@@ -1006,4 +1300,51 @@ async def put_regional_settings(
         )
     await session.commit()
     await session.refresh(row)
+    return _settings_out(row)
+
+
+@router.put("/settings/publishing", response_model=SettingsOut)
+async def put_publishing(
+    body: PublishingIn,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:configure")),
+) -> SettingsOut:
+    """Turn publishing to the Telegram channel on or off (off by default). Switching it on records ``enabled_at``:
+    only incidents seen from then on are posted, so the backlog never floods the channel. ``auto_llm_summary`` (off
+    by default; omitted or null keeps it) lets posts no analyst approved carry the LLM summary instead of the
+    template. Audited when either value changes."""
+    row = await registry.get_settings_row(session)
+    was = publisher.enabled_since(row) is not None
+    was_llm = publisher.auto_llm_summary(row)
+    llm = was_llm if body.auto_llm_summary is None else body.auto_llm_summary
+    pairs = (("enabled", was, body.enabled), ("auto_llm_summary", was_llm, llm))
+    changed = [name for name, old, new in pairs if old != new]
+    if changed:
+        now = utcnow()
+        current = publisher.publishing_settings(row)
+        row.publishing = {
+            **current,
+            "enabled": body.enabled,
+            # enabled_at moves only when publishing is switched on, not when the summary opt-in changes
+            "enabled_at": now.isoformat() if body.enabled and not was else current.get("enabled_at"),
+            "auto_llm_summary": llm,
+        }
+        row.updated_by = principal.user_id
+        row.updated_at = now
+        channels = await publisher.publishing_channels(session)
+        await audit.record(
+            session,
+            action="regional.settings.publishing",
+            actor=principal,
+            target_type="regional_settings",
+            target_id="1",
+            details={
+                "enabled": body.enabled,
+                "auto_llm_summary": llm,
+                "changed": changed,
+                "feed_channels": len(channels),
+            },
+        )
+        await session.commit()
+        await session.refresh(row)
     return _settings_out(row)

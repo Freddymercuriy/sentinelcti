@@ -253,6 +253,12 @@ function validateChannel(body, type) {
   } else if (type === "splunk_hec") {
     if (!https(cfg.url)) bad("config.url: must be an https URL");
     if (body.secret != null && !/^[A-Za-z0-9-]{8,128}$/.test(body.secret)) bad("secret: invalid HEC token");
+  } else if (type === "telegram") {
+    // the real API also calls getMe/getChat/getChatMember here; the mock never contacts Telegram
+    if (Object.keys(cfg).some((k) => !["chat_id", "regional_feed"].includes(k))) bad("config: only chat_id and regional_feed");
+    if (!/^(@[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]|-100\d{5,16})$/.test(String(cfg.chat_id ?? ""))) bad("config.chat_id: a channel @username or -100... id");
+    if (cfg.regional_feed !== undefined && typeof cfg.regional_feed !== "boolean") bad("config.regional_feed: boolean");
+    if (body.secret != null && !/^\d{3,20}:[A-Za-z0-9_-]{20,100}$/.test(body.secret)) bad("the secret must be a Telegram bot token");
   } else v422(["body", "type"], "invalid channel type", "enum");
 }
 
@@ -803,6 +809,87 @@ route("POST", `${V}/regional/incidents/{id}/review`, "regional:review", (p, _q, 
   audit("regional.incident.review", "regional_incident", i.id, { from, to: b.action, note, items_updated: updated });
   return incidentDetail(i);
 });
+// ---------- publication (stage 3) ----------
+// decision as the backend computes it, simplified: ransomware.live/onion never; Telegram, claims and weak sources review
+function publishDecision(i) {
+  const connectors = DB.REGIONAL_ITEMS.filter((it) => it.incident_id === i.id).map((it) => it.connector);
+  if (connectors.some((c) => c === "ransomwarelive" || c === "onion")) return "never";
+  if (!connectors.length || connectors.some((c) => TELEGRAM.includes(c)) || i.is_claim) return "review";
+  return i.independent_source_count >= 2 || i.confidence >= 0.75 ? "auto" : "auto_labeled";
+}
+const SEV_UZ = { critical: "Kritik", high: "Yuqori", medium: "O'rta", low: "Past", info: "Axborot" };
+const previewOf = (i) =>
+  `${SEV_UZ[i.severity] ?? i.severity}: ${i.category}\n${i.countries.join(", ") || "mintaqa"}\n\n${i.summary_uz ?? ""}\n\nIshonchlilik: ${Math.round(i.confidence * 100)}% · Manbalar: ${i.source_count}\n${[...i.countries.map((c) => `#${c}`), `#${i.category}`].join(" ")}`;
+const publishOut = (i) => {
+  const decision = publishDecision(i);
+  const enabled = DB.REGIONAL_SETTINGS.publishing.enabled;
+  const approved = i.publish_review === "approved" && decision !== "never";
+  const feed = DB.CHANNELS.some((c) => c.type === "telegram" && c.enabled && c.config.regional_feed === true);
+  const scheduled = !approved ? "none" : !enabled || !feed ? "held" : ["high", "critical"].includes(i.severity) ? "post" : "digest";
+  return { incident_id: i.id, publish_decision: decision, publish_review: i.publish_review ?? null, victim_disclosure: i.victim_disclosure, summary_uz: i.summary_uz, summary_source: i.summary_source, publishing_enabled: enabled, scheduled };
+};
+route("GET", `${V}/regional/review`, "regional:review", (_p, q) => {
+  const l = [...DB.REGIONAL_INCIDENTS]
+    .sort(byDesc("last_seen_at"))
+    .filter((i) => i.review_status !== "irrelevant" && !i.publish_review && publishDecision(i) === "review");
+  const page = paginate(l, q);
+  return {
+    items: page.items.map((i) => ({
+      ...incidentOut(i), publish_decision: "review", publish_review: null, pending_kind: "post", claimed_victim: i.claimed_victim,
+      victim_may_be_named: i.independent_source_count >= 2, preview: previewOf(i),
+    })),
+    next_cursor: page.next_cursor,
+  };
+});
+const publishNote = (b) => (b.note == null ? null : requireStr(b, "note", 1, 500));
+route("POST", `${V}/regional/incidents/{id}/publish`, "regional:review", (p, _q, b) => {
+  ensureKeys(b, ["note", "victim_disclosure"]);
+  const i = find(DB.REGIONAL_INCIDENTS, "id", p.id, "Incident");
+  const note = publishNote(b);
+  if (b.victim_disclosure != null && !["named", "sector_only"].includes(b.victim_disclosure)) v422(["body", "victim_disclosure"], "Input should be 'named' or 'sector_only'", "literal_error");
+  if (publishDecision(i) === "never") fail(409, "publication_never", "This incident can never be published (source policy 'never')");
+  Object.assign(i, { publish_review: "approved", ...(b.victim_disclosure ? { victim_disclosure: b.victim_disclosure } : {}) });
+  audit("regional.incident.publish_approve", "regional_incident", i.id, { note, victim_disclosure: i.victim_disclosure });
+  return publishOut(i);
+});
+route("POST", `${V}/regional/incidents/{id}/reject`, "regional:review", (p, _q, b) => {
+  ensureKeys(b, ["note"]);
+  const i = find(DB.REGIONAL_INCIDENTS, "id", p.id, "Incident");
+  const note = publishNote(b);
+  i.publish_review = "rejected";
+  audit("regional.incident.publish_reject", "regional_incident", i.id, { note });
+  return publishOut(i);
+});
+route("POST", `${V}/regional/incidents/{id}/edit-summary`, "regional:review", (p, _q, b) => {
+  ensureKeys(b, ["summary_uz"]);
+  const i = find(DB.REGIONAL_INCIDENTS, "id", p.id, "Incident");
+  const text = requireStr(b, "summary_uz", 10, 1200);
+  Object.assign(i, { summary_uz: text.replace(/[^@\s]+@[^@\s]+\.[^@\s]+/g, "[EMAIL]"), summary_source: "analyst" });
+  audit("regional.incident.edit_summary", "regional_incident", i.id, { length: i.summary_uz.length });
+  return publishOut(i);
+});
+route("GET", `${V}/regional/publications`, "regional:read", (_p, q) => {
+  enumQuery(q, "status", ["pending", "sent", "retrying", "failed", "dead"]);
+  enumQuery(q, "kind", ["post", "update", "digest"]);
+  let l = [...DB.REGIONAL_PUBLICATIONS].sort(byDesc("created_at"));
+  if (q.status) l = l.filter((x) => x.status === q.status);
+  if (q.kind) l = l.filter((x) => x.kind === q.kind);
+  return paginate(l, q);
+});
+route("PUT", `${V}/regional/settings/publishing`, "regional:configure", (_p, _q, b) => {
+  ensureKeys(b, ["enabled", "auto_llm_summary"]);
+  if (typeof b.enabled !== "boolean") v422(["body", "enabled"], "Input should be a valid boolean", "bool_type");
+  if (b.auto_llm_summary != null && typeof b.auto_llm_summary !== "boolean") v422(["body", "auto_llm_summary"], "Input should be a valid boolean", "bool_type");
+  const cur = DB.REGIONAL_SETTINGS.publishing;
+  const llm = b.auto_llm_summary ?? cur.auto_llm_summary;
+  const changed = [b.enabled !== cur.enabled ? "enabled" : null, llm !== cur.auto_llm_summary ? "auto_llm_summary" : null].filter(Boolean);
+  if (changed.length) {
+    // enabled_at moves only when publishing is switched on
+    DB.REGIONAL_SETTINGS.publishing = { enabled: b.enabled, enabled_at: b.enabled && !cur.enabled ? new Date().toISOString() : cur.enabled_at, auto_llm_summary: llm };
+    audit("regional.settings.publishing", "regional_settings", "1", { enabled: b.enabled, auto_llm_summary: llm, changed });
+  }
+  return DB.REGIONAL_SETTINGS;
+});
 route("GET", `${V}/regional/telegram/status`, "regional:configure", () => {
   const enabled = (c) => DB.REGIONAL_SOURCES.filter((x) => x.enabled && x.connector === c).length;
   return { ...DB.TELEGRAM_STATUS, web_sources_enabled: enabled("telegram_web"), mtproto_sources_enabled: enabled("telegram_mtproto") };
@@ -1094,7 +1181,7 @@ function upsertChannel(b, prev) {
   const type = b.type ?? prev?.type;
   const name = requireStr(b, "name", 1, 100).replace(/\s+/g, " ");
   validateChannel(b, type);
-  const needsSecret = ["slack", "webhook", "splunk_hec"].includes(type);
+  const needsSecret = ["slack", "webhook", "splunk_hec", "telegram"].includes(type);
   if (needsSecret && !b.secret && !(prev?.has_secret && prev.type === type)) v422(["body", "secret"], `${type} channels require a secret`, "value_error");
   if (DB.CHANNELS.some((c) => c.name === name && c.id !== prev?.id)) fail(409, "conflict", "A channel with this name already exists");
   const now = new Date().toISOString();

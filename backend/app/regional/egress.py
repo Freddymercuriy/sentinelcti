@@ -8,7 +8,8 @@ hosts of their config URLs, and the fixed host of an API connector (GDELT, ranso
 ``telegram_web``) only while an enabled source uses that connector. MTProto (``telegram_mtproto``) is not HTTP and
 cannot pass an FQDN proxy: Telegram data centres are reached by IP, so ``egress_comments`` returns a comment line
 for the operator (a NetworkPolicy/firewall rule with Telegram's published IP ranges is needed; ARCHITECTURE §4.5).
-Disabled sources contribute nothing; ``.onion`` hosts never go through the
+An enabled ``telegram`` notification channel (alerts or the stage 3 publications) adds the Bot API host
+``api.telegram.org``. Disabled sources contribute nothing; ``.onion`` hosts never go through the
 egress proxy (Tor is a separate, not yet built path) and are left out.
 """
 
@@ -17,13 +18,15 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import FeedSource
+from app.models import FeedSource, NotificationChannel
+from app.outputs.channels.telegram import API_BASE as TELEGRAM_BOT_API
 from app.regional.connectors import gdelt, ransomwarelive, telegram_web
 from app.regional.fetch import config_hosts
 
 API_HOSTS = {"gdelt": gdelt.API_HOST, "ransomwarelive": ransomwarelive.API_HOST, "telegram_web": telegram_web.HOST}
 STATIC_HOSTS = frozenset(API_HOSTS.values())
 URL_KEYS = ("url", "base_url")
+TELEGRAM_BOT_HOST = TELEGRAM_BOT_API.removeprefix("https://")
 
 
 async def egress_hosts(session: AsyncSession) -> list[str]:
@@ -38,6 +41,13 @@ async def egress_hosts(session: AsyncSession) -> list[str]:
         if connector in API_HOSTS:
             hosts.add(API_HOSTS[connector])
         hosts.update(config_hosts(dict(config or {}), URL_KEYS))
+    bot = await session.scalar(
+        select(NotificationChannel.id)
+        .where(NotificationChannel.type == "telegram", NotificationChannel.enabled.is_(True))
+        .limit(1)
+    )
+    if bot is not None:
+        hosts.add(TELEGRAM_BOT_HOST)
     return sorted(h for h in hosts if not h.endswith(".onion"))
 
 

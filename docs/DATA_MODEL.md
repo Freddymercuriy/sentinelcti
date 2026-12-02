@@ -193,6 +193,9 @@ Constraints:
 | audit_log | 1 y hot + archive (7 y) |
 | regional_items | 180 d (Module 8; `retention_until` is set at insert, the purge also applies a later, shorter policy) |
 | regional_tombstones | 14 d |
+| regional_incidents | 365 d (Module 8, Stage 2) |
+| llm_cache | 30 d (Module 8, Stage 2) |
+| regional_publications | 730 d (Module 8, Stage 3: the log of what was posted to the Telegram channel) |
 
 The `processing_records` purge skips records that `regional_items` still reference (the FK is NOT NULL).
 
@@ -392,7 +395,7 @@ Indexes:
 - GIN(attack_techniques)
 
 ### notification_channels — I/S
-`id`, `type` (`slack`, `email`, `webhook`, `syslog_cef`, `splunk_hec`), `name` UNIQUE, `enabled`, `min_severity`, `config` jsonb (non-secret: recipients, host, port, protocol), `secret_ciphertext` (webhook URL, HMAC key, SMTP password, HEC token).
+`id`, `type` (`slack`, `email`, `webhook`, `syslog_cef`, `splunk_hec`, `telegram`), `name` UNIQUE, `enabled`, `min_severity`, `config` jsonb (non-secret: recipients, host, port, protocol; telegram: `chat_id` and `regional_feed`), `secret_ciphertext` (webhook URL, HMAC key, SMTP password, HEC token, Telegram bot token).
 
 ### notifications — I
 `id`, `alert_id` FK, `channel_id` FK, `status` (`pending`, `sent`, `retrying`, `failed`, `dead`), `attempts`, `next_attempt_at`, `last_error` (sanitized, ≤ 1 KB), `sent_at`. UNIQUE (alert_id, channel_id).
@@ -403,7 +406,7 @@ Indexes:
 ### reports — I
 `id`, `definition_id` FK NULL (NULL = ad hoc), `report_type`, `format`, `status` (`pending`, `done`, `failed`), `storage_key`, `sha256`, `size_bytes`, `period_start`, `period_end`, `generated_by` NULL, `created_at`, `expires_at`.
 
-## Module 8 — Central Asia threat feed (Stage 1, migration 0002; Stage 2, migration 0003)
+## Module 8 — Central Asia threat feed (Stage 1, migration 0002; Stage 2, 0003; Stage 4, 0004; Stage 3, 0005)
 
 Published threat information about UZ, KZ, KG, TJ and TM, from admin-approved sources only. Country columns are
 `text[]` with CHECK `<@ ARRAY['UZ','KZ','KG','TJ','TM']`. `legal_ref` columns: 2–64 chars,
@@ -539,6 +542,46 @@ counters (CHECK ≥ 0), incremented by upsert. The daily cap counts `calls` of t
 - A Telegram item keeps only: the channel username (from the source config), message id, date, masked text, the message URL `https://t.me/<username>/<id>`, `has_media` and `media_sha256`. Authors, signatures, forwards, replies, reactions, views, comments and member lists are never read. Telegram sources use `source_type = 'telegram_channel'`, `source_family = 'telegram:<username>'` and default to `publication_policy = 'review'`.
 - The downgrade drops the three columns and deletes both Telegram integrations.
 
+### Stage 3 changes (migration 0005, publishing)
+- `notification_channels.type` gains `telegram`. Config `{chat_id, regional_feed}` (`extra` keys refused): `chat_id`
+  is a channel `@username` or its `-100…` id; `regional_feed: true` marks the channel that receives Module 8 posts
+  and digests (an alert-only Telegram channel leaves it false). The bot token is the Vault-encrypted channel secret.
+- `regional_settings.publishing` jsonb, default `{"enabled": false}`; switching it on (only through
+  `PUT /regional/settings/publishing`) records `enabled_at`, and only incidents seen from then on are posted. The
+  same endpoint sets `auto_llm_summary` (a missing key means false): LLM summaries in posts no analyst approved.
+- `regional_incidents` gains `publish_decision` (NULL until evaluated, then `auto`, `auto_labeled`, `review` or
+  `never`, recomputed every minute for incidents seen in the last 72 h), `publish_review` (NULL, `approved`,
+  `rejected`), `publish_review_note` ≤ 500, `publish_reviewed_by` (FK users SET NULL), `publish_reviewed_at`, and
+  the index (publish_decision, last_seen_at) for the review queue.
+- Retention class `regional_publications`, 730 d, with a purge branch on `created_at`.
+- The downgrade drops the table and columns, deletes the retention row and every `telegram` channel, then restores
+  the previous CHECK constraints.
+
+### regional_publications — I (Stage 3, migration 0005)
+The publication log: one row per Telegram post, update (a reply to the post) or daily digest. It holds no post
+text, only what is needed to deliver, retry and audit; the text is rendered at send time from the masked incident.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid PK | |
+| incident_id | uuid NULL FK `regional_incidents` ON DELETE SET NULL | NULL for digests, and after the incident is purged |
+| channel_id | uuid NULL FK `notification_channels` ON DELETE SET NULL | the log outlives a deleted channel |
+| kind | text CHECK | `post`, `update`, `digest` |
+| status | text CHECK | `pending` (default), `sent`, `retrying`, `failed`, `dead` |
+| decision | text NULL CHECK | the policy decision used when it was rendered (`auto`, `auto_labeled`, `review`) |
+| attempts | int CHECK ≥ 0 | a 429 counts as an attempt |
+| next_attempt_at, sent_at | timestamptz NULL | backoff as in `notifications`; 429 waits `retry_after` |
+| telegram_message_id | bigint NULL | from `sendMessage` |
+| reply_to_message_id | bigint NULL | the post an `update` replies to (CHECK: required for `update`) |
+| last_error | text NULL ≤ 500 | sanitized; never contains the bot token |
+| digest_date | date NULL | the local date of a digest (CHECK: set exactly when `kind = 'digest'`) |
+| snapshot | jsonb object | post/update: severity, claim flag, source counts and CVEs when sent (to detect a significant change); digest: `incident_ids` |
+| created_at, updated_at | timestamptz | |
+
+Indexes: UNIQUE (incident_id, channel_id) WHERE `kind = 'post'` (one post per incident and channel), UNIQUE
+(channel_id, digest_date) WHERE `kind = 'digest'` (one digest per day), (status, next_attempt_at) for due rows,
+(created_at, id) for keyset pages, (incident_id). Nothing is written to `alerts` or `notifications`.
+
 ### regional_item_tombstones — I
 Hashes of items that were not relevant, so they are not processed again (Stage 2 writes them). `id` bigint
 identity PK, `source_id` FK ON DELETE CASCADE, `url_sha256` NULL, `content_sha256`, `seen_at`. No text. Indexes
@@ -550,7 +593,8 @@ E/F `review`), `thresholds` jsonb (`immediate_min_severity` `high`, `region_min_
 `Asia/Tashkent`, enabled), `global_critical_enabled` bool, `llm` jsonb (`enabled` false, `telegram_content_allowed`
 false, `daily_budget_usd` 0, `telegram_legal_ref` once allowed), `updated_by`, `updated_at`. Stage 2 adds
 `thresholds.region_borderline_score` (default half of `region_min_score`) and `llm.provider` (`ollama`),
-`llm.model` (NULL = `SENTINEL_REGIONAL_LLM_MODEL`) and `llm.max_daily_calls` (default 500, 1-20000).
+`llm.model` (NULL = `SENTINEL_REGIONAL_LLM_MODEL`) and `llm.max_daily_calls` (default 500, 1-20000). Stage 3 adds
+`publishing` (`enabled` false by default, `enabled_at` when last switched on, `auto_llm_summary` false by default).
 
 ### ip_country_ranges — P
 RIPE NCC delegated-extended ranges for the five countries only. `cidr` cidr PK, `country` CHECK, `source_date`

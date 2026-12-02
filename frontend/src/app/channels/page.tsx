@@ -12,6 +12,7 @@ import { useAuth } from "@/lib/auth";
 import { cx, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 import { SEVERITIES, type Severity } from "@/lib/severity";
+import { botTokenError, chatIdError } from "@/lib/regional";
 import { CHANNEL_TYPES, type Channel, type ChannelIn, type ChannelType } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
 
@@ -20,6 +21,7 @@ const SECRET: Record<ChannelType, { label: string; required: boolean; hint: stri
   email: null,
   webhook: { label: "HMAC signing key", required: true, hint: "At least 16 characters. Requests carry X-Sentinel-Timestamp and X-Sentinel-Signature.", validate: (s) => (s.length >= 16 ? null : "At least 16 characters") },
   syslog_cef: null,
+  telegram: { label: "Bot token", required: true, hint: "From @BotFather. The bot must be an administrator of the channel with only “Post messages”; saving checks it.", validate: botTokenError },
   splunk_hec: { label: "HEC token", required: true, hint: "8–128 letters, digits or dashes", validate: (s) => (/^[A-Za-z0-9-]{8,128}$/.test(s) ? null : "8–128 letters, digits or dashes") },
 };
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -35,6 +37,8 @@ function configErrors(type: ChannelType, c: Record<string, unknown>): string | n
       return httpsOk(c.url) ? null : "An https URL is required";
     case "splunk_hec":
       return httpsOk(c.url) ? null : "An https HEC URL is required";
+    case "telegram":
+      return chatIdError(String(c.chat_id ?? ""));
     case "syslog_cef":
       return c.host && Number.isInteger(c.port) && Number(c.port) >= 1 && Number(c.port) <= 65535 ? null : "Host and a port 1–65535 are required";
     default:
@@ -88,7 +92,7 @@ function ChannelDialog({ channel, onClose, onSaved }: { channel: Channel | "new"
     >
       <div className="grid grid-cols-2 gap-3">
         <Field label="Type">
-          <select className="input" value={type} disabled={!!existing} onChange={(e) => { const t = e.target.value as ChannelType; setType(t); setConfig(t === "syslog_cef" ? { protocol: "tls" } : {}); setSecret(""); }}>
+          <select className="input" value={type} disabled={!!existing} onChange={(e) => { const t = e.target.value as ChannelType; setType(t); setConfig(t === "syslog_cef" ? { protocol: "tls" } : t === "telegram" ? { regional_feed: false } : {}); setSecret(""); }}>
             {CHANNEL_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </Field>
@@ -117,6 +121,16 @@ function ChannelDialog({ channel, onClose, onSaved }: { channel: Channel | "new"
               <Field label="Sourcetype (optional)"><input className="input font-mono" maxLength={100} value={String(config.sourcetype ?? "")} onChange={(e) => set("sourcetype", e.target.value)} /></Field>
             </div>
           ) : null}
+          {type === "telegram" ? (
+            <div className="grid gap-3">
+              <Field label="Channel (@username or -100… id)" error={config.chat_id ? cfgErr : null}>
+                <input className="input font-mono" maxLength={40} value={String(config.chat_id ?? "")} onChange={(e) => set("chat_id", e.target.value.trim())} placeholder="@example_channel" />
+              </Field>
+              <label className="flex items-center gap-2 text-sm">
+                <Toggle label="Regional feed channel" checked={config.regional_feed === true} onChange={(v) => set("regional_feed", v)} /> Regional feed: receives the Module 8 posts and digests
+              </label>
+            </div>
+          ) : null}
           {type === "syslog_cef" ? (
             <div className="grid grid-cols-3 gap-3">
               <Field label="Host" className="col-span-2"><input className="input font-mono" maxLength={253} value={String(config.host ?? "")} onChange={(e) => set("host", e.target.value.trim().toLowerCase())} /></Field>
@@ -143,6 +157,8 @@ function configSummary(c: Channel): string {
       return ((c.config.recipients as string[]) ?? []).join(", ");
     case "syslog_cef":
       return `${String(c.config.host)}:${String(c.config.port)}/${String(c.config.protocol)}`;
+    case "telegram":
+      return `${String(c.config.chat_id ?? "")}${c.config.regional_feed ? " · regional feed" : ""}`;
     case "webhook":
     case "splunk_hec":
       return String(c.config.url ?? "") + (c.config.index ? ` · index ${String(c.config.index)}` : "");
