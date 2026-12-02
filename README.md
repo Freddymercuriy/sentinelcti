@@ -2,7 +2,7 @@
 
 Cyber threat intelligence and security monitoring for a SOC defending its own organization and its own customers.
 
-Status: design complete (deliverables 1–2). Next: MVP build of modules 1 (threat feeds), 2 (breach exposure) and 7 (alerting & reporting).
+Status (2026-12-02): MVP built: modules 1 (threat feeds and vulnerabilities), 2 (breach exposure) and 7 (alerting, notifications, reports), the web UI, the compose dev stack, Kubernetes manifests and CI. 1,512 backend and 102 frontend tests pass; `make up` + `make e2e` (OIDC + TOTP login, RBAC, Vault Transit) pass locally. Live Slack, HIBP, OTX, abuse.ch and MISP need your own keys. Modules 3–6 are planned (docs/BACKLOG.md).
 
 ## Documents
 | File | Contents |
@@ -11,14 +11,28 @@ Status: design complete (deliverables 1–2). Next: MVP build of modules 1 (thre
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, flows, security architecture, scoring models, decisions |
 | [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | ERD, tables, constraints, data classification, retention |
 | [docs/BACKLOG.md](docs/BACKLOG.md) | Phased MVP backlog with acceptance criteria |
-| docs/THREAT_MODEL.md, docs/DPIA.md | Deliverable 4 (planned) |
+| [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | STRIDE, abuse cases, risk register TM-01…, OWASP ASVS L2 mapping, open items |
+| [docs/DPIA.md](docs/DPIA.md) | GDPR Art. 35 data protection impact assessment |
+| [docs/LIA.md](docs/LIA.md) | Legitimate interests assessment LIA-SENTINEL-001 |
+| [docs/STEP_BY_STEP.md](docs/STEP_BY_STEP.md) | Step-by-step guide to the code, in build order |
+| [deploy/README.md](deploy/README.md) | Deployment runbook (compose, Keycloak MFA, Vault, Kubernetes) |
+
+## Quick start (local dev stack)
+Needs Docker with compose, `uv` and Node 20. Host ports 8088 (app), 8080 (Keycloak) and 8025 (Mailpit), all on 127.0.0.1.
+```
+make gen-env   # .env with random local secrets (gitignored)
+make up        # build, start, wait until healthy, bootstrap (ATT&CK sync)
+make e2e       # scripted OIDC + TOTP login and RBAC checks
+make clean     # stop and delete the stack's volumes
+```
+Open http://localhost:8088 and log in as a demo user (admin, analyst or viewer; passwords are the `KC_DEMO_*_PASSWORD` values in .env, and `make totp USER=analyst` prints the current code). Tests: `make test` and `make lint`; manifests: `make k8s-validate`. Details: deploy/README.md and docs/STEP_BY_STEP.md.
 
 ## Guardrails
 - Monitors only verified, organization-owned assets (domains, IP ranges, brands) and accounts covered by policy or consent.
 - No endpoint looks up or profiles individuals by email, phone number or handle.
 - Every check records its lawful basis and purpose; personal data is minimized, encrypted and purged on schedule.
 
-## Repository layout (target)
+## Repository layout (design target; the actual package tree is in docs/STEP_BY_STEP.md)
 ```
 sentinelcti/
 ├── README.md
