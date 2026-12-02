@@ -17,6 +17,8 @@ from app.alerting.conditions import (
 )
 from app.models.alerting import ALERT_EVENT_TYPES
 from app.models.foundation import ASSET_TYPES, ENVIRONMENTS
+from app.models.intel import FEED_KEYS
+from tests.helpers.alerting_factories import feed_failed_payload
 
 
 def leaf(field: str, op: str, value=None, **extra):
@@ -111,6 +113,45 @@ def test_operator_sets_per_type():
     assert "gt" not in OPERATORS_BY_TYPE["string"]
     assert set(OPERATORS_BY_TYPE["string_list"]) == {"contains", "in", "not_in", "starts_with", "exists"}
     assert set(OPERATORS_BY_TYPE["enum"]) == {"eq", "ne", "in", "not_in", "exists"}
+
+
+def test_feed_source_key_is_free_text_so_rules_can_target_regional_sources():
+    # RG-02e: feed.failed is emitted for every feed source (built-in intel feeds and Module 8 regional sources), so
+    # the source key is a string field, not an enum of the built-in keys
+    spec = FIELD_REGISTRY["feed.failed"]["feed.source_key"]
+    assert spec.type == "string" and spec.enum is None
+    for conditions in (
+        leaf("feed.source_key", "eq", "uz_cert_news"),
+        leaf("feed.source_key", "in", ["uz_cert_news", "kz_telegram_watch"]),
+        leaf("feed.source_key", "starts_with", "uz_"),
+        leaf("feed.source_key", "contains", "telegram"),
+    ):
+        assert validate_conditions("feed.failed", conditions) == []
+    assert [e.type for e in validate_conditions("feed.failed", leaf("feed.source_key", "eq", "x" * 201))] == [
+        "string_too_long"
+    ]
+
+
+@pytest.mark.parametrize("op", OPERATORS_BY_TYPE["enum"])
+def test_rules_written_for_the_old_feed_enum_stay_valid(op):
+    # every operator and value an enum-era rule could hold is still accepted, so stored rules keep validating
+    assert set(OPERATORS_BY_TYPE["enum"]) <= set(OPERATORS_BY_TYPE["string"])
+    for key in FEED_KEYS:
+        value = None if op == "exists" else [key] if op in ("in", "not_in") else key
+        assert validate_conditions("feed.failed", leaf("feed.source_key", op, value)) == [], (op, key)
+
+
+def test_feed_failed_rules_match_regional_and_built_in_source_keys():
+    regional = build_context("feed.failed", feed_failed_payload(source_key="uz_cert_news", consecutive_failures=3))
+    built_in = build_context("feed.failed", feed_failed_payload(source_key="otx"))
+    assert regional["feed.source_key"] == "uz_cert_news"
+    assert evaluate(leaf("feed.source_key", "eq", "uz_cert_news"), regional)
+    assert evaluate(leaf("feed.source_key", "starts_with", "uz_"), regional)
+    assert not evaluate(leaf("feed.source_key", "starts_with", "uz_"), built_in)
+    assert evaluate(leaf("feed.source_key", "in", ["OTX", "nvd"]), built_in)  # case-insensitive, as for enums
+    assert evaluate(leaf("feed.source_key", "not_in", ["otx"]), regional)
+    both = {"all": [leaf("feed.source_key", "eq", "uz_cert_news"), leaf("feed.consecutive_failures", "gte", 3)]}
+    assert evaluate(both, regional) and not evaluate(both, built_in)
 
 
 def test_schema_document_shape():

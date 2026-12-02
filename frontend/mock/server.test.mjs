@@ -53,6 +53,16 @@ describe("mock API", () => {
     expect((await res.json()).error.details).toEqual({ current_version: rule.version });
   });
 
+  it("lets feed.failed rules name any source key, regional ones included (RG-02e)", async () => {
+    const schema = await fetch(`${base}/api/v1/rules/schema`).then((r) => r.json());
+    expect(schema.fields["feed.failed"]).toContainEqual({ name: "feed.source_key", type: "string", label: "Feed source key" });
+    const { csrf_token } = await me();
+    const conditions = { all: [{ field: "feed.source_key", op: "starts_with", value: "uz_" }, { field: "feed.consecutive_failures", op: "gte", value: 2 }] };
+    const res = await post("/api/v1/rules", { name: "Regional sources failing", event_type: "feed.failed", conditions }, csrf_token);
+    expect(res.status).toBe(201);
+    expect((await res.json()).conditions).toEqual(conditions);
+  });
+
   it("masks emails for viewers and enforces use_reset on the exposure workflow", async () => {
     mockState.role = "viewer";
     const page = await fetch(`${base}/api/v1/exposures?limit=3`).then((r) => r.json());

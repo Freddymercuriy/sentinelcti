@@ -333,7 +333,7 @@ what was derived from it, never bytes, a URL or a quarantine path.
 | `vuln.kev_added` | vulns | `vuln.created` fields + `{kev_date_added, kev_due_date, kev_name}`. Only for CVEs that CISA listed in the last 14 days, so the first catalogue sync does not flood alerting. |
 | `vuln.asset_match` | vulns | `vuln.created` fields + `{asset_id, match_type}` |
 | `exposure.detected` | exposure | `{exposure_id, asset_id, breach_name, data_classes, is_sensitive, is_verified, is_stealer_log, breach_added_days_ago, email_masked, risk_score, severity}` |
-| `feed.failed` | feeds runner (`app.feeds`) | `{source_key, run_id, consecutive_failures, error}` |
+| `feed.failed` | feeds runner (`app.feeds`) | `{source_key, run_id, consecutive_failures, error}`; for every feed source, the built-in intel feeds and the Module 8 regional sources alike. The rule field `feed.source_key` is free text (`string`: eq, in, starts_with, contains; case-insensitive), so a rule can name a regional source key (RG-02e) |
 | `regional.item_created` | regional (`app.regional.sink`, report sink) | `{item_id, source_key, status}`; ids only, no text. No consumer (processing is driven by `sentinel.regional.pull`) |
 | `regional.asset_match` | regional pipeline | `{incident_id, item_id, asset_id, matched, category, severity, countries, is_claim, confidence (0–100), source_key}`; a verified domain/hostname asset or a `monitor_brand` brand asset is named in a regional report. Alert event type with fields `regional.*`, scored by `score_regional_match` (severity, claim penalty, asset criticality); entity `regional_incident` |
 

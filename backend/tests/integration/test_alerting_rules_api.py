@@ -62,6 +62,24 @@ async def test_schema(session, make_client):
     assert {e["id"] for e in body["event_types"]} >= {"vuln.asset_match", "feed.failed"}
     assert {"name": "cve.kev", "type": "boolean", "label": "Listed in CISA KEV"} in body["fields"]["vuln.asset_match"]
     assert body["operators"]["number"] == ["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "exists"]
+    # RG-02e: feed.failed covers regional sources too, so the source key is free text (no enum of built-in keys)
+    assert {"name": "feed.source_key", "type": "string", "label": "Feed source key"} in body["fields"]["feed.failed"]
+
+
+async def test_feed_failed_rule_can_target_a_regional_source_key(session, make_client):
+    c = await make_client("analyst")
+    conditions = {
+        "all": [
+            {"field": "feed.source_key", "op": "in", "value": ["uz_cert_news", "kz_telegram_watch"]},
+            {"field": "feed.consecutive_failures", "op": "gte", "value": 2},
+        ]
+    }
+    r = await c.post(
+        "/api/v1/rules",
+        json={"name": "Regional sources failing", "event_type": "feed.failed", "conditions": conditions},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["conditions"] == conditions
 
 
 # --------------------------------------------------------------------------- create

@@ -32,7 +32,7 @@ from typing import Any, Literal
 
 from app.models.alerting import ALERT_EVENT_TYPES, SEVERITIES
 from app.models.foundation import ASSET_TYPES, ENVIRONMENTS
-from app.models.intel import FEED_KEYS, IOC_TYPES, MATCH_TYPES, TLP_LEVELS
+from app.models.intel import IOC_TYPES, MATCH_TYPES, TLP_LEVELS
 from app.models.regional import COUNTRIES, ITEM_CATEGORIES
 
 FieldType = Literal["number", "string", "boolean", "string_list", "enum"]
@@ -128,8 +128,11 @@ EXPOSURE_FIELDS = (
     _p("breach.is_stealer_log", "boolean", "Stealer-log breach", "is_stealer_log"),
     _p("breach.added_days_ago", "number", "Days since the breach was added", "breach_added_days_ago"),
 )
+# feed.failed comes from every feed source: the built-in intel feeds and the Module 8 regional sources, whose keys
+# admins choose. The key is therefore free text (eq/in/starts_with/contains, case-insensitive) rather than an enum of
+# the built-in keys; every enum-era rule stays valid (the string operators include the enum ones).
 FEED_FIELDS = (
-    _p("feed.source_key", "enum", "Feed", "source_key", FEED_KEYS),
+    _p("feed.source_key", "string", "Feed source key", "source_key"),
     _p("feed.consecutive_failures", "number", "Consecutive failures", "consecutive_failures"),
     _p("feed.error", "string", "Last error", "error"),
 )
