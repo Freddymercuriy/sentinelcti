@@ -30,7 +30,7 @@ from app.core import audit
 from app.db import get_session
 from app.feeds.base import connector_available
 from app.feeds.schemas import FeedRunOut
-from app.feeds.status import feed_status
+from app.feeds.status import configured_integrations, feed_status, has_key
 from app.models import (
     FeedRun,
     FeedSource,
@@ -95,16 +95,25 @@ async def _latest_runs(session: AsyncSession, source_ids: list[uuid.UUID]) -> di
     return {run.source_id: run for run in rows.scalars()}
 
 
+async def _configured(session: AsyncSession, sources: list[FeedSource]) -> set[str]:
+    names = sorted({s.integration_name for s in sources if s.requires_key and s.integration_name})
+    return await configured_integrations(session, names) if names else set()
+
+
 def _source_out(
-    source: FeedSource, profile: RegionalSourceProfile | None, last_run: FeedRun | None
+    source: FeedSource, profile: RegionalSourceProfile | None, last_run: FeedRun | None, configured: set[str]
 ) -> RegionalSourceOut:
+    key_present = has_key(source, configured)
     return RegionalSourceOut(
         key=source.key,
         name=source.name,
         connector=source.connector,
         connector_available=connector_available(source.connector),
         enabled=source.enabled,
-        status=feed_status(source, has_key=True),
+        status=feed_status(source, has_key=key_present),
+        requires_key=source.requires_key,
+        integration_name=source.integration_name,
+        has_key=key_present,
         reliability=source.reliability,
         interval_seconds=source.interval_seconds,
         config=dict(source.config or {}),
@@ -122,7 +131,7 @@ def _source_out(
 async def _describe_one(session: AsyncSession, source: FeedSource) -> RegionalSourceOut:
     profile = await session.get(RegionalSourceProfile, source.id)
     runs = await _latest_runs(session, [source.id])
-    return _source_out(source, profile, runs.get(source.id))
+    return _source_out(source, profile, runs.get(source.id), await _configured(session, [source]))
 
 
 @router.get("/sources", response_model=list[RegionalSourceOut])
@@ -139,7 +148,8 @@ async def list_sources(
         )
     ).all()
     runs = await _latest_runs(session, [source.id for source, _ in rows])
-    return [_source_out(source, profile, runs.get(source.id)) for source, profile in rows]
+    configured = await _configured(session, [source for source, _ in rows])
+    return [_source_out(source, profile, runs.get(source.id), configured) for source, profile in rows]
 
 
 @router.post("/sources", status_code=201, response_model=RegionalSourceOut)
@@ -165,7 +175,7 @@ async def create_source(
         },
     )
     await session.commit()
-    return _source_out(source, profile, None)
+    return _source_out(source, profile, None, await _configured(session, [source]))
 
 
 @router.patch("/sources/{key}", response_model=RegionalSourceOut)
@@ -198,6 +208,8 @@ async def _set_enabled(session: AsyncSession, principal: Principal, key: str, en
     source, _ = await registry.get_regional_source(session, key)
     if enabled and not connector_available(source.connector):
         raise ApiError(409, "connector_unavailable", "This source's connector is not available in this release")
+    if enabled:
+        registry.ensure_runnable(source.connector, dict(source.config or {}))
     if source.enabled != enabled:
         source.enabled = enabled
         await audit.record(

@@ -24,7 +24,7 @@ Connector = Literal["rss", "html", "gdelt", "ransomwarelive", "telegram_web", "t
 CandidateStatus = Literal["proposed", "approved", "rejected"]
 TermKind = Literal["country", "city", "tld", "org", "actor", "campaign", "keyword"]
 Script = Literal["latn", "cyrl"]
-ItemStatus = Literal["new", "filtered_out", "candidate", "classified", "review", "published", "rejected"]
+ItemStatus = Literal["new", "relevant", "needs_review", "published", "rejected"]
 Severity = Literal["info", "low", "medium", "high", "critical"]
 
 SourceKey = Annotated[str, StringConstraints(min_length=1, max_length=48, pattern=SOURCE_KEY_PATTERN)]
@@ -79,6 +79,9 @@ class RegionalSourceOut(BaseModel):
     connector_available: bool
     enabled: bool
     status: FeedStatus
+    requires_key: bool
+    integration_name: str | None
+    has_key: bool
     reliability: str
     interval_seconds: int
     config: dict[str, Any]

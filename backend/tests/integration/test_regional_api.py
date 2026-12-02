@@ -8,7 +8,6 @@ from sqlalchemy import func, select
 
 from app.core import ssrf
 from app.core.privacy import SYSTEM_PURPOSES
-from app.feeds import base
 from app.models import (
     AuditLog,
     FeedSource,
@@ -68,7 +67,7 @@ async def test_admin_registers_a_disabled_source_with_profile_and_lawful_basis(m
         False,
         "disabled",
     )
-    assert body["connector_available"] is False
+    assert body["connector_available"] is True  # stage 2 ships rss, html, gdelt and ransomwarelive
     assert body["config"] == {"url": "https://cert.example/feed/"}
     assert body["lawful_basis"] == "legitimate_interests" and body["lia_ref"] == "LIA-SENTINEL-001"
     assert body["purpose"] == SYSTEM_PURPOSES["regional_watch"]
@@ -143,25 +142,73 @@ async def test_patch_updates_profile_and_config_and_resets_the_cursor(make_clien
 
 async def test_enabling_needs_a_registered_connector(make_client, session, monkeypatch):
     admin = await make_client("admin")
-    await admin.post("/api/v1/regional/sources", json=RSS)
-
-    resp = await admin.post("/api/v1/regional/sources/example_cert_rss/enable")
+    telegram = RSS | {"key": "example_tg", "connector": "telegram_web", "config": {"channel": "example_channel"}}
+    assert (await admin.post("/api/v1/regional/sources", json=telegram)).status_code == 201
+    resp = await admin.post("/api/v1/regional/sources/example_tg/enable")
     assert resp.status_code == 409 and resp.json()["error"]["code"] == "connector_unavailable"
 
-    class FakeRss:
-        key = "rss"
-
-        async def fetch(self, ctx):  # pragma: no cover - never run here
-            yield base.Batch()
-
-    base.load_plugins()
-    monkeypatch.setitem(base.CONNECTORS, "rss", FakeRss)
+    await admin.post("/api/v1/regional/sources", json=RSS)
     resp = await admin.post("/api/v1/regional/sources/example_cert_rss/enable")
     assert resp.status_code == 200 and resp.json()["enabled"] is True
     resp = await admin.post("/api/v1/regional/sources/example_cert_rss/disable")
     assert resp.status_code == 200 and resp.json()["enabled"] is False
     assert len(await audits(session, "regional.source.enable")) == 1
     assert len(await audits(session, "regional.source.disable")) == 1
+
+
+async def test_an_html_source_needs_its_selector_profile_before_enabling(make_client):
+    admin = await make_client("admin")
+    page = RSS | {"key": "example_cert_html", "connector": "html", "config": {"url": "https://cert.example/news/"}}
+    assert (await admin.post("/api/v1/regional/sources", json=page)).status_code == 201
+    resp = await admin.post("/api/v1/regional/sources/example_cert_html/enable")
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "config_incomplete"
+
+    profile = {
+        "url": "https://cert.example/news/",
+        "item_selector": "div.news-item",
+        "link_selector": "a",
+        "title_selector": "h3",
+    }
+    assert (
+        await admin.patch("/api/v1/regional/sources/example_cert_html", json={"config": profile})
+    ).status_code == 200
+    resp = await admin.post("/api/v1/regional/sources/example_cert_html/enable")
+    assert resp.status_code == 200 and resp.json()["enabled"] is True
+    resp = await admin.patch(
+        "/api/v1/regional/sources/example_cert_html", json={"config": {"url": "https://cert.example/news/"}}
+    )
+    assert resp.status_code == 422  # an enabled source keeps a complete profile
+
+    bad = profile | {"item_selector": "div[["}
+    resp = await admin.patch("/api/v1/regional/sources/example_cert_html", json={"config": bad})
+    assert resp.status_code == 422
+
+
+async def test_ransomwarelive_sources_are_keyed_and_locked_to_never_publish(make_client, session):
+    admin = await make_client("admin")
+    rl = {
+        "key": "rl_central_asia",
+        "name": "ransomware.live claims",
+        "connector": "ransomwarelive",
+        "config": {"countries": ["UZ", "KZ"]},
+        "reliability": "C",
+        "source_type": "aggregator",
+        "legal_ref": "LIA-REG-2026-09",
+        "country_focus": ["UZ", "KZ"],
+    }
+    resp = await admin.post("/api/v1/regional/sources", json=rl | {"publication_policy": "auto"})
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "publication_policy_locked"
+
+    resp = await admin.post("/api/v1/regional/sources", json=rl)
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["profile"]["publication_policy"] == "never"
+    assert body["requires_key"] is True and body["integration_name"] == "ransomwarelive"
+
+    resp = await admin.patch("/api/v1/regional/sources/rl_central_asia", json={"publication_policy": "review"})
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "publication_policy_locked"
+    resp = await admin.patch("/api/v1/regional/sources/rl_central_asia", json={"publication_policy": "never"})
+    assert resp.status_code == 200
 
 
 async def test_source_routes_follow_the_permission_matrix(make_client):
@@ -355,7 +402,7 @@ async def test_items_are_listed_masked_with_filters_and_keyset_pages(make_client
         await make_item(
             session, alpha, title=f"Alpha {i}", fetched_at=base_time + dt.timedelta(hours=i), countries=["UZ"]
         )
-    await make_item(session, beta, title="Beta", fetched_at=base_time, status="review", countries=["KZ"])
+    await make_item(session, beta, title="Beta", fetched_at=base_time, status="needs_review", countries=["KZ"])
     await session.commit()
     viewer = await make_client("viewer")
 
@@ -370,7 +417,9 @@ async def test_items_are_listed_masked_with_filters_and_keyset_pages(make_client
 
     by_source = (await viewer.get("/api/v1/regional/items?source=beta_rss")).json()["items"]
     assert [i["title"] for i in by_source] == ["Beta"] and by_source[0]["source_key"] == "beta_rss"
-    assert [i["title"] for i in (await viewer.get("/api/v1/regional/items?status=review")).json()["items"]] == ["Beta"]
+    assert [i["title"] for i in (await viewer.get("/api/v1/regional/items?status=needs_review")).json()["items"]] == [
+        "Beta"
+    ]
     assert len((await viewer.get("/api/v1/regional/items?country=UZ")).json()["items"]) == 5
     since = (base_time + dt.timedelta(hours=3)).isoformat().replace("+00:00", "Z")
     assert len((await viewer.get(f"/api/v1/regional/items?since={since}")).json()["items"]) == 2

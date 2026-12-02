@@ -22,6 +22,7 @@ from app.feeds.schemas import FeedOut, FeedRunOut, FeedUpdate, QueuedOut
 from app.feeds.status import configured_integrations, feed_status, has_key
 from app.models import FeedRun, FeedSource
 from app.models.intel import FEED_KEYS, SOURCE_KEY_PATTERN
+from app.regional.registry import ensure_runnable
 from app.security.deps import require
 from app.security.rbac import Principal
 
@@ -109,6 +110,8 @@ async def configure_feed(
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     if changes.get("enabled") and source.module != "intel" and not connector_available(source.connector):
         raise ApiError(409, "connector_unavailable", "This source's connector is not available in this release")
+    if changes.get("enabled") and source.module == "regional":
+        ensure_runnable(source.connector, dict(source.config or {}))
     before = {field: getattr(source, field) for field in changes}
     for field, value in changes.items():
         setattr(source, field, value)
