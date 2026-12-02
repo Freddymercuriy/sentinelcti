@@ -25,6 +25,15 @@ from app.models.intel import (
     Vulnerability,
     VulnerabilityMatch,
 )
+from app.models.regional import (
+    IpCountryRange,
+    RegionalDictionaryTerm,
+    RegionalItem,
+    RegionalItemTombstone,
+    RegionalSettings,
+    RegionalSourceCandidate,
+    RegionalSourceProfile,
+)
 
 register_ddl_events()
 
@@ -46,9 +55,16 @@ __all__ = [
     "Integration",
     "Ioc",
     "IocSighting",
+    "IpCountryRange",
     "Notification",
     "NotificationChannel",
     "ProcessingRecord",
+    "RegionalDictionaryTerm",
+    "RegionalItem",
+    "RegionalItemTombstone",
+    "RegionalSettings",
+    "RegionalSourceCandidate",
+    "RegionalSourceProfile",
     "Report",
     "ReportDefinition",
     "RetentionPolicy",

@@ -75,6 +75,8 @@ DATA_CLASSES = (
     "processing_records",
     "audit_log",
     "event_outbox",
+    "regional_items",
+    "regional_tombstones",
 )
 OUTBOX_STATUSES = ("pending", "done", "parked")
 

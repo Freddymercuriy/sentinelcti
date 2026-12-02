@@ -103,3 +103,43 @@ def report(
         language=language,
         **kw,
     )
+
+
+def sha(value: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+async def make_item(session: AsyncSession, source: FeedSource | None = None, **kw: Any) -> Any:
+    """A stored (already masked) regional item."""
+    from app.models import RegionalItem
+
+    if source is None:
+        source = await session.scalar(select(FeedSource).where(FeedSource.key == "example_rss"))
+        if source is None:
+            source = await make_regional_source(session)
+    record_id = kw.pop("processing_record_id", None)
+    if record_id is None:
+        record = await make_processing_record(
+            session, check_type="regional_watch", subject_ref=source.key, purpose=REGIONAL_PURPOSE
+        )
+        record_id = record.id
+    marker = uuid.uuid4().hex
+    values: dict[str, Any] = {
+        "source_id": source.id,
+        "external_id": f"ext-{marker[:8]}",
+        "canonical_url": f"https://news.example/{marker[:8]}",
+        "url_sha256": sha(f"https://news.example/{marker[:8]}"),
+        "title": "Masked title",
+        "snippet": "Masked snippet",
+        "content_sha256": sha(marker),
+        "processing_record_id": record_id,
+        "fetched_at": utcnow(),
+        "retention_until": utcnow() + dt.timedelta(days=180),
+    }
+    values.update(kw)
+    item = RegionalItem(**values)
+    session.add(item)
+    await session.flush()
+    return item
