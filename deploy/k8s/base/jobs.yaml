@@ -1,0 +1,176 @@
+# Deploy-time jobs. Job pod templates are immutable: with Argo CD they run as sync hooks (annotations below);
+# with plain kubectl, delete the previous Job before applying a new image (`kubectl delete job -l
+# app.kubernetes.io/component in (migrate,bootstrap)`).
+#
+#   migrate    alembic upgrade head (as the schema owner, SENTINEL_MIGRATIONS_DATABASE_URL) + idempotent seed
+#   bootstrap  load third-party API keys from Secret sentinel-integration-keys into Vault-encrypted integration
+#              secrets (python -m app.cli load-secrets), then queue the initial MITRE ATT&CK sync so the
+#              catalogue is not empty until the weekly run
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: migrate
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinelcti
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: sentinel-jobs
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: sentinelcti-backend
+          imagePullPolicy: IfNotPresent
+          # Both steps run as the schema owner: the seed writes audit_chain_head, which the app role may not modify.
+          args:
+            - sh
+            - -c
+            - alembic upgrade head && SENTINEL_DATABASE_URL="$SENTINEL_MIGRATIONS_DATABASE_URL" python -m app.cli seed
+          envFrom:
+            - configMapRef:
+                name: sentinel-config
+            - secretRef:
+                name: sentinel-app-secrets
+            - secretRef:
+                name: sentinel-migrate-secrets
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: vault
+                  expirationSeconds: 3600
+                  path: token
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bootstrap
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: bootstrap
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinelcti
+        app.kubernetes.io/component: bootstrap
+    spec:
+      restartPolicy: Never
+      serviceAccountName: sentinel-jobs
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: sentinelcti-backend
+          imagePullPolicy: IfNotPresent
+          args:
+            - sh
+            - -c
+            - >-
+              python -m app.cli load-secrets &&
+              celery --app=app.workers.celery_app call sentinel.feeds.attack_sync --queue=feeds
+          envFrom:
+            - configMapRef:
+                name: sentinel-config
+            - secretRef:
+                name: sentinel-app-secrets
+            # NVD_API_KEY, ABUSECH_AUTH_KEY, OTX_API_KEY, HIBP_API_KEY, MISP_API_KEY, MISP_BASE_URL (all optional)
+            - secretRef:
+                name: sentinel-integration-keys
+                optional: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: vault
+                  expirationSeconds: 3600
+                  path: token

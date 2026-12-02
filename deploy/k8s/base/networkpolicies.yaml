@@ -1,0 +1,210 @@
+# Default deny (ingress and egress) for every pod in the namespace, then explicit allows (ARCHITECTURE §4.5).
+#
+#   DNS                     all pods -> kube-dns
+#   ingress controller      -> web:3000, api:8000
+#   web                     -> api:8000
+#   api/worker/beat/jobs    -> postgres:5432, redis:6379, opensearch:9200, vault:8200
+#   worker, api             -> egress proxy:3128 only (all third-party HTTP(S); api: the external IdP)
+#   worker                  -> SMTP relay and SIEM syslog/HEC, per destination (TM-21; not proxyable)
+#
+# Data-store selectors below match in-cluster pods labelled sentinelcti.io/datastore=<name> in any namespace
+# (the dev overlay runs them in this namespace). The prod overlay replaces them with ipBlocks for managed
+# services. Destination CIDRs from 192.0.2.0/24 (RFC 5737 documentation range) are placeholders.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: web
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: web
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-egress-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: web
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: api
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-egress-datastores
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [api, worker, beat, migrate, bootstrap]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              sentinelcti.io/datastore: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              sentinelcti.io/datastore: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              sentinelcti.io/datastore: opensearch
+      ports:
+        - protocol: TCP
+          port: 9200
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              sentinelcti.io/datastore: vault
+      ports:
+        - protocol: TCP
+          port: 8200
+---
+# All third-party HTTP(S) (NVD, CISA, abuse.ch, OTX, HIBP, GitHub ATT&CK bundle, Slack, webhooks, MISP, HEC over
+# HTTPS) leaves through the FQDN-allowlisting egress proxy. The api uses it for the external IdP (HTTPS_PROXY).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-proxy
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [api, worker, bootstrap]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: egress-proxy
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: egress-proxy
+      ports:
+        - protocol: TCP
+          port: 3128
+---
+# TM-21: SMTP and syslog cannot traverse an HTTP proxy. Allow them per destination only (replace the
+# placeholder CIDRs with the SMTP relay and the SIEM collector in each overlay; keep them /32 where possible).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker-egress-smtp-syslog
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: worker
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.25/32 # SMTP relay (placeholder)
+      ports:
+        - protocol: TCP
+          port: 587
+        - protocol: TCP
+          port: 465
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.114/32 # SIEM collector (placeholder): syslog CEF over TCP/TLS/UDP
+      ports:
+        - protocol: TCP
+          port: 6514
+        - protocol: TCP
+          port: 514
+        - protocol: UDP
+          port: 514

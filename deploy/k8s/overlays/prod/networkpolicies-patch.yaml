@@ -1,0 +1,32 @@
+# Managed data stores live outside the cluster: replace the in-cluster selectors with their address ranges.
+# SMTP relay and SIEM collector addresses for TM-21 (placeholders, RFC 5737).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-egress-datastores
+spec:
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.10/32 # managed PostgreSQL
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.20/32 # managed Redis
+      ports:
+        - protocol: TCP
+          port: 6379
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.32/28 # OpenSearch cluster
+      ports:
+        - protocol: TCP
+          port: 9200
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.48/28 # Vault HA cluster
+      ports:
+        - protocol: TCP
+          port: 8200

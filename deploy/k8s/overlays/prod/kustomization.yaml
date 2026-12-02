@@ -1,0 +1,62 @@
+# Production overlay. Secrets come from Vault KV through External Secrets Operator (externalsecrets.yaml);
+# the app authenticates to Vault with its projected ServiceAccount token (Kubernetes auth, role sentinel-app).
+# Data stores are managed services reached by IP range (networkpolicies-patch.yaml). Replace every
+# *.example.com host, 192.0.2.0/24 / 198.51.100.0/24 CIDR and sha256:000... digest before use.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentinelcti
+resources:
+  - ../../base
+  - externalsecrets.yaml
+configMapGenerator:
+  - name: sentinel-config
+    behavior: merge
+    literals:
+      # The app refuses to start in production with insecure settings (crypto local, non-__Host- cookie, http).
+      - SENTINEL_ENVIRONMENT=production
+      - SENTINEL_PUBLIC_BASE_URL=https://sentinel.example.com
+      - SENTINEL_ALLOWED_ORIGINS=["https://sentinel.example.com"]
+      - SENTINEL_SESSION_COOKIE_NAME=__Host-sentinel_session
+      - SENTINEL_SESSION_COOKIE_SECURE=true
+      - SENTINEL_OIDC_ISSUER=https://idp.example.com/realms/sentinel
+      - SENTINEL_CRYPTO_PROVIDER=vault
+      - SENTINEL_VAULT_ADDR=https://vault.example.com:8200
+      - SENTINEL_VAULT_K8S_ROLE=sentinel-app
+      - SENTINEL_OPENSEARCH_URL=https://opensearch.example.com:9200
+      - SENTINEL_OPENSEARCH_VERIFY_TLS=true
+      - SENTINEL_SMTP_HOST=smtp-relay.example.com
+      - SENTINEL_SMTP_PORT=587
+      - SENTINEL_SMTP_STARTTLS=true
+      - SENTINEL_SMTP_FROM=sentinel@example.com
+      # Feed/channel HTTP via the FQDN-allowlisting egress proxy (app.core.http.outbound_client).
+      - SENTINEL_OUTBOUND_PROXY_URL=http://egress-proxy.egress-proxy.svc.cluster.local:3128
+      # Other httpx clients (OIDC discovery/JWKS/token to the external IdP) honour the standard variables;
+      # in-cluster and managed-service hosts bypass the proxy.
+      - HTTPS_PROXY=http://egress-proxy.egress-proxy.svc.cluster.local:3128
+      - HTTP_PROXY=http://egress-proxy.egress-proxy.svc.cluster.local:3128
+      - NO_PROXY=localhost,127.0.0.1,.svc,.cluster.local,vault.example.com,opensearch.example.com
+      # Pod CIDR of the ingress controller (placeholder); uvicorn trusts X-Forwarded-For only from it.
+      - FORWARDED_ALLOW_IPS=10.0.0.0/16
+images:
+  - name: registry.example.com/sentinelcti/backend
+    newName: registry.example.com/sentinelcti/backend
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: registry.example.com/sentinelcti/web
+    newName: registry.example.com/sentinelcti/web
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+patches:
+  - target:
+      kind: Deployment
+      name: (api|web|worker)
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 3
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: (api|web|worker)
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+  - path: networkpolicies-patch.yaml

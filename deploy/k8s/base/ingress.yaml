@@ -1,0 +1,39 @@
+# TLS 1.2+ and HSTS come from the ingress-nginx controller defaults; the host and certificate are set per overlay.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinelcti
+  labels:
+    app.kubernetes.io/name: sentinelcti
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: 1m
+    nginx.ingress.kubernetes.io/limit-rps: "30"
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: "5"
+    # Server-sent events (/api/v1/stream) need long reads.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - sentinel.example.com
+      secretName: sentinelcti-tls
+  rules:
+    - host: sentinel.example.com
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  name: http

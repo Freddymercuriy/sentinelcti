@@ -1,0 +1,125 @@
+# Celery worker for every queue. Scale per queue by copying this Deployment with a narrower -Q list.
+# Outbound HTTP(S) goes through the egress proxy only (SENTINEL_OUTBOUND_PROXY_URL, NetworkPolicy
+# worker-egress-proxy); SMTP and syslog cannot be proxied and get explicit per-destination rules (TM-21).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelcti
+      app.kubernetes.io/component: worker
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinelcti
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: sentinel-worker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # acks_late + reject_on_worker_lost: unfinished tasks are redelivered; give running tasks time to end.
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: worker
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentinelcti
+              app.kubernetes.io/component: worker
+      containers:
+        - name: worker
+          image: sentinelcti-backend
+          imagePullPolicy: IfNotPresent
+          args:
+            - celery
+            - --app=app.workers.celery_app
+            - worker
+            - --queues=default,feeds,alerts,notify,reports,maintenance
+            - --hostname=worker@%h
+            - --concurrency=2
+            - --loglevel=INFO
+          envFrom:
+            - configMapRef:
+                name: sentinel-config
+            - secretRef:
+                name: sentinel-app-secrets
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          # The weekly ATT&CK sync peaks at ~280 MB while parsing the 50 MB bundle, on top of the worker
+          # baseline (~150 MB per process with 2 prefork children).
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 1536Mi
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - celery --app=app.workers.celery_app inspect ping --destination="worker@$(hostname)" --timeout=10
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            timeoutSeconds: 30
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: reports
+              mountPath: /data/reports
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi
+        - name: reports
+          persistentVolumeClaim:
+            claimName: sentinel-reports
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: vault
+                  expirationSeconds: 3600
+                  path: token

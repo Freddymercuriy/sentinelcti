@@ -1,0 +1,162 @@
+# Dev-only Vault in dev mode (in-memory, unsealed, root token from Secret sentinel-datastore-secrets) plus the
+# one-shot init Job: Transit engine, derived keys sentinel-integrations / sentinel-pii, policy sentinel-app and
+# the app token SENTINEL_VAULT_APP_TOKEN (same steps as deploy/vault/init.sh in compose). Prod uses an HA Vault
+# with Kubernetes auth instead (deploy/vault/k8s-auth.sh).
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault
+  labels:
+    sentinelcti.io/datastore: vault
+spec:
+  selector:
+    sentinelcti.io/datastore: vault
+  ports:
+    - name: http
+      port: 8200
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault
+  labels:
+    sentinelcti.io/datastore: vault
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      sentinelcti.io/datastore: vault
+  template:
+    metadata:
+      labels:
+        sentinelcti.io/datastore: vault
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vault
+          image: hashicorp/vault:2.2.2
+          args: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+          ports:
+            - name: http
+              containerPort: 8200
+          env:
+            - name: VAULT_DEV_ROOT_TOKEN_ID
+              valueFrom:
+                secretKeyRef: { name: sentinel-datastore-secrets, key: VAULT_DEV_ROOT_TOKEN }
+            - name: SKIP_SETCAP
+              value: "true"
+            - name: HOME
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          readinessProbe:
+            httpGet:
+              path: /v1/sys/health
+              port: http
+            periodSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: file
+              mountPath: /vault/file
+            - name: logs
+              mountPath: /vault/logs
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: file
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vault-init
+  labels:
+    app.kubernetes.io/name: sentinelcti
+    app.kubernetes.io/component: vault-init
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinelcti
+        app.kubernetes.io/component: vault-init
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vault-init
+          image: hashicorp/vault:2.2.2
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              until vault status >/dev/null 2>&1; do sleep 2; done
+              vault secrets list -format=json | grep -q '"transit/"' || vault secrets enable -path=transit transit
+              for key in sentinel-integrations sentinel-pii; do
+                vault read "transit/keys/$key" >/dev/null 2>&1 ||
+                  vault write -f "transit/keys/$key" type=aes256-gcm96 derived=true exportable=false
+              done
+              vault policy write sentinel-app - <<'HCL'
+              path "transit/encrypt/sentinel-integrations" { capabilities = ["update"] }
+              path "transit/decrypt/sentinel-integrations" { capabilities = ["update"] }
+              path "transit/rewrap/sentinel-integrations"  { capabilities = ["update"] }
+              path "transit/encrypt/sentinel-pii" { capabilities = ["update"] }
+              path "transit/decrypt/sentinel-pii" { capabilities = ["update"] }
+              path "transit/rewrap/sentinel-pii"  { capabilities = ["update"] }
+              HCL
+              vault token lookup "$SENTINEL_VAULT_APP_TOKEN" >/dev/null 2>&1 ||
+                vault token create -id="$SENTINEL_VAULT_APP_TOKEN" -policy=sentinel-app -orphan -ttl=768h >/dev/null
+              echo "vault-init done"
+          env:
+            - name: VAULT_ADDR
+              value: http://vault:8200
+            - name: HOME
+              value: /tmp
+            - name: VAULT_TOKEN
+              valueFrom:
+                secretKeyRef: { name: sentinel-datastore-secrets, key: VAULT_DEV_ROOT_TOKEN }
+            - name: SENTINEL_VAULT_APP_TOKEN
+              valueFrom:
+                secretKeyRef: { name: sentinel-datastore-secrets, key: SENTINEL_VAULT_APP_TOKEN }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
