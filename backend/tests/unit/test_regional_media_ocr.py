@@ -1,11 +1,13 @@
 """Real Tesseract OCR (marker ``ocr``): skipped when the ``tesseract`` binary or one of the seven language packs is
-missing (the media-worker image has them; CI runs this file in the ``backend-ocr`` job).
+missing (the media-worker image has them; CI runs this file in the ``backend-ocr`` job). With
+``SENTINEL_REQUIRE_OCR=1`` (set in that job) nothing is skipped: a missing binary or pack fails the tests.
 
     cd backend && uv run pytest tests/unit/test_regional_media_ocr.py -m ocr -p no:cacheprovider
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 
@@ -24,11 +26,21 @@ def _languages() -> set[str]:
     if exe is None:
         return set()
     listed = subprocess.run([exe, "--list-langs"], capture_output=True, text=True, timeout=30, check=False)  # noqa: S603
-    return {line.strip() for line in listed.stdout.splitlines()[1:]}
+    # one language per line after a header line with spaces; read both streams (older builds print to stderr)
+    return {line.strip() for line in (listed.stdout + "\n" + listed.stderr).splitlines() if line.strip().isidentifier()}
 
 
 MISSING = set(LANGS.split("+")) - _languages()
-needs_tesseract = pytest.mark.skipif(bool(MISSING), reason=f"tesseract or language data missing: {sorted(MISSING)}")
+REQUIRED = os.environ.get("SENTINEL_REQUIRE_OCR") == "1"
+needs_tesseract = pytest.mark.skipif(
+    bool(MISSING) and not REQUIRED, reason=f"tesseract or language data missing: {sorted(MISSING)}"
+)
+
+
+def test_the_ocr_environment_is_complete_when_required():
+    if not REQUIRED:
+        pytest.skip("SENTINEL_REQUIRE_OCR is not set")
+    assert shutil.which("tesseract") is not None and MISSING == set()
 
 
 @needs_tesseract

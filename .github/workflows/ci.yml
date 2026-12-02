@@ -105,6 +105,8 @@ jobs:
       - name: Install dependencies (locked)
         run: uv sync --frozen
       - name: pytest -m ocr
+        env:
+          SENTINEL_REQUIRE_OCR: "1" # a missing binary or pack fails instead of skipping
         run: uv run pytest tests/unit/test_regional_media_ocr.py -m ocr -q -p no:cacheprovider
 
   web:
