@@ -14,6 +14,13 @@
                                in; phone, code and 2FA password are read with getpass and never shown or stored;
                                only the session is stored (Vault-encrypted integration telegram_session)
   telegram-logout              log the reader session out on Telegram and delete the stored session
+  regional-smoke --confirm yes send ONE test post to the regional feed channel (Telegram); owner consent only
+                               (`make regional-smoke CONFIRM=yes`). Checks the bot can post first.
+
+``load-secrets`` also reads ``TELEGRAM_BOT_TOKEN`` and ``TELEGRAM_CHANNEL_ID`` (both or neither): it creates or
+updates the **disabled** ``telegram`` notification channel ``FEED_CHANNEL_NAME`` (``regional_feed = true``) with the
+token encrypted as the channel secret (Vault Transit). It never contacts Telegram; an admin enables the channel in
+the UI, which runs the Bot API checks (getMe, getChat, getChatMember).
 
 Recognised variables for ``load-secrets``: see ``SECRET_ENV_VARS`` / ``CONFIG_ENV_VARS``.
 """
@@ -27,6 +34,7 @@ import os
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from app import db
 
@@ -44,6 +52,8 @@ CONFIG_ENV_VARS: dict[str, tuple[str, str]] = {
 }
 # integration name -> (kind, variables): secrets made of several variables, stored together as one encrypted value
 # (Telegram: api_id and api_hash from my.telegram.org; both are kept out of plaintext config)
+FEED_CHANNEL_NAME = "Telegram regional feed"
+FEED_CHANNEL_ENV = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHANNEL_ID")
 COMPOSITE_SECRET_ENV_VARS: dict[str, tuple[str, tuple[str, ...]]] = {
     "telegram_mtproto": ("telegram_mtproto", ("TELEGRAM_API_ID", "TELEGRAM_API_HASH")),
 }
@@ -143,8 +153,118 @@ async def load_secrets(env: Mapping[str, str]) -> dict[str, str]:
                 },
             )
             results[name] = "set"
+        results["telegram_channel"] = await _load_feed_channel(session, env)
         await session.commit()
     return results
+
+
+async def _load_feed_channel(session: Any, env: Mapping[str, str]) -> str:
+    """Create/update the disabled regional feed channel from ``TELEGRAM_BOT_TOKEN``/``TELEGRAM_CHANNEL_ID``.
+
+    Local checks only (token format, chat id format); no request goes to Telegram. A changed token or chat id
+    disables an enabled channel again, so the admin re-enables it through the UI and its Bot API checks.
+    """
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.core import audit, crypto
+    from app.models import NotificationChannel
+    from app.outputs.channels import ChannelConfigError
+    from app.outputs.channels.base import parse_config
+    from app.outputs.channels.telegram import TelegramChannel, TelegramConfig
+    from app.outputs.delivery import channel_context
+
+    token, chat_id = ((env.get(v) or "").strip() for v in FEED_CHANNEL_ENV)
+    if not token and not chat_id:
+        return "skipped"
+    if not (token and chat_id):
+        return "error:incomplete"
+    try:
+        TelegramChannel.check_secret(token)
+        config = parse_config(TelegramConfig, {"chat_id": chat_id, "regional_feed": True}).model_dump()
+    except ChannelConfigError:
+        return "error:invalid_value"
+    channel = await session.scalar(select(NotificationChannel).where(NotificationChannel.name == FEED_CHANNEL_NAME))
+    created = channel is None
+    if channel is None:
+        channel = NotificationChannel(
+            id=uuid.uuid4(), type="telegram", name=FEED_CHANNEL_NAME, enabled=False, min_severity="high", config={}
+        )
+        session.add(channel)
+    elif channel.type != "telegram":
+        return "error:kind_mismatch"
+    else:
+        current = (
+            await crypto.decrypt_secret(channel.secret_ciphertext, context=channel_context(channel.id))
+            if channel.secret_ciphertext
+            else None
+        )
+        if current == token and (channel.config or {}) == config:
+            return "unchanged"
+    channel.config = config
+    channel.enabled = False if not created else channel.enabled
+    channel.secret_ciphertext = await crypto.encrypt_secret(token, context=channel_context(channel.id))
+    channel.secret_fingerprint = crypto.secret_fingerprint(token)
+    await session.flush()
+    await audit.record(
+        session,
+        action="channel.create" if created else "channel.update",
+        actor_type="system",
+        actor_id="cli:load-secrets",
+        actor_display="CLI load-secrets",
+        target_type="channel",
+        target_id=str(channel.id),
+        details={
+            "type": "telegram",
+            "name": FEED_CHANNEL_NAME,
+            "enabled": channel.enabled,
+            "config": {"chat_id": config["chat_id"], "regional_feed": True},
+            "secret_changed": True,
+            "source": "environment",
+        },
+    )
+    return "set"
+
+
+SMOKE_TEXT = (
+    "🧪 <b>SentinelCTI</b>: test post (make regional-smoke). Publishing is configured; this message can be deleted."
+)
+
+
+async def regional_smoke(confirm: str | None) -> tuple[int, str]:
+    """Send ONE test post to the regional feed channel. Needs ``confirm == "yes"`` (owner consent)."""
+    if confirm != "yes":
+        return 2, "refused: sends a real message to the Telegram channel; run with --confirm yes (CONFIRM=yes)"
+    from sqlalchemy import select
+
+    from app.models import NotificationChannel
+    from app.outputs.channels import DeliveryError
+    from app.outputs.channels.base import ChannelConfigError
+    from app.outputs.channels.telegram import TelegramChannel, check_bot_can_post
+    from app.outputs.delivery import channel_secret
+
+    async with db.get_sessionmaker()() as session:
+        channels = (
+            await session.execute(
+                select(NotificationChannel)
+                .where(NotificationChannel.type == "telegram")
+                .order_by(NotificationChannel.created_at)
+            )
+        ).scalars()
+        channel = next((c for c in channels if (c.config or {}).get("regional_feed") is True), None)
+        if channel is None or not channel.secret_ciphertext:
+            return 1, "no telegram channel with regional_feed=true and a bot token (run make load-secrets first)"
+        token = await channel_secret(channel)
+        config = dict(channel.config or {})
+    if token is None:  # pragma: no cover - checked above
+        return 1, "the channel has no bot token"
+    try:
+        info = await check_bot_can_post(token, str(config.get("chat_id")))
+        message_id = await TelegramChannel(config, token).send_text(SMOKE_TEXT)
+    except (ChannelConfigError, DeliveryError) as exc:
+        return 1, f"smoke test failed: {exc}"
+    return 0, f"sent test post {message_id} to {info.get('chat_title') or config.get('chat_id')}"
 
 
 async def _seed(args: argparse.Namespace) -> int:
@@ -204,6 +324,12 @@ async def _telegram_login(args: argparse.Namespace) -> int:
     return await login()
 
 
+async def _regional_smoke(args: argparse.Namespace) -> int:
+    code, message = await regional_smoke(args.confirm)
+    print(message)
+    return code
+
+
 async def _telegram_logout(args: argparse.Namespace) -> int:
     from app.regional.telegram.login import logout
 
@@ -219,6 +345,7 @@ COMMANDS = {
     "load-secrets": _load_secrets,
     "telegram-login": _telegram_login,
     "telegram-logout": _telegram_logout,
+    "regional-smoke": _regional_smoke,
 }
 
 
@@ -226,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     parser.add_argument("command", choices=sorted(COMMANDS))
     parser.add_argument("--env-file", help="load-secrets: read variables from this .env file as well")
+    parser.add_argument("--confirm", help="regional-smoke: must be 'yes' (sends a real Telegram message)")
     args = parser.parse_args(argv)
 
     async def run() -> int:

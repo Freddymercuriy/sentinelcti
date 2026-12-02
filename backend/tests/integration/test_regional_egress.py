@@ -43,3 +43,15 @@ async def test_the_cli_prints_one_host_per_line(session, capsys):
     assert await cli.COMMANDS["egress-allowlist"](argparse.Namespace()) == 0  # main() wraps it in asyncio.run
 
     assert capsys.readouterr().out.splitlines() == ["cert.example"]
+
+
+async def test_the_bot_api_host_is_listed_only_with_an_enabled_telegram_channel(session):
+    from app.models import NotificationChannel
+
+    channel = NotificationChannel(type="telegram", name="Feed", enabled=False, config={"chat_id": "@example_channel"})
+    session.add(channel)
+    await session.flush()
+    assert "api.telegram.org" not in await egress_hosts(session)
+    channel.enabled = True
+    await session.flush()
+    assert "api.telegram.org" in await egress_hosts(session)
