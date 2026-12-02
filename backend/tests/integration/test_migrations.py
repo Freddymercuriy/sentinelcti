@@ -269,3 +269,35 @@ async def test_0004_adds_telegram_integrations_and_downgrades_cleanly(migrated_d
         _alembic(url, "upgrade", "head")
     finally:
         await engine.dispose()
+
+
+async def test_0005_downgrade_removes_telegram_channels_and_the_publication_log(migrated_database):
+    url, _ = migrated_database
+    _alembic(url, "upgrade", "head")
+    engine = create_async_engine(url)
+    channel_id = uuid.uuid4()
+    try:
+        async with engine.begin() as conn:
+            assert await conn.scalar(text("SELECT publishing FROM regional_settings WHERE id = 1")) in (
+                None,
+                {"enabled": False},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO notification_channels (id, type, name, config) VALUES "
+                    "(:id, 'telegram', 'Feed', '{\"chat_id\": \"@example_channel\"}'::jsonb), "
+                    "(gen_random_uuid(), 'slack', 'Slack', '{}'::jsonb)"
+                ),
+                {"id": channel_id},
+            )
+            await conn.execute(
+                text("INSERT INTO regional_publications (id, channel_id, kind) VALUES (gen_random_uuid(), :c, 'post')"),
+                {"c": channel_id},
+            )
+        _alembic(url, "downgrade", "0004")
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT to_regclass('public.regional_publications')")) is None
+            assert (await conn.execute(text("SELECT type FROM notification_channels"))).scalars().all() == ["slack"]
+        _alembic(url, "upgrade", "head")
+    finally:
+        await engine.dispose()

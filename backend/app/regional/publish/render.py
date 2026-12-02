@@ -24,7 +24,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from app.outputs.channels.telegram import MAX_TEXT, SEVERITY_EMOJI, clip, escape_html, text_length, visible_length
+from app.outputs.channels.telegram import (
+    MAX_TEXT,
+    SEVERITY_EMOJI,
+    clip,
+    escape_html,
+    text_length,
+    visible_length,
+    visible_text,
+)
 from app.regional.pipeline.summary import CATEGORY_UZ, COUNTRY_UZ, SEVERITY_UZ, template_summary
 
 SECTOR_UZ = {  # review
@@ -258,4 +266,5 @@ __all__ = [
     "render_post",
     "safe_source_url",
     "text_length",
+    "visible_text",
 ]

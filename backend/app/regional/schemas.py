@@ -394,6 +394,77 @@ class IncidentReview(_Body):
     note: Note | None = None
 
 
+# --------------------------------------------------------------------------- publication (stage 3)
+
+PublishDecision = Literal["auto", "auto_labeled", "review", "never"]
+PublicationKind = Literal["post", "update", "digest"]
+PublicationStatus = Literal["pending", "sent", "retrying", "failed", "dead"]
+SummaryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=1200)]
+
+
+class ReviewItemOut(IncidentOut):
+    """An incident waiting in the publication review queue, with a plain-text preview of the post."""
+
+    publish_decision: str | None
+    publish_review: str | None
+    pending_kind: Literal["post", "update"]
+    claimed_victim: str | None  # masked; the queue is for regional:review principals
+    victim_may_be_named: bool  # victim_disclosure = named would show the organization (A-B or >= 2 families)
+    preview: str
+
+
+class PublishApprove(_Body):
+    note: Note | None = None
+    victim_disclosure: Literal["named", "sector_only"] | None = None
+
+
+class PublishReject(_Body):
+    note: Note | None = None
+
+
+class SummaryEdit(_Body):
+    summary_uz: SummaryText
+
+    @field_validator("summary_uz")
+    @classmethod
+    def _printable(cls, value: str) -> str:
+        if any(ord(ch) < 32 and ch not in "\n" for ch in value):
+            raise ValueError("summary_uz must not contain control characters")
+        return value
+
+
+class PublishDecisionOut(BaseModel):
+    incident_id: uuid.UUID
+    publish_decision: str
+    publish_review: str | None
+    victim_disclosure: str
+    summary_uz: str | None
+    summary_source: str | None
+    publishing_enabled: bool
+    scheduled: Literal["post", "digest", "held", "none"]  # held: publishing is off; none: rejected / never
+
+
+class PublicationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    incident_id: uuid.UUID | None
+    channel_id: uuid.UUID | None
+    channel_name: str | None = None
+    kind: str
+    status: str
+    decision: str | None
+    attempts: int
+    next_attempt_at: dt.datetime | None
+    sent_at: dt.datetime | None
+    telegram_message_id: int | None
+    reply_to_message_id: int | None
+    last_error: str | None
+    digest_date: dt.date | None
+    incident_count: int = 0
+    created_at: dt.datetime
+
+
 class LlmUsageOut(BaseModel):
     calls: int
     prompt_tokens: int
@@ -487,12 +558,24 @@ class LlmSettingsOut(BaseModel):
     max_daily_calls: int = 500
 
 
+class PublishingOut(BaseModel):
+    enabled: bool
+    enabled_at: dt.datetime | None = None
+
+
+class PublishingIn(_Body):
+    """``PUT /regional/settings/publishing``: the publishing switch (off by default; audited)."""
+
+    enabled: bool
+
+
 class SettingsOut(BaseModel):
     publication_policy_by_reliability: dict[str, str]
     thresholds: dict[str, Any]
     digest: dict[str, Any]
     global_critical_enabled: bool
     llm: LlmSettingsOut
+    publishing: PublishingOut = PublishingOut(enabled=False)
     updated_by: uuid.UUID | None
     updated_at: dt.datetime
 

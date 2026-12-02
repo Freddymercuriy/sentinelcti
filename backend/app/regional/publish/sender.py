@@ -149,10 +149,16 @@ def decision_for(incident: RegionalIncident, facts: IncidentFacts, by_reliabilit
 
 
 def confirmed(incident: RegionalIncident, facts: IncidentFacts) -> bool:
-    """Only incidents an analyst or the pipeline confirmed as relevant (borderline-only incidents wait)."""
+    """Only incidents an analyst or the pipeline confirmed as relevant (borderline-only incidents wait); an analyst
+    approving the publication confirms it too."""
     if incident.review_status == "irrelevant":
         return False
-    return incident.review_status == "relevant" or incident.global_critical or facts.relevant_items > 0
+    return (
+        incident.review_status == "relevant"
+        or incident.publish_review == "approved"
+        or incident.global_critical
+        or facts.relevant_items > 0
+    )
 
 
 def publishable(incident: RegionalIncident, facts: IncidentFacts, decision: str) -> bool:
@@ -286,9 +292,7 @@ async def evaluate(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
         if (
             decision == "review"
             and incident.publish_review == "approved"
-            and any(
-                p is not None and significant_change(p.snapshot or {}, incident) for p in by_incident[incident.id]
-            )
+            and any(p is not None and significant_change(p.snapshot or {}, incident) for p in by_incident[incident.id])
         ):
             values["publish_review"] = None  # an update of a reviewed incident needs a new review
             counts["reopened"] += 1
