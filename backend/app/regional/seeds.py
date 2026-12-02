@@ -9,8 +9,9 @@ Candidates: only the URLs verified on 2026-12-02, all ``proposed``; an admin app
 
 Dictionary weights: an unambiguous country name, capital or domain reaches the default ``region_min_score`` (40) on its
 own; other cities, demonyms, companies 25-35; ambiguous words (``Click``, ``Humo``, ``Beeline``, ``Mary``, ``Osh``)
-5-15, so alone they never pass. Spellings marked ``# review`` are best effort and should be checked by a native
-speaker.
+5-15, so alone they never pass. ``keyword`` terms (stage 2) carry an incident ``category`` for the rules classifier
+and never count toward the region score; distinctive words weigh 30, generic ones (``fraud``, ``exploit``) 15.
+Spellings marked ``# review`` are best effort and should be checked by a native speaker.
 """
 
 from __future__ import annotations
@@ -113,6 +114,7 @@ class TermSeed:
     sector: str | None = None
     aliases: tuple[str, ...] = field(default_factory=tuple)
     source_ref: str | None = None
+    category: str | None = None
 
 
 def _terms(kind: str, country: str | None, weight: int, *forms: tuple[str, str | None], **kw: Any) -> list[TermSeed]:
@@ -269,7 +271,54 @@ ACTOR_TERMS = [
     TermSeed("campaign", "Qwizzserial", None, 40, source_ref="https://www.group-ib.com/blog/rise-of-qwizzserial/"),
 ]  # fmt: skip
 
-DICTIONARY_SEEDS: tuple[TermSeed, ...] = (*COUNTRY_TERMS, *CITY_TERMS, *TLD_TERMS, *ORG_TERMS, *ACTOR_TERMS)
+
+def _kw(category: str, weight: int, *forms: tuple[str, str]) -> list[TermSeed]:
+    """Keyword terms of one category: (value, lang) pairs; lang ``uz`` with a Cyrillic value is Uzbek Cyrillic."""
+    return [
+        TermSeed("keyword", value, None, weight, lang=lang, script=detect_script(value), category=category)
+        for value, lang in forms
+    ]
+
+
+# Category hints in en, ru, uz (Latin and Cyrillic), kk, ky and tg. Terms of 5+ characters match inflections, so
+# stems are used where a language inflects (``утечк`` -> утечка/утечки). Cyrillic and Latin spellings that fold to the
+# same form are stored once. Entries marked ``# review`` are best effort and should be checked by a native speaker.
+KEYWORD_TERMS = [
+    *_kw("ransomware", 30, ("ransomware", "en"), ("вымогател", "ru"), ("шифровальщик", "ru"),
+         ("shifrlovchi", "uz"), ("tovlamachi dastur", "uz"),  # review
+         ("шифрлаушы", "kk"), ("шифрлөөчү", "ky"), ("барномаи тамаъҷӯ", "tg")),  # review: kk, ky, tg
+    *_kw("data_leak", 30, ("data breach", "en"), ("data leak", "en"), ("leaked database", "en"),
+         ("утечк", "ru"), ("слив базы", "ru"), ("sizib chiq", "uz"), ("сизиб чиқ", "uz"),
+         ("деректер жылыстау", "kk"), ("маалымат агып", "ky"), ("ифшои маълумот", "tg")),  # review: kk, ky, tg
+    *_kw("phishing_fraud", 30, ("phishing", "en"), ("фишинг", "ru"), ("мошенни", "ru"), ("firibgar", "uz"),
+         ("фирибгар", "uz"), ("алаяқ", "kk"), ("алдамчы", "ky"), ("қаллоб", "tg")),  # review: ky, tg
+    *_kw("phishing_fraud", 15, ("fraud", "en"), ("scam", "en")),
+    *_kw("ddos_hacktivism", 30, ("DDoS", "en"), ("hacktivist", "en"), ("хактивист", "ru"),
+         ("xakerlar hujum", "uz")),  # review
+    *_kw("defacement", 30, ("defacement", "en"), ("defaced", "en"), ("дефейс", "ru"),
+         ("sayt buzib", "uz")),  # review
+    *_kw("apt_espionage", 30, ("espionage", "en"), ("cyberespionage", "en"), ("state-sponsored", "en"),
+         ("шпионаж", "ru"), ("josuslik", "uz"), ("жосуслик", "uz"), ("тыңшылық", "kk"), ("тыңчылык", "ky"),
+         ("ҷосусӣ", "tg")),  # review: kk, ky, tg
+    *_kw("malware_campaign", 25, ("malware", "en"), ("trojan", "en"), ("backdoor", "en"), ("infostealer", "en"),
+         ("botnet", "en"), ("вредонос", "ru"), ("троян", "ru"), ("бэкдор", "ru"), ("стилер", "ru"),
+         ("zararli dastur", "uz"), ("зарарли дастур", "uz"), ("зиянды бағдарлама", "kk"),
+         ("зыяндуу программа", "ky"), ("барномаи зараровар", "tg")),  # review: kk, ky, tg
+    *_kw("vulnerability", 30, ("vulnerability", "en"), ("zero-day", "en"), ("уязвимост", "ru"), ("zaiflik", "uz"),
+         ("заифлик", "uz"), ("осалдық", "kk"), ("аялуулук", "ky"), ("осебпазир", "tg")),  # review: ky, tg
+    *_kw("vulnerability", 15, ("exploit", "en"), ("эксплойт", "ru")),
+    *_kw("access_sale", 30, ("initial access", "en"), ("access broker", "en"), ("selling access", "en"),
+         ("продажа доступа", "ru"), ("брокер доступа", "ru"), ("kirish huquqini sot", "uz")),  # review: uz
+]  # fmt: skip
+
+DICTIONARY_SEEDS: tuple[TermSeed, ...] = (
+    *COUNTRY_TERMS,
+    *CITY_TERMS,
+    *TLD_TERMS,
+    *ORG_TERMS,
+    *ACTOR_TERMS,
+    *KEYWORD_TERMS,
+)
 
 
 def term_id(kind: str, normalized: str, country: str | None) -> uuid.UUID:
@@ -299,6 +348,7 @@ def seed_term_specs() -> list[TermSpec]:
             country=seed.country,
             weight=seed.weight,
             aliases=seed.aliases,
+            category=seed.category,
         )
         for seed, normalized in _unique_seeds()
     ]
@@ -356,6 +406,7 @@ async def apply(conn: AsyncConnection) -> None:
                     "aliases": list(seed.aliases),
                     "enabled": True,
                     "source_ref": seed.source_ref,
+                    "category": seed.category,
                 }
                 for seed, normalized in _unique_seeds()
             ]

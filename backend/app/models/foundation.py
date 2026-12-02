@@ -41,6 +41,7 @@ INTEGRATION_KINDS = (
     "twilio",
     "shodan",
     "censys",
+    "ransomwarelive",
 )
 LAWFUL_BASES = (
     "consent",
@@ -77,6 +78,8 @@ DATA_CLASSES = (
     "event_outbox",
     "regional_items",
     "regional_tombstones",
+    "regional_incidents",
+    "llm_cache",
 )
 OUTBOX_STATUSES = ("pending", "done", "parked")
 

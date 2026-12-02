@@ -8,6 +8,7 @@ All arithmetic lives in ``app.core.risk``; this module only maps event payloads 
 | ioc.asset_match/ioc.created | score_ioc_match(confidence, criticality / None, threat_types)           |
 | exposure.detected           | score_exposure(data_classes, is_stealer_log, criticality)               |
 | feed.failed                 | score_system_event(30)                                                  |
+| regional.asset_match        | score_regional_match(incident severity, is_claim, criticality)          |
 
 Only asset events (``ASSET_EVENT_TYPES``) are weighted by asset criticality; the others use the
 "no asset" factor. Payload values are read leniently (a CVSS of ``"9.8"`` is a number, an out-of-range
@@ -70,6 +71,13 @@ def score_event(event_type: str, payload: Mapping[str, Any], *, criticality: int
         )
     if event_type == "feed.failed":
         return risk.score_system_event(FEED_FAILURE_BASE)
+    if event_type == "regional.asset_match":
+        severity = payload.get("severity")
+        return risk.score_regional_match(
+            severity=severity if isinstance(severity, str) else "medium",
+            is_claim=payload.get("is_claim") is True,
+            criticality=crit,
+        )
     raise ValueError("unsupported alert event type")
 
 

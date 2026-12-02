@@ -55,6 +55,7 @@ export const INTEGRATION_KINDS = [
   "twilio",
   "shodan",
   "censys",
+  "ransomwarelive",
 ] as const;
 export type IntegrationKind = (typeof INTEGRATION_KINDS)[number];
 export const LAWFUL_BASES = [

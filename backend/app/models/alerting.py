@@ -21,6 +21,7 @@ ALERT_EVENT_TYPES = (
     "vuln.asset_match",
     "exposure.detected",
     "feed.failed",
+    "regional.asset_match",
 )
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 ALERT_STATUSES = ("new", "acknowledged", "in_progress", "resolved", "false_positive", "suppressed")

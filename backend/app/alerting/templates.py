@@ -2,7 +2,8 @@
 
 * ``entity_key`` / ``fingerprint``: dedup identity, ``sha256(f"{rule_id}|{entity key}")`` with entity keys
   ``vuln:{cve}:asset:{asset_id}``, ``ioc:{ioc_id}:asset:{asset_id}``, ``exposure:{exposure_id}``,
-  ``vuln:{cve}``, ``ioc:{ioc_id}`` (ioc.created) and ``feed:{source_key}``.
+  ``vuln:{cve}``, ``ioc:{ioc_id}`` (ioc.created), ``feed:{source_key}`` and
+  ``regional:{incident_id}:asset:{asset_id}``.
 * ``render``: title (<= 300 chars) and summary per event type. Exposure texts never contain the email, and a
   sensitive breach is never named (its name is restricted to ``exposures:read_sensitive``).
 * ``evidence``: a minimal payload subset. Exposure alerts carry only the exposure id and the masked email.
@@ -29,6 +30,18 @@ VULN_KEYS = ("cve_id", "cvss_score", "cvss_severity", "kev", "kev_ransomware", "
 KEV_KEYS = ("kev_date_added", "kev_due_date", "kev_name")
 IOC_KEYS = ("ioc_id", "type", "value", "confidence", "sources", "threat_types", "malware_families", "tlp")
 FEED_KEYS = ("source_key", "run_id", "consecutive_failures", "error")
+REGIONAL_KEYS = (
+    "incident_id",
+    "item_id",
+    "asset_id",
+    "matched",
+    "category",
+    "severity",
+    "countries",
+    "is_claim",
+    "confidence",
+    "source_key",
+)
 EVIDENCE_KEYS: dict[str, tuple[str, ...]] = {
     "vuln.created": VULN_KEYS,
     "vuln.kev_added": VULN_KEYS + KEV_KEYS,
@@ -36,6 +49,7 @@ EVIDENCE_KEYS: dict[str, tuple[str, ...]] = {
     "ioc.created": IOC_KEYS,
     "ioc.asset_match": (*IOC_KEYS, "asset_id"),
     "feed.failed": FEED_KEYS,
+    "regional.asset_match": REGIONAL_KEYS,
 }
 
 
@@ -73,6 +87,8 @@ def entity_ref(event_type: str, payload: Mapping[str, Any], fallback_id: str | N
         return "exposure", _uuid_text(payload.get("exposure_id")) or str(fallback_id)
     if event_type == "feed.failed":
         return "feed_run", _text(payload.get("run_id")) or _text(payload.get("source_key")) or str(fallback_id)
+    if event_type == "regional.asset_match":
+        return "regional_incident", _uuid_text(payload.get("incident_id")) or str(fallback_id)
     raise ValueError("unsupported alert event type")
 
 
@@ -89,6 +105,8 @@ def entity_key(event_type: str, payload: Mapping[str, Any], fallback_id: str | N
         return f"ioc:{entity_id}"
     if event_type == "exposure.detected":
         return f"exposure:{entity_id}"
+    if event_type == "regional.asset_match":
+        return f"regional:{entity_id}:asset:{asset}"
     return f"feed:{_text(payload.get('source_key')) or entity_id}"
 
 
@@ -188,6 +206,15 @@ def render(
                 summary += " The data comes from info-stealer malware logs, so the credentials are likely current."
             if payload.get("is_verified") is False:
                 summary += " HIBP has not verified this breach."
+    elif event_type == "regional.asset_match":
+        category = (_text(payload.get("category")) or "other").replace("_", " ")
+        countries = _join(strings(payload.get("countries")), "the region")
+        claim = " (unconfirmed claim)" if payload.get("is_claim") is True else ""
+        title = f"Regional {category} report mentions {asset}{claim}"
+        summary = (
+            f"A published regional threat report ({category}, {countries}) mentions the organization asset {asset}"
+            f"{claim}. Review the regional incident for context; the report text is masked."
+        )
     elif event_type == "feed.failed":
         source = _text(payload.get("source_key")) or "unknown"
         failures = _text(payload.get("consecutive_failures"))

@@ -121,6 +121,8 @@ class FeedRun(Base):
     rejected: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     allowlisted: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     error: Mapped[str | None]
+    # connector-reported counters (e.g. robots_disallowed, not_modified), summed over the run's batches
+    stats: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
 
     __table_args__ = (
         enum_check("trigger", ("schedule", "manual")),
