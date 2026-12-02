@@ -38,6 +38,11 @@
     "jsdom": "26.1.0",
     "tailwindcss": "4.3.5",
     "typescript": "5.9.3",
-    "vitest": "3.2.7"
+    "vitest": "4.1.12"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "8.5.34"
+    }
   }
 }
