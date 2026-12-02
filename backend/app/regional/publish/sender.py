@@ -77,7 +77,27 @@ def enabled_since(row: Any) -> dt.datetime | None:
         when = dt.datetime.fromisoformat(raw) if isinstance(raw, str) else None
     except ValueError:
         when = None
-    return when or dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+    return _utc(when) if when else dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+
+def approved(incident: RegionalIncident) -> bool:
+    return incident.publish_review == "approved"
+
+
+def eligible_since(incident: RegionalIncident, since: dt.datetime) -> bool:
+    """Switching publishing on never floods the channel with the backlog: an incident counts only when it was seen
+    after ``enabled_at``, or when an analyst approved its publication (explicit consent, still bounded by the
+    72 h window)."""
+    return approved(incident) or _utc(incident.last_seen_at) >= since
+
+
+def activity_at(incident: RegionalIncident) -> dt.datetime:
+    """Latest activity: the last report, or the analyst's approval when that is later (it places an approved
+    lower-severity incident in the next digest)."""
+    last = _utc(incident.last_seen_at)
+    if approved(incident) and incident.publish_reviewed_at is not None:
+        return max(last, _utc(incident.publish_reviewed_at))
+    return last
 
 
 def immediate_floor(row: Any) -> int:
@@ -326,7 +346,7 @@ async def plan(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
     incidents = [
         i
         for i in await _window_incidents(session, now)
-        if _utc(i.last_seen_at) >= since and SEVERITY_RANK.get(i.severity, 0) >= floor
+        if eligible_since(i, since) and SEVERITY_RANK.get(i.severity, 0) >= floor
     ]
     facts = await incident_facts(session, [i.id for i in incidents])
     published = await _published_rows(session, [i.id for i in incidents])

@@ -252,6 +252,7 @@ export function decisionLabel(decision: string | null | undefined): string {
   return decision ? DECISION_LABELS[decision] ?? decision : "Not evaluated";
 }
 
+/** The toast after an approval (POST /regional/incidents/{id}/publish → scheduled). */
 export function scheduledMessage(scheduled: "post" | "digest" | "held" | "none"): string {
   switch (scheduled) {
     case "post":
@@ -259,8 +260,8 @@ export function scheduledMessage(scheduled: "post" | "digest" | "held" | "none")
     case "digest":
       return "Approved: it goes into the next daily digest";
     case "held":
-      return "Approved; publishing is off, so nothing is sent until an admin turns it on";
+      return "Approved. Nothing is sent while publishing is off or no feed channel is enabled; it goes out once both are on, while the incident is under 72 hours old";
     default:
-      return "Saved";
+      return "Approved, but it will not be sent: the incident is older than 72 hours, or it is below the immediate threshold and the daily digest is off";
   }
 }

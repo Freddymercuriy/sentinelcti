@@ -824,7 +824,8 @@ const publishOut = (i) => {
   const decision = publishDecision(i);
   const enabled = DB.REGIONAL_SETTINGS.publishing.enabled;
   const approved = i.publish_review === "approved" && decision !== "never";
-  const scheduled = !approved ? "none" : !enabled ? "held" : ["high", "critical"].includes(i.severity) ? "post" : "digest";
+  const feed = DB.CHANNELS.some((c) => c.type === "telegram" && c.enabled && c.config.regional_feed === true);
+  const scheduled = !approved ? "none" : !enabled || !feed ? "held" : ["high", "critical"].includes(i.severity) ? "post" : "digest";
   return { incident_id: i.id, publish_decision: decision, publish_review: i.publish_review ?? null, victim_disclosure: i.victim_disclosure, summary_uz: i.summary_uz, summary_source: i.summary_source, publishing_enabled: enabled, scheduled };
 };
 route("GET", `${V}/regional/review`, "regional:review", (_p, q) => {

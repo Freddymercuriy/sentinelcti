@@ -919,12 +919,20 @@ async def review_queue(
     return Page[ReviewItemOut](items=items, next_cursor=next_cursor)
 
 
-def _scheduled(row: Any, incident: RegionalIncident, approved: bool) -> str:
+async def _scheduled(session: AsyncSession, row: Any, incident: RegionalIncident, approved: bool) -> str:
+    """What happens to an approved incident: ``post`` (next minute), ``digest`` (next daily digest), ``held``
+    (publishing is off or no feed channel is enabled: it goes out once both are on, within the window) or ``none``
+    (not approved, older than the 72 h publication window, or below the immediate threshold with the digest off)."""
     if not approved:
         return "none"
-    if publisher.enabled_since(row) is None:
+    if incident.last_seen_at.astimezone(dt.UTC) < utcnow() - publisher.WINDOW:
+        return "none"
+    immediate = publisher.SEVERITY_RANK.get(incident.severity, 0) >= publisher.immediate_floor(row)
+    if not immediate and (row.digest or {}).get("enabled") is False:
+        return "none"
+    if publisher.enabled_since(row) is None or not await publisher.publishing_channels(session):
         return "held"
-    return "post" if publisher.SEVERITY_RANK.get(incident.severity, 0) >= publisher.immediate_floor(row) else "digest"
+    return "post" if immediate else "digest"
 
 
 async def _decision_out(session: AsyncSession, incident: RegionalIncident, decision: str) -> PublishDecisionOut:
@@ -937,7 +945,9 @@ async def _decision_out(session: AsyncSession, incident: RegionalIncident, decis
         summary_uz=incident.summary_uz,
         summary_source=incident.summary_source,
         publishing_enabled=publisher.enabled_since(row) is not None,
-        scheduled=_scheduled(row, incident, incident.publish_review == "approved" and decision != "never"),
+        scheduled=await _scheduled(
+            session, row, incident, incident.publish_review == "approved" and decision != "never"
+        ),
     )
 
 

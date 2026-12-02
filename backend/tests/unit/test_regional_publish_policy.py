@@ -38,7 +38,9 @@ EXPECTED_MATRIX = {
 }
 
 
-@pytest.mark.parametrize(("grade", "claim", "corroborated"), list(itertools.product("ABCDEF", (False, True), (False, True))))
+@pytest.mark.parametrize(
+    ("grade", "claim", "corroborated"), list(itertools.product("ABCDEF", (False, True), (False, True)))
+)
 def test_matrix_covers_every_cell(grade, claim, corroborated):
     decision = policy.matrix_decision(grade, claim, 2 if corroborated else 1)
     assert decision in ("auto", "auto_labeled", "review")
@@ -47,7 +49,9 @@ def test_matrix_covers_every_cell(grade, claim, corroborated):
     # a claim is never more permissive than the same facts without a claim
     assert policy._RANK[decision] >= policy._RANK[policy.matrix_decision(grade, False, 2 if corroborated else 1)]
     # corroboration never makes it more restrictive
-    assert policy._RANK[policy.matrix_decision(grade, claim, 2)] <= policy._RANK[policy.matrix_decision(grade, claim, 1)]
+    assert (
+        policy._RANK[policy.matrix_decision(grade, claim, 2)] <= policy._RANK[policy.matrix_decision(grade, claim, 1)]
+    )
 
 
 def test_matrix_table_is_complete():

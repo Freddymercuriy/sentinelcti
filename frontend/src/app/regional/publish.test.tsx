@@ -125,6 +125,7 @@ describe("publishing helpers", () => {
     expect(summaryError("x".repeat(1201))).not.toBeNull();
     expect(decisionLabel("auto_labeled")).toMatch(/unverified/);
     expect(scheduledMessage("held")).toMatch(/publishing is off/);
+    expect(scheduledMessage("none")).toMatch(/will not be sent/);
   });
 });
 
@@ -158,7 +159,7 @@ describe("publication review page", () => {
     await user.click(within(dialog).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(callsTo(fetchImpl, "POST", "/regional/incidents/inc-1/publish")).toHaveLength(1));
     expect(callsTo(fetchImpl, "POST", "/regional/incidents/inc-1/publish")[0]).toEqual({ note: "Checked", victim_disclosure: "sector_only" });
-    expect(await screen.findByText(/Approved; publishing is off/)).toBeInTheDocument();
+    expect(await screen.findByText(/Approved\. Nothing is sent while publishing is off/)).toBeInTheDocument();
   });
 
   it("rejects and edits the summary", async () => {

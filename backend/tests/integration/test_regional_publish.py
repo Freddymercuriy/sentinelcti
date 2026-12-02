@@ -177,7 +177,7 @@ async def test_rejected_irrelevant_and_borderline_incidents_are_not_posted(sessi
 async def test_backlog_before_enabling_and_alert_only_channels_are_skipped(session):
     token = random_token()
     await make_channel(session, token, regional_feed=False, name="Alerts only")
-    await make_incident(session, last_seen=NOW - dt.timedelta(hours=2))
+    incident = await make_incident(session, last_seen=NOW - dt.timedelta(hours=2))
     await set_publishing(session, True, since=NOW - dt.timedelta(hours=1))
     await session.commit()
     route = mock_send(respx.mock, token)
@@ -187,6 +187,13 @@ async def test_backlog_before_enabling_and_alert_only_channels_are_skipped(sessi
     await session.commit()
     await run()
     assert route.call_count == 0  # last seen before publishing was enabled
+
+    # an analyst's approval is explicit consent: the incident is posted (it is still within the 72 h window)
+    incident = await fresh(session, incident.id)
+    incident.publish_review, incident.publish_reviewed_at = "approved", NOW
+    await session.commit()
+    await run()
+    assert route.call_count == 1
 
 
 # --------------------------------------------------------------------------- retries
@@ -372,6 +379,29 @@ async def test_digest_is_sent_once_per_date_with_only_lower_severity_incidents(s
     assert row.snapshot == {"incident_ids": [str(low.id)]}
     assert route.call_count == 1
     assert "Kunlik dayjest — 2026-12-06" in json.loads(route.calls.last.request.content)["text"]
+
+
+@respx.mock
+async def test_digest_counts_an_approval_as_activity_within_the_window(session):
+    token = random_token()
+    await make_channel(session, token)
+    # last seen before the digest window (24 h) and before publishing was switched on; approved this morning
+    approved = await make_incident(
+        session, severity="low", connector="telegram_web", last_seen=NOW - dt.timedelta(hours=40)
+    )
+    approved.publish_review, approved.publish_reviewed_at = "approved", NOW - dt.timedelta(hours=4)
+    stale = await make_incident(
+        session, severity="low", connector="telegram_web", last_seen=NOW - dt.timedelta(hours=80)
+    )
+    stale.publish_review, stale.publish_reviewed_at = "approved", NOW - dt.timedelta(hours=4)  # outside 72 h
+    await make_incident(session, severity="low", last_seen=NOW - dt.timedelta(hours=40))  # not approved: too old
+    await set_publishing(session, True, since=NOW - dt.timedelta(hours=10))
+    await session.commit()
+    route = mock_send(respx.mock, token)
+    result = await digest.run_digest(now=NOW, sleep=no_sleep)
+    assert result["incidents"] == 1 and route.call_count == 1
+    [row] = [r for r in await publications(session) if r.kind == "digest"]
+    assert row.snapshot == {"incident_ids": [str(approved.id)]}
 
 
 async def test_digest_does_nothing_while_publishing_is_off_or_empty(session):

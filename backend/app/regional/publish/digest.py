@@ -2,8 +2,9 @@
 
 Immediate posts are for incidents at or above ``thresholds.immediate_min_severity`` (default ``high``). Every other
 publishable incident goes into one digest per channel and local date, at ``regional_settings.digest.time`` in
-``digest.timezone`` (default 09:00 Asia/Tashkent). The digest of date D covers incidents last seen in the 24 hours
-before D's digest time. ``UNIQUE(channel_id, digest_date) WHERE kind = 'digest'`` makes it idempotent per date:
+``digest.timezone`` (default 09:00 Asia/Tashkent). The digest of date D covers incidents with activity in the 24
+hours before D's digest time: a new report, or an analyst's approval (for incidents last seen within the 72 h
+publication window). ``UNIQUE(channel_id, digest_date) WHERE kind = 'digest'`` makes it idempotent per date:
 reruns, retries and concurrent workers never send a second digest for the same day. An empty digest is not sent.
 
 The clock is injectable (``now``) for tests. Publishing must be enabled (``regional_settings.publishing``) and the
@@ -18,7 +19,7 @@ import uuid
 import zoneinfo
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,15 +60,28 @@ async def digest_incidents(
             await session.execute(
                 select(RegionalIncident)
                 .where(
-                    RegionalIncident.last_seen_at >= max(start, since),
-                    RegionalIncident.last_seen_at < end,
+                    or_(
+                        and_(RegionalIncident.last_seen_at >= start, RegionalIncident.last_seen_at < end),
+                        and_(
+                            RegionalIncident.publish_review == "approved",
+                            RegionalIncident.publish_reviewed_at >= start,
+                            RegionalIncident.publish_reviewed_at < end,
+                            RegionalIncident.last_seen_at >= end - sender.WINDOW,
+                        ),
+                    ),
                     RegionalIncident.review_status != "irrelevant",
                 )
                 .order_by(RegionalIncident.last_seen_at, RegionalIncident.id)
             )
         ).scalars()
     )
-    rows = [i for i in rows if sender.SEVERITY_RANK.get(i.severity, 0) < floor]
+    rows = [
+        i
+        for i in rows
+        if sender.SEVERITY_RANK.get(i.severity, 0) < floor
+        and start <= sender.activity_at(i) < end
+        and sender.eligible_since(i, since)
+    ]
     facts = await sender.incident_facts(session, [i.id for i in rows])
     chosen = [
         i for i in rows if sender.publishable(i, facts[i.id], sender.decision_for(i, facts[i.id], by_reliability))

@@ -135,7 +135,9 @@ def test_long_summary_is_cut_with_an_ellipsis_and_never_splits_a_surrogate_pair(
 
 def test_post_content_labels_hashtags_and_link():
     markup = render_post(
-        view(is_claim=True, decision="auto_labeled", source_url="https://cert.example/advisory/1", countries=["UZ", "KZ"])
+        view(
+            is_claim=True, decision="auto_labeled", source_url="https://cert.example/advisory/1", countries=["UZ", "KZ"]
+        )
     )
     check_markup(markup)
     assert "Da'vo" in markup and "Avtomatik e'lon" in markup

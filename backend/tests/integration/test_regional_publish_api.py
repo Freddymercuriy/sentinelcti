@@ -5,6 +5,7 @@ audit log."""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 
 import httpx
@@ -27,8 +28,17 @@ from tests.helpers.regional_publish_factories import (
 ME = {"id": 7000000001, "is_bot": True, "first_name": "Feed", "username": "example_feed_bot"}
 
 
+def recent(**delta: float) -> dt.datetime:
+    """The API uses the real clock (the 72 h publication window), so these incidents are seen "just now"."""
+    return dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5) - dt.timedelta(**delta)
+
+
+async def seen_incident(session, **kw):
+    return await make_incident(session, last_seen=kw.pop("last_seen", None) or recent(), **kw)
+
+
 async def evaluate(session) -> None:
-    await sender.evaluate(session, NOW)
+    await sender.evaluate(session, dt.datetime.now(dt.UTC))
     await session.commit()
 
 
@@ -37,9 +47,9 @@ async def audit_rows(session, action: str) -> list[AuditLog]:
 
 
 async def test_review_queue_lists_only_review_decisions_with_a_preview(make_client, session):
-    queued = await make_incident(session, connector="telegram_web", policy="auto", claimed_victim="Example Bank")
-    await make_incident(session)  # auto: not in the queue
-    await make_incident(session, connector="ransomwarelive", policy="never")  # never: not in the queue
+    queued = await seen_incident(session, connector="telegram_web", policy="auto", claimed_victim="Example Bank")
+    await seen_incident(session)  # auto: not in the queue
+    await seen_incident(session, connector="ransomwarelive", policy="never")  # never: not in the queue
     await session.commit()
     await evaluate(session)
 
@@ -56,8 +66,8 @@ async def test_review_queue_lists_only_review_decisions_with_a_preview(make_clie
 
 
 async def test_approve_reject_and_never(make_client, session):
-    incident = await make_incident(session, connector="telegram_web", policy="auto", claimed_victim="Example Bank")
-    never = await make_incident(session, connector="ransomwarelive", policy="never")
+    incident = await seen_incident(session, connector="telegram_web", policy="auto", claimed_victim="Example Bank")
+    never = await seen_incident(session, connector="ransomwarelive", policy="never")
     await session.commit()
     viewer = await make_client("viewer")
     analyst = await make_client("analyst")
@@ -88,17 +98,33 @@ async def test_approve_reject_and_never(make_client, session):
 
 
 async def test_approval_schedules_post_or_digest_when_publishing_is_on(make_client, session):
-    high = await make_incident(session, connector="telegram_web", policy="auto", severity="high")
-    low = await make_incident(session, connector="telegram_web", policy="auto", severity="medium")
+    high = await seen_incident(session, connector="telegram_web", policy="auto", severity="high")
+    low = await seen_incident(session, connector="telegram_web", policy="auto", severity="medium")
+    old = await seen_incident(session, connector="telegram_web", policy="auto", last_seen=recent(hours=73))
     await set_publishing(session, True)
     await session.commit()
     analyst = await make_client("analyst")
-    assert (await analyst.post(f"/api/v1/regional/incidents/{high.id}/publish", json={})).json()["scheduled"] == "post"
-    assert (await analyst.post(f"/api/v1/regional/incidents/{low.id}/publish", json={})).json()["scheduled"] == "digest"
+
+    def approve(target):
+        return analyst.post(f"/api/v1/regional/incidents/{target.id}/publish", json={})
+
+    assert (await approve(high)).json()["scheduled"] == "held"  # publishing is on, but no feed channel yet
+    await make_channel(session, random_token())
+    await session.commit()
+    assert (await approve(high)).json()["scheduled"] == "post"
+    assert (await approve(low)).json()["scheduled"] == "digest"
+    assert (await approve(old)).json()["scheduled"] == "none"  # outside the 72 h publication window
+    settings = (await analyst.get("/api/v1/regional/settings")).json()
+    admin = await make_client("admin")
+    body = {k: v for k, v in settings.items() if k not in ("updated_by", "updated_at", "publishing")}
+    body["llm"] = {k: v for k, v in body["llm"].items() if k != "telegram_legal_ref"}
+    body["digest"]["enabled"] = False
+    assert (await admin.put("/api/v1/regional/settings", json=body)).status_code == 200
+    assert (await approve(low)).json()["scheduled"] == "none"  # below the immediate threshold, digest off
 
 
 async def test_edit_summary_is_masked_audited_and_kept_as_analyst_text(make_client, session):
-    incident = await make_incident(session)
+    incident = await seen_incident(session)
     await session.commit()
     analyst = await make_client("analyst")
     url = f"/api/v1/regional/incidents/{incident.id}/edit-summary"
@@ -118,7 +144,7 @@ async def test_edit_summary_is_masked_audited_and_kept_as_analyst_text(make_clie
 async def test_publication_log(make_client, session):
     token = random_token()
     channel = await make_channel(session, token)
-    incident = await make_incident(session)
+    incident = await seen_incident(session)
     session.add_all(
         [
             RegionalPublication(incident_id=incident.id, channel_id=channel.id, kind="post", status="sent",
