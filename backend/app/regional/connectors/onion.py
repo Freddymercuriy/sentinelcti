@@ -43,8 +43,9 @@ from app.config import get_settings
 from app.core.http import ResponseTooLarge
 from app.feeds.base import Batch, FeedContext, ReportObservation, register_connector
 from app.regional import fetch as regional_fetch
-from app.regional.connectors.common import max_items, parse_datetime
+from app.regional.connectors.common import max_items
 from app.regional.darkweb.client import OnionClient
+from app.regional.dates import parse_datetime
 
 DROP_TAGS = ["script", "style", "noscript", "template", "iframe", "svg", "object", "embed"]
 MAX_FIELD_CHARS = 2000  # per field, before the report sink masks and cuts (title 500, snippet 1000)

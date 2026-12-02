@@ -33,7 +33,8 @@ from typing import Any, ClassVar
 
 from app.feeds.base import Batch, FeedContext, ReportObservation, register_connector
 from app.regional import fetch as regional_fetch
-from app.regional.connectors.common import make_fetcher, parse_datetime, stats_of
+from app.regional.connectors.common import make_fetcher, stats_of
+from app.regional.dates import parse_datetime
 
 API_BASE = "https://api-pro.ransomware.live"
 API_HOST = "api-pro.ransomware.live"
