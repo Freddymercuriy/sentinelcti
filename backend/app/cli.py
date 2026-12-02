@@ -7,6 +7,8 @@
   load-secrets [--env-file F]  store third-party API keys from environment variables (or a .env file) as
                                encrypted integration secrets. Keys never appear on the command line, in
                                output or in the audit log (only name + status).
+  egress-allowlist             print the FQDNs the enabled regional sources may reach (one per line, sorted),
+                               for the production egress proxy's allowlist (ARCHITECTURE §4.5)
 
 Recognised variables for ``load-secrets``: see ``SECRET_ENV_VARS`` / ``CONFIG_ENV_VARS``.
 """
@@ -161,8 +163,18 @@ async def _load_secrets(args: argparse.Namespace) -> int:
     return 1 if any(v.startswith("error:") for v in results.values()) else 0
 
 
+async def _egress_allowlist(args: argparse.Namespace) -> int:
+    from app.regional.egress import egress_hosts
+
+    async with db.get_sessionmaker()() as session:
+        hosts = await egress_hosts(session)
+    print("\n".join(hosts))
+    return 0
+
+
 COMMANDS = {
     "seed": _seed,
+    "egress-allowlist": _egress_allowlist,
     "verify-audit": _verify,
     "purge": _purge,
     "dispatch": _dispatch,

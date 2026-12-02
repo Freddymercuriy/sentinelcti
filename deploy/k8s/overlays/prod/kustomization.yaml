@@ -60,3 +60,37 @@ patches:
         path: /spec/minReplicas
         value: 3
   - path: networkpolicies-patch.yaml
+  # Module 8 local LLM (optional, not part of the base). To use an in-cluster or on-prem Ollama-compatible
+  # endpoint, point regional-worker at it and allow that one destination; nothing else changes. Example:
+  #
+  # - target:
+  #     kind: Deployment
+  #     name: regional-worker
+  #   patch: |-
+  #     - op: replace
+  #       path: /spec/template/spec/containers/0/env/0/value
+  #       value: http://ollama-gateway.llm.svc.cluster.local:11434
+  #
+  # plus a NetworkPolicy in this overlay (only POST /api/chat, GET /api/tags and GET /api/version should be
+  # reachable: put app/regional/llm/gateway.py, or an equivalent allowlisting proxy, in front of the model):
+  #
+  # apiVersion: networking.k8s.io/v1
+  # kind: NetworkPolicy
+  # metadata:
+  #   name: regional-worker-egress-llm
+  # spec:
+  #   podSelector:
+  #     matchLabels:
+  #       app.kubernetes.io/component: regional-worker
+  #   policyTypes: [Egress]
+  #   egress:
+  #     - to:
+  #         - namespaceSelector:
+  #             matchLabels:
+  #               kubernetes.io/metadata.name: llm
+  #           podSelector:
+  #             matchLabels:
+  #               app.kubernetes.io/name: ollama-gateway
+  #       ports:
+  #         - protocol: TCP
+  #           port: 11434
