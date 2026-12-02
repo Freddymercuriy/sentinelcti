@@ -264,7 +264,7 @@ function CandidatesTable({ onApproved }: { onApproved: () => void }) {
       ) : !candidates.data ? (
         <TableSkeleton rows={8} cols={6} />
       ) : candidates.data.length === 0 ? (
-        <EmptyState title="No candidates" />
+        <EmptyState title={status ? `No ${humanize(status)} candidates` : "No candidates"} />
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>

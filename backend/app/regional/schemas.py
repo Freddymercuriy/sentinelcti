@@ -634,6 +634,37 @@ class SettingsOut(BaseModel):
     updated_at: dt.datetime
 
 
+class OverviewWindowOut(BaseModel):
+    """Incidents with activity (``last_seen_at``) in the last ``days`` days, without those reviewed as irrelevant
+    (the feed's default). An incident counts once per country it names; ``without_country`` counts the rest."""
+
+    days: int
+    since: dt.datetime
+    total: int
+    without_country: int
+    by_country: dict[str, int]
+    by_category: dict[str, int]
+    by_severity: dict[str, int]
+
+
+class PipelineOut(BaseModel):
+    """The Module 8 switches for the overview card, read from the settings row and the enabled sources (whether a
+    worker or a compose profile is running is not visible to the API). All off on a fresh install."""
+
+    llm_enabled: bool
+    media_enabled: bool
+    vision_enabled: bool
+    publishing_enabled: bool
+    telegram_sources_enabled: int
+    onion_sources_enabled: int
+
+
+class OverviewOut(BaseModel):
+    generated_at: dt.datetime
+    windows: list[OverviewWindowOut]
+    pipeline: PipelineOut
+
+
 class SettingsIn(_Body):
     """Full replacement of the settings row. Allowing Telegram content into an LLM needs ``legal_ref``."""
 

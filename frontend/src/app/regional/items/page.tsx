@@ -64,7 +64,11 @@ export default function RegionalItemsPage() {
       ) : !items.data ? (
         <TableSkeleton rows={10} cols={7} />
       ) : items.data.items.length === 0 ? (
-        <EmptyState title="No items yet">Items appear once an approved source is enabled and its connector runs.</EmptyState>
+        status || country || source ? (
+          <EmptyState title="No items match">No item matches these filters.</EmptyState>
+        ) : (
+          <EmptyState title="No items yet">Items appear once an approved source is enabled and its connector runs.</EmptyState>
+        )
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>

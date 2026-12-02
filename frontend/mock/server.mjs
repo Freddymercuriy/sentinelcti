@@ -799,6 +799,33 @@ function incidentDetail(i) {
     items: items.map((it) => ({ ...pickKeys(it, INCIDENT_ITEM_KEYS), media: mediaOf(it.id) })), sources,
   };
 }
+// Stage 7 overview: counts per window as the incident feed shows them (irrelevant hidden), and the switches.
+const countBy = (keys, values) => {
+  const out = Object.fromEntries(keys.map((k) => [k, 0]));
+  for (const v of values) out[v] = (out[v] ?? 0) + 1;
+  return out;
+};
+route("GET", `${V}/regional/overview`, "regional:read", () => {
+  const now = Date.now();
+  const windows = [7, 30].map((days) => {
+    const since = new Date(now - days * 864e5).toISOString();
+    const l = DB.REGIONAL_INCIDENTS.filter((i) => i.review_status !== "irrelevant" && new Date(i.last_seen_at).toISOString() >= since);
+    return {
+      days, since, total: l.length, without_country: l.filter((i) => i.countries.length === 0).length,
+      by_country: countBy(COUNTRIES5, l.flatMap((i) => i.countries)), by_category: countBy(CATEGORIES, l.map((i) => i.category)),
+      by_severity: countBy(SEVERITIES5, l.map((i) => i.severity)),
+    };
+  });
+  const enabled = (connectors) => DB.REGIONAL_SOURCES.filter((s) => s.enabled && connectors.includes(s.connector)).length;
+  const s = DB.REGIONAL_SETTINGS;
+  return {
+    generated_at: new Date(now).toISOString(), windows,
+    pipeline: {
+      llm_enabled: !!s.llm.enabled, media_enabled: !!s.media?.enabled, vision_enabled: !!s.media?.vision_enabled, publishing_enabled: !!s.publishing.enabled,
+      telegram_sources_enabled: enabled(["telegram_web", "telegram_mtproto"]), onion_sources_enabled: enabled(["onion"]),
+    },
+  };
+});
 route("GET", `${V}/regional/incidents`, "regional:read", (_p, q) => {
   enumQuery(q, "country", COUNTRIES5);
   enumQuery(q, "category", CATEGORIES);

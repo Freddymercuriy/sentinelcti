@@ -124,6 +124,24 @@ describe("mock API", () => {
     mockState.role = "analyst";
   });
 
+  it("serves the regional overview counts and switches to regional:read only (Stage 7)", async () => {
+    const o = await fetch(`${base}/api/v1/regional/overview`).then((r) => r.json());
+    expect(o.windows.map((w) => w.days)).toEqual([7, 30]);
+    const [week, month] = o.windows;
+    expect(Object.keys(week.by_country)).toEqual(["UZ", "KZ", "KG", "TJ", "TM"]);
+    expect(Object.keys(week.by_severity)).toEqual(["info", "low", "medium", "high", "critical"]);
+    expect(month.total).toBeGreaterThanOrEqual(week.total);
+    const settings = await fetch(`${base}/api/v1/regional/settings`).then((r) => r.json());
+    expect(o.pipeline).toMatchObject({ llm_enabled: settings.llm.enabled, media_enabled: settings.media.enabled, publishing_enabled: settings.publishing.enabled });
+    const sources = await fetch(`${base}/api/v1/regional/sources`).then((r) => r.json());
+    const enabled = (connectors) => sources.filter((x) => x.enabled && connectors.includes(x.connector)).length;
+    expect(o.pipeline.telegram_sources_enabled).toBe(enabled(["telegram_web", "telegram_mtproto"]));
+    expect(o.pipeline.onion_sources_enabled).toBe(enabled(["onion"]));
+    mockState.role = "service_reader";
+    expect((await fetch(`${base}/api/v1/regional/overview`)).status).toBe(403);
+    mockState.role = "analyst";
+  });
+
   describe("regional incidents (Stage 2)", () => {
     const list = (qs = "") => fetch(`${base}/api/v1/regional/incidents${qs}`);
     const items = async (qs = "") => (await list(qs).then((r) => r.json())).items;

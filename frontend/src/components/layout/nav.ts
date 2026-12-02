@@ -30,12 +30,13 @@ export const NAV: NavGroup[] = [
   {
     label: "Regional",
     items: [
+      { href: "/regional/overview", label: "Regional overview", perm: "regional:read", icon: "◧" },
       { href: "/regional", label: "Regional incidents", perm: "regional:read", icon: "◉" },
       { href: "/regional/items", label: "Regional items", perm: "regional:read", icon: "◈" },
       { href: "/regional/review", label: "Publication review", perm: "regional:review", icon: "✓" },
       { href: "/regional/publications", label: "Publications", perm: "regional:read", icon: "➤" },
-      { href: "/regional/sources", label: "Sources", perm: "regional:read", icon: "⌖" },
-      { href: "/regional/dictionary", label: "Dictionary", perm: "regional:read", icon: "Ⓐ" },
+      { href: "/regional/sources", label: "Regional sources", perm: "regional:read", icon: "⌖" },
+      { href: "/regional/dictionary", label: "Region dictionary", perm: "regional:read", icon: "Ⓐ" },
       { href: "/regional/settings", label: "Regional settings", perm: "regional:configure", icon: "⚙" },
     ],
   },

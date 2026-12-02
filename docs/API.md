@@ -266,6 +266,14 @@ Shared validation: `key` `^[a-z0-9][a-z0-9_]{0,47}$`; `legal_ref` 2–64 chars `
 - `Incident` = `{id, title, category, severity, countries, sectors, actors, cves, is_claim, global_critical, confidence (0–1), source_count, independent_source_count, review_status, victim_disclosure, summary_uz, summary_source, first_seen_at, last_seen_at, telegram, onion}`; `telegram` is true when at least one report comes from a Telegram connector; `onion` (Stage 6) when at least one comes from an onion listing (such incidents are never published and never reach an LLM)
 - `IncidentDetail` = `Incident` + `{iocs: [{type, value}], mentions, confidence_breakdown: [{family, source_key, reliability, p}], cve_links: [{cve_id, known, kev}], claimed_victim, review_note, reviewed_by, reviewed_at, items: [{id, source_key, title, snippet, canonical_url, language, published_at, fetched_at, status, countries, category, severity, is_claim, classifier, contains_personal_data, connector, has_media, media: [Media]}], sources: [{key, name, connector, reliability, source_type, source_family, publication_policy}]}`. `claimed_victim` (masked, an organisation) is `null` unless the caller has `regional:review` or `victim_disclosure` is `named`. `mentions` are hosts named in the text (e.g. the victim's site), never indicators.
 
+### Overview (Stage 7)
+| Endpoint | Permission | Notes |
+|---|---|---|
+| `GET /regional/overview` | `regional:read` | `{generated_at, windows: [OverviewWindow (7 days), OverviewWindow (30 days)], pipeline: Pipeline}`. Read-only aggregate for the `/regional/overview` page; no text, no source names (source health comes from `GET /regional/sources`) |
+
+- `OverviewWindow` = `{days, since, total, without_country, by_country: {UZ, KZ, KG, TJ, TM}, by_category: {<every category>}, by_severity: {info, low, medium, high, critical}}`: incidents with `last_seen_at >= since`, without those reviewed `irrelevant` (the feed's default). An incident counts once per country it names; `without_country` counts those that name none (for example global-critical KEV entries). Every known key is present, with 0 when empty.
+- `Pipeline` = `{llm_enabled, media_enabled, vision_enabled, publishing_enabled, telegram_sources_enabled, onion_sources_enabled}`: the stored switches (`GET /regional/settings`) and the number of enabled Telegram (`telegram_web`, `telegram_mtproto`) and onion sources. All off and 0 on a fresh install. Whether a worker or a compose profile runs is not visible here.
+
 ### Local LLM (Stage 2)
 | Endpoint | Permission | Notes |
 |---|---|---|

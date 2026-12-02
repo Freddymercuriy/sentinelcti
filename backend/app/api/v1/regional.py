@@ -47,8 +47,9 @@ from app.models import (
     Vulnerability,
     utcnow,
 )
+from app.models.alerting import SEVERITIES
 from app.models.intel import SOURCE_KEY_PATTERN
-from app.models.regional import RegionalPublication
+from app.models.regional import COUNTRIES, ITEM_CATEGORIES, RegionalPublication
 from app.regional import dictionary, registry
 from app.regional.llm import budget
 from app.regional.llm import service as llm_service
@@ -82,6 +83,9 @@ from app.regional.schemas import (
     MediaOut,
     MediaSettingsIn,
     MediaSettingsOut,
+    OverviewOut,
+    OverviewWindowOut,
+    PipelineOut,
     PublicationKind,
     PublicationOut,
     PublicationStatus,
@@ -742,6 +746,75 @@ async def _media_rows(
             seen.add((item_id, media.sha256))
             out.setdefault(item_id, []).append(media_out(media, reviewer=reviewer))
     return out
+
+
+# --------------------------------------------------------------------------- overview (stage 7)
+
+OVERVIEW_WINDOWS = (7, 30)
+
+
+def _zero_filled(keys: tuple[str, ...], counts: dict[Any, Any]) -> dict[str, int]:
+    out = {key: int(counts.get(key, 0)) for key in keys}
+    out.update({str(key): int(n) for key, n in counts.items() if key not in out})
+    return out
+
+
+async def _grouped(session: AsyncSession, column: Any, *where: Any) -> dict[Any, Any]:
+    rows = await session.execute(select(column, func.count()).where(*where).group_by(column))
+    return {key: n for key, n in rows.all()}
+
+
+async def _overview_window(session: AsyncSession, now: dt.datetime, days: int) -> OverviewWindowOut:
+    since = now - dt.timedelta(days=days)
+    visible = (RegionalIncident.last_seen_at >= since, RegionalIncident.review_status != "irrelevant")
+    total, without_country = (
+        await session.execute(
+            select(func.count(), func.count().filter(func.cardinality(RegionalIncident.countries) == 0)).where(*visible)
+        )
+    ).one()
+    named = select(func.unnest(RegionalIncident.countries).label("country")).where(*visible).subquery()
+    rows = await session.execute(select(named.c.country, func.count()).group_by(named.c.country))
+    by_country: dict[Any, Any] = {country: n for country, n in rows.all()}
+    return OverviewWindowOut(
+        days=days,
+        since=since,
+        total=int(total),
+        without_country=int(without_country),
+        by_country=_zero_filled(COUNTRIES, by_country),
+        by_category=_zero_filled(ITEM_CATEGORIES, await _grouped(session, RegionalIncident.category, *visible)),
+        by_severity=_zero_filled(SEVERITIES, await _grouped(session, RegionalIncident.severity, *visible)),
+    )
+
+
+async def _pipeline(session: AsyncSession) -> PipelineOut:
+    settings = _settings_out(await registry.get_settings_row(session))
+    enabled = await _grouped(
+        session,
+        FeedSource.connector,
+        FeedSource.module == "regional",
+        FeedSource.enabled.is_(True),
+        FeedSource.connector.in_([*TELEGRAM_CONNECTORS, *ONION_CONNECTORS]),
+    )
+    return PipelineOut(
+        llm_enabled=settings.llm.enabled,
+        media_enabled=settings.media.enabled,
+        vision_enabled=settings.media.vision_enabled,
+        publishing_enabled=settings.publishing.enabled,
+        telegram_sources_enabled=sum(int(enabled.get(c, 0)) for c in TELEGRAM_CONNECTORS),
+        onion_sources_enabled=sum(int(enabled.get(c, 0)) for c in ONION_CONNECTORS),
+    )
+
+
+@router.get("/overview", response_model=OverviewOut)
+async def overview(
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require("regional:read")),
+) -> OverviewOut:
+    """Counts per country, category and severity for the last 7 and 30 days (as the incident feed shows them),
+    and the pipeline switches on/off. Read-only: no text, no source names; source health is ``GET /sources``."""
+    now = utcnow()
+    windows = [await _overview_window(session, now, days) for days in OVERVIEW_WINDOWS]
+    return OverviewOut(generated_at=now, windows=windows, pipeline=await _pipeline(session))
 
 
 # --------------------------------------------------------------------------- incidents
