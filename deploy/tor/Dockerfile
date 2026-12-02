@@ -15,10 +15,14 @@ ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e7
 
 FROM ${DEBIAN_IMAGE}
 
+# Debian security updates are applied on top of the pinned base (as in backend/Dockerfile), so fixable CVEs in the
+# base layers do not wait for a base bump; CI's Trivy scan fails on any fixable HIGH/CRITICAL that is left.
 RUN set -eux; \
     apt-get update; \
+    apt-get -y upgrade --no-install-recommends; \
     apt-get install -y --no-install-recommends tor; \
-    rm -rf /var/lib/apt/lists/*; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/*; \
     groupadd --system --gid 10050 sentinel-tor; \
     useradd --system --uid 10050 --gid 10050 --home-dir /var/lib/tor --no-create-home \
         --shell /usr/sbin/nologin sentinel-tor; \
