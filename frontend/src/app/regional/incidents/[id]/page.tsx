@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { ConfidenceBadge, IncidentFlags, TelegramBadge, TelegramLink } from "@/components/regional/IncidentBadges";
+import { MediaList } from "@/components/regional/MediaList";
 import { Badge, Chip, SeverityBadge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { IocValue, KeyValue, Mono, PageHeader, Section, tableCls } from "@/components/ui/Display";
@@ -194,6 +195,7 @@ function Detail({ incident, onReviewed }: { incident: RegionalIncidentDetail; on
                         {it.is_claim ? <Badge title="Unverified claim by a threat actor">claim</Badge> : null}
                         {it.contains_personal_data ? <Badge title="Personal data was masked before storage">masked</Badge> : null}
                       </div>
+                      <MediaList media={it.media ?? []} label={`Images of report ${it.source_key}`} />
                     </td>
                     <td className={tableCls.td}><StatusBadge status={it.status} /></td>
                     <td className={cx(tableCls.td, "whitespace-nowrap font-mono text-xs")}>{classifierLabel(it.classifier)}</td>

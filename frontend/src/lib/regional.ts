@@ -5,6 +5,7 @@ import type {
   RegionalCountry,
   RegionalConnector,
   RegionalIncident,
+  RegionalMedia,
   RegionalReviewStatus,
   Severity,
   SummarySource,
@@ -264,4 +265,17 @@ export function scheduledMessage(scheduled: "post" | "digest" | "held" | "none")
     default:
       return "Approved, but it will not be sent: the incident is older than 72 hours, or it is below the immediate threshold and the daily digest is off";
   }
+}
+
+// ---------- image analysis (stage 5) ----------
+
+/** "defacement", "screenshot leak claim", ...; "image" until a kind is known. */
+export function imageKindLabel(kind: string | null | undefined): string {
+  return kind ? kind.replace(/_/g, " ") : "image";
+}
+
+/** "JPEG 1200×800": the original's format and size (never a URL or a path). */
+export function imageSummary(m: Pick<RegionalMedia, "mime" | "width" | "height">): string {
+  const format = m.mime.replace(/^image\//, "").toUpperCase();
+  return m.width && m.height ? `${format} ${m.width}×${m.height}` : format;
 }

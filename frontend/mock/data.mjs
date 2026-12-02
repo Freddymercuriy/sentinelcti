@@ -835,6 +835,40 @@ const looseItems = Array.from({ length: 12 }, (_, i) => ({
 }));
 export const REGIONAL_ITEMS = [...incidentItems, ...looseItems];
 
+// Stage 5 (image analysis): what the media worker derived from report images, keyed by item id. Image analysis is
+// off in the mock settings, so these rows are history. Never an image, a URL or a path: kind, masked OCR text, the
+// vision summary and the personal-data flag. The OCR text of a personal-data image is shown to reviewers only.
+const mediaRow = (key, hoursAgo, fields) => ({
+  sha256: createHash("sha256").update(`regional-media-${key}`).digest("hex"), mime: "image/png", width: 1280, height: 720,
+  status: "done", note: null, image_kind: null, ocr_text: null, ocr_langs: null, contains_personal_data: false, description_uz: null,
+  visible_domains: [], visible_orgs: [], visible_actors: [], vision_model: null, quarantined: false, stored_until: null,
+  created_at: iso(hoursAgo * H), ...fields,
+});
+const OCR_LANGS = "rus+eng+uzb+uzb_cyrl+kaz+kir+tgk";
+export const REGIONAL_MEDIA = {
+  [uuid("regional-item-defacement-kg-0")]: [
+    mediaRow("defacement", 20, {
+      image_kind: "defacement", ocr_text: "HACKED BY EXAMPLE TEAM\nportal.example.kg", ocr_langs: OCR_LANGS, visible_domains: ["portal.example.kg"],
+      visible_actors: ["Example Team"], description_uz: "Shahar portalining bosh sahifasi o'rniga xakerlar guruhining xabari qo'yilgan.",
+      vision_model: REGIONAL_LLM_DEFAULT_MODEL, quarantined: true, stored_until: iso(-5 * D),
+    }),
+  ],
+  [uuid("regional-item-phishing-uz-2")]: [
+    mediaRow("passport-scan", 4, {
+      mime: "image/jpeg", width: 1024, height: 768, note: "mrz", contains_personal_data: true, ocr_langs: OCR_LANGS,
+      ocr_text: "PASSPORT [PASSPORT]\nP<UZB[NAME]<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+    }),
+    mediaRow("phishing-page", 4, {
+      image_kind: null, note: "telegram_gate", ocr_langs: OCR_LANGS, ocr_text: "Kartangizni tasdiqlang\npay-support.example.net\nKarta raqami: [CARD]",
+      quarantined: true, stored_until: iso(-6 * D),
+    }),
+  ],
+  [uuid("regional-item-phishing-uz-0")]: [mediaRow("bomb", 5, { width: null, height: null, status: "rejected", note: "decode_decompression_bomb" })],
+};
+
+// Stage 5: image analysis is off until an admin turns it on (PUT /regional/settings/media).
+REGIONAL_SETTINGS.media = { enabled: false, vision_enabled: false };
+
 // GET /regional/publications: the publication log (stage 3); publishing is off in the mock, so these are history
 export const REGIONAL_PUBLICATIONS = [
   {
