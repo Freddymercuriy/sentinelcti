@@ -240,3 +240,18 @@ async def test_regional_sources_need_a_registered_connector_to_be_enabled_here_t
     assert r.status_code == 409 and r.json()["error"]["code"] == "config_incomplete"
     assert (await admin.patch("/api/v1/feeds/tg_channel", json={"interval_seconds": 7200})).status_code == 200
     assert (await admin.patch("/api/v1/feeds/Bad-Key", json={"enabled": True})).status_code == 422
+
+
+async def test_a_manual_run_of_a_regional_source_goes_to_the_regional_queue(
+    make_client, session, enqueued, monkeypatch
+):
+    from tests.helpers.regional_factories import make_regional_source
+
+    await make_regional_source(session, "uz_cert_rss", connector="rss", enabled=True)
+    await session.commit()
+    regional = []
+    monkeypatch.setattr(feed_tasks, "enqueue_regional_pull", lambda key, trigger, user: regional.append((key, trigger)))
+    analyst = await make_client("analyst")
+
+    assert (await analyst.post("/api/v1/feeds/uz_cert_rss/run")).status_code == 202
+    assert regional == [("uz_cert_rss", "manual")] and enqueued == []

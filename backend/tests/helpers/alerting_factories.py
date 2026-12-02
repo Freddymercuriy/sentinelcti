@@ -171,6 +171,24 @@ def feed_failed_payload(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
+def regional_match_payload(asset_id: uuid.UUID | str, **overrides: Any) -> dict[str, Any]:
+    """``regional.asset_match``: a published regional report names an organization asset (synthetic)."""
+    payload: dict[str, Any] = {
+        "incident_id": "2b2b2b2b-0000-4000-8000-000000000002",
+        "item_id": str(uuid.uuid4()),
+        "asset_id": str(asset_id),
+        "matched": "bank-victim.uz",
+        "category": "phishing_fraud",
+        "severity": "high",
+        "countries": ["UZ"],
+        "is_claim": False,
+        "confidence": 60,
+        "source_key": "uz_news",
+    }
+    payload.update(overrides)
+    return payload
+
+
 ENTITY_TYPES = {
     "ioc.created": "ioc",
     "ioc.asset_match": "ioc",
@@ -179,11 +197,12 @@ ENTITY_TYPES = {
     "vuln.asset_match": "vulnerability",
     "exposure.detected": "exposure",
     "feed.failed": "feed_source",
+    "regional.asset_match": "regional_incident",
 }
 
 
 def _entity_id(event_type: str, payload: dict[str, Any]) -> str:
-    for key in ("cve_id", "ioc_id", "exposure_id", "source_key"):
+    for key in ("cve_id", "ioc_id", "exposure_id", "incident_id", "source_key"):
         if key in payload:
             return str(payload[key])
     return event_type

@@ -156,6 +156,7 @@ class TermSpec:
     aliases: tuple[str, ...] = ()
     enabled: bool = True
     category: str | None = None
+    sector: str | None = None
 
     def with_enabled(self, enabled: bool) -> TermSpec:
         return replace(self, enabled=enabled)
@@ -170,6 +171,7 @@ class Match:
     weight: int
     span: tuple[int, int]
     category: str | None = None
+    sector: str | None = None
 
 
 def _word_pattern(forms: Iterable[str]) -> str:
@@ -245,6 +247,7 @@ class Matcher:
             weight=term.weight,
             span=span,
             category=term.category,
+            sector=term.sector,
         )
 
     @staticmethod
@@ -297,6 +300,7 @@ async def load_terms(session: AsyncSession) -> list[TermSpec]:
             weight=t.weight,
             aliases=tuple(t.aliases or ()),
             category=t.category,
+            sector=t.sector,
         )
         for t in rows.scalars()
     ]

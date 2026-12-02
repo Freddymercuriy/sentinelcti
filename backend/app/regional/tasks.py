@@ -1,21 +1,63 @@
-"""Celery tasks of Module 8. Stage 1 has one, and it is deliberately NOT scheduled:
+"""Celery tasks of Module 8 (``sentinel.regional.*`` runs on the ``regional`` queue).
 
+* ``sentinel.regional.pull(key, trigger, triggered_by)``: one run of a regional source through the shared feed
+  runner (``app.feeds.runner.run_feed``: source lock, lawful basis, processing record, sanitized errors), then the
+  new items of that run go to ``sentinel.regional.process`` in chunks of ``PROCESS_CHUNK``. The feed scheduler
+  (``app.feeds.tasks``) and the manual run endpoint send regional sources here.
+* ``sentinel.regional.process(item_ids)``: the pipeline (``app.regional.pipeline.process``); idempotent.
+* ``sentinel.regional.process_pending`` every 5 minutes: items still ``new`` 10 minutes after they were stored
+  (a lost task, a worker restart or an earlier failure) are processed again.
 * ``sentinel.regional.refresh_ip_country``: reload ``ip_country_ranges`` from the RIPE NCC delegated-extended file.
-  It only runs when started by hand and ``SENTINEL_REGIONAL_IPCOUNTRY_ENABLED`` is true (the owner clears a legal
-  question on the file's terms of use first).
+  Deliberately NOT scheduled: it only runs when started by hand and ``SENTINEL_REGIONAL_IPCOUNTRY_ENABLED`` is true
+  (the owner clears a legal question on the file's terms of use first).
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import uuid
 from typing import Any
 
 # Defined before the Celery app is imported (see app/intel/tasks.py): celery_app collects BEAT_SCHEDULE on import.
-BEAT_SCHEDULE: dict[str, dict[str, Any]] = {}
+BEAT_SCHEDULE: dict[str, dict[str, Any]] = {
+    "regional-process-pending": {"task": "sentinel.regional.process_pending", "schedule": 300.0},
+}
 
 from app.db import get_sessionmaker  # noqa: E402
+from app.feeds.runner import run_feed  # noqa: E402
+from app.models import utcnow  # noqa: E402
 from app.regional import ipcountry  # noqa: E402
+from app.regional.pipeline.process import pending_item_ids, process_items, run_item_ids  # noqa: E402
 from app.workers.celery_app import celery_app  # noqa: E402
 from app.workers.runtime import run_async  # noqa: E402
+
+PROCESS_CHUNK = 20
+PENDING_AGE = dt.timedelta(minutes=10)
+PENDING_LIMIT = 200
+
+
+def enqueue_process(item_ids: list[uuid.UUID]) -> int:
+    """Send ``item_ids`` to ``sentinel.regional.process`` in chunks (seam for tests); returns the chunk count."""
+    chunks = [item_ids[i : i + PROCESS_CHUNK] for i in range(0, len(item_ids), PROCESS_CHUNK)]
+    for chunk in chunks:
+        process.delay([str(i) for i in chunk])
+    return len(chunks)
+
+
+async def pull_source(key: str, trigger: str = "schedule", triggered_by: uuid.UUID | None = None) -> dict[str, Any]:
+    outcome = await run_feed(key, trigger=trigger, triggered_by=triggered_by)
+    result = outcome.as_dict()
+    if outcome.run_id is not None:
+        async with get_sessionmaker()() as session:
+            ids = await run_item_ids(session, outcome.run_id)
+        result["process_chunks"] = enqueue_process(ids) if ids else 0
+    return result
+
+
+async def enqueue_pending(now: dt.datetime | None = None) -> int:
+    async with get_sessionmaker()() as session:
+        ids = await pending_item_ids(session, older_than=(now or utcnow()) - PENDING_AGE, limit=PENDING_LIMIT)
+    return enqueue_process(ids) if ids else 0
 
 
 async def refresh_ip_country_ranges() -> int:
@@ -23,6 +65,21 @@ async def refresh_ip_country_ranges() -> int:
         count = await ipcountry.refresh(session)
         await session.commit()
     return count
+
+
+@celery_app.task(name="sentinel.regional.pull", ignore_result=True)
+def pull(key: str, trigger: str = "schedule", triggered_by: str | None = None) -> dict[str, Any]:
+    return run_async(pull_source(key, trigger, uuid.UUID(triggered_by) if triggered_by else None))
+
+
+@celery_app.task(name="sentinel.regional.process", ignore_result=True)
+def process(item_ids: list[str]) -> dict[str, int]:
+    return run_async(process_items(item_ids))
+
+
+@celery_app.task(name="sentinel.regional.process_pending", ignore_result=True)
+def process_pending() -> int:
+    return run_async(enqueue_pending())
 
 
 @celery_app.task(name="sentinel.regional.refresh_ip_country", ignore_result=True)

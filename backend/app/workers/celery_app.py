@@ -1,6 +1,6 @@
 """Celery application.
 
-Worker:  celery -A app.workers.celery_app worker -Q default,feeds,alerts,notify,reports,maintenance
+Worker:  celery -A app.workers.celery_app worker -Q default,feeds,alerts,notify,reports,maintenance,regional
 Beat:    celery -A app.workers.celery_app beat   (exactly one replica)
 
 Tasks live in ``app/<pkg>/tasks.py`` (auto-imported). Each module may export ``BEAT_SCHEDULE`` (a dict
@@ -18,7 +18,7 @@ from celery import Celery
 from app.config import get_settings
 from app.core.discovery import import_app_modules
 
-QUEUES = ("default", "feeds", "alerts", "notify", "reports", "maintenance")
+QUEUES = ("default", "feeds", "alerts", "notify", "reports", "maintenance", "regional")
 TASK_ROUTES = {
     "sentinel.feeds.*": {"queue": "feeds"},
     "sentinel.exposure.*": {"queue": "feeds"},
@@ -27,6 +27,7 @@ TASK_ROUTES = {
     "sentinel.notify.*": {"queue": "notify"},
     "sentinel.reports.*": {"queue": "reports"},
     "sentinel.maintenance.*": {"queue": "maintenance"},
+    "sentinel.regional.*": {"queue": "regional"},
 }
 
 _settings = get_settings()

@@ -63,6 +63,10 @@ def test_registry_covers_every_alert_event_type():
             },
         ),
         ("feed.failed", {"feed.source_key", "feed.consecutive_failures"}),
+        (
+            "regional.asset_match",
+            {"regional.category", "regional.severity", "regional.countries", "regional.is_claim", "regional.matched"},
+        ),
     ],
 )
 def test_registry_uses_data_model_field_names(event_type, expected):
@@ -75,7 +79,9 @@ def test_every_event_type_exposes_risk_fields(event_type):
     assert FIELD_REGISTRY[event_type]["severity"].enum == ("info", "low", "medium", "high", "critical")
 
 
-@pytest.mark.parametrize("event_type", ["ioc.asset_match", "vuln.asset_match", "exposure.detected"])
+@pytest.mark.parametrize(
+    "event_type", ["ioc.asset_match", "vuln.asset_match", "exposure.detected", "regional.asset_match"]
+)
 def test_asset_fields_exist_only_for_events_with_an_asset(event_type):
     fields = FIELD_REGISTRY[event_type]
     assert fields["asset.criticality"].type == "number"

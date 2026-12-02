@@ -162,7 +162,9 @@ CITY_TERMS = [
             ("Nukus", "en"), ("Нукус", "ru"), ("Urgench", "en"), ("Urganch", "uz"), ("Ургенч", "ru"),
             ("Termez", "en"), ("Termiz", "uz"), ("Термез", "ru"), ("Jizzakh", "en"), ("Jizzax", "uz"),
             ("Джизак", "ru")),
-    *_terms("city", "UZ", 25, ("Karshi", "en"), ("Qarshi", "uz"), ("Карши", "ru")),
+    *_terms("city", "UZ", 25, ("Karshi", "en"), ("Карши", "ru")),
+    # "qarshi" is also the Uzbek word for "against" (Azerbaijani/Turkish "qarsi" folds the same): never decisive alone
+    *_terms("city", "UZ", 10, ("Qarshi", "uz")),
     *_terms("city", "UZ", 20, ("Navoi", "en"), ("Navoiy", "uz"), ("Навои", "ru")),  # also the poet's name
     # Kazakhstan
     *_terms("city", "KZ", 40, ("Almaty", "en"), ("Алматы", "ru")),
@@ -349,6 +351,7 @@ def seed_term_specs() -> list[TermSpec]:
             weight=seed.weight,
             aliases=seed.aliases,
             category=seed.category,
+            sector=seed.sector,
         )
         for seed, normalized in _unique_seeds()
     ]

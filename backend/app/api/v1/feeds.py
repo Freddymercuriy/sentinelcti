@@ -149,7 +149,8 @@ async def run_feed_now(
         details={"trigger": "manual"},
     )
     try:
-        await asyncio.to_thread(feed_tasks.enqueue_pull, key, "manual", principal.user_id)
+        enqueue = feed_tasks.enqueue_regional_pull if source.module == "regional" else feed_tasks.enqueue_pull
+        await asyncio.to_thread(enqueue, key, "manual", principal.user_id)
     except Exception:
         await session.rollback()
         logger.warning("could not enqueue a manual feed run", extra={"source_key": key}, exc_info=True)
