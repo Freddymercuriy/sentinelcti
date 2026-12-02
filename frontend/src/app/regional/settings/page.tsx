@@ -21,6 +21,7 @@ import {
   type RegionalLlmStatus,
   type RegionalSettings,
   type RegionalSettingsInput,
+  type RegionalTelegramStatus,
   type Severity,
 } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
@@ -92,11 +93,51 @@ function LlmStatusCard({ status, error, onRefresh, loading }: { status: Regional
   );
 }
 
+function TelegramStatusCard({ status, error, onRefresh, loading }: { status: RegionalTelegramStatus | null; error: ApiError | null; onRefresh: () => void; loading: boolean }) {
+  return (
+    <Section title="Telegram reader" actions={<Button size="sm" variant="ghost" busy={loading} onClick={onRefresh}>Refresh</Button>}>
+      {error ? (
+        <ErrorState error={error} onRetry={onRefresh} compact />
+      ) : !status ? (
+        <TableSkeleton rows={3} cols={2} />
+      ) : (
+        <div className="card space-y-3 p-3" aria-label="Telegram status">
+          {!status.session_present ? (
+            <div role="note" className="rounded-md border border-sky-500/30 bg-sky-500/5 p-2 text-sm text-sky-200">
+              <code>telegram_web</code> sources need no account. For <code>telegram_mtproto</code> sources: put{" "}
+              <code>TELEGRAM_API_ID</code>/<code>TELEGRAM_API_HASH</code> of a separate account in <code>.env</code>, run{" "}
+              <code>make load-secrets</code>, then run <code className="font-semibold">{status.login_command}</code> on the host.
+              The phone number, code and password are typed there and never stored.
+            </div>
+          ) : null}
+          <KeyValue
+            items={[
+              ["API credentials", <YesNo key="a" ok={status.api_credentials_present} label="api_id/api_hash stored (Vault-encrypted)" />],
+              ["Session", <YesNo key="s" ok={status.session_present} label="A reader session is stored (Vault-encrypted)" />],
+              ["Account", status.account_first_name ?? "—"],
+              ["Logged in", status.logged_in_at ? formatDateTime(status.logged_in_at) : "—"],
+              ["Enabled sources", `${status.web_sources_enabled} web preview / ${status.mtproto_sources_enabled} MTProto`],
+              [
+                "Last flood wait",
+                status.last_flood_wait
+                  ? `${formatNumber(status.last_flood_wait.seconds)} s at ${formatDateTime(status.last_flood_wait.at)}${status.last_flood_wait.source_key ? ` (${status.last_flood_wait.source_key})` : ""}`
+                  : "none",
+              ],
+              ["Log out", <code key="l">make telegram-logout</code>],
+            ]}
+          />
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export default function RegionalSettingsPage() {
   const { client, can } = useAuth();
   const allowed = can("regional:configure");
   const settings = useApiQuery<RegionalSettings>(allowed ? "/regional/settings" : null);
   const llmStatus = useApiQuery<RegionalLlmStatus>(allowed ? "/regional/llm/status" : null);
+  const telegramStatus = useApiQuery<RegionalTelegramStatus>(allowed ? "/regional/telegram/status" : null);
   const { attempt, busy } = useAction();
   const [form, setForm] = useState<RegionalSettingsInput | null>(null);
   const [legalRef, setLegalRef] = useState("");
@@ -221,6 +262,7 @@ export default function RegionalSettingsPage() {
         </Button>
       </div>
       <LlmStatusCard status={llmStatus.data} error={llmStatus.error} loading={llmStatus.loading} onRefresh={llmStatus.reload} />
+      <TelegramStatusCard status={telegramStatus.data} error={telegramStatus.error} loading={telegramStatus.loading} onRefresh={telegramStatus.reload} />
     </div>
   );
 }

@@ -14,7 +14,9 @@ import type {
 /** backend/app/models/regional.py LEGAL_REF_PATTERN, 2-64 characters */
 export const LEGAL_REF_RE = /^[A-Za-z0-9][A-Za-z0-9 ._:/#()-]*$/;
 export const SOURCE_KEY_RE = /^[a-z0-9][a-z0-9_]{0,47}$/;
-export const TELEGRAM_CHANNEL_RE = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
+/** Telegram usernames: a-z (case-insensitive), 0-9 and underscores, 5-32 characters (core.telegram.org). */
+export const TELEGRAM_USERNAME_RE = /^[A-Za-z0-9_]{5,32}$/;
+export const TELEGRAM_CONNECTORS: readonly RegionalConnector[] = ["telegram_web", "telegram_mtproto"];
 export const ONION_V3_RE = /^http:\/\/[a-z2-7]{56}\.onion\/?$/;
 export const GDELT_FIPS = ["UZ", "KZ", "KG", "TI", "TX"] as const;
 export const SOURCED_KINDS: readonly TermKind[] = ["actor", "campaign"];
@@ -55,7 +57,7 @@ export function buildConfig(connector: RegionalConnector, target: string, countr
       return { countries };
     case "telegram_web":
     case "telegram_mtproto":
-      return { channel: t.replace(/^@/, "") };
+      return { username: telegramUsername(t) };
     case "onion":
       return { base_url: t, list_paths: ["/"] };
   }
@@ -73,14 +75,30 @@ export function targetError(connector: RegionalConnector, target: string): strin
       return null;
     case "telegram_web":
     case "telegram_mtproto":
-      return TELEGRAM_CHANNEL_RE.test(t.replace(/^@/, "")) ? null : "A public channel username (5-32 characters)";
+      return TELEGRAM_USERNAME_RE.test(telegramUsername(t))
+        ? null
+        : "A public channel username: letters, digits and _ (5-32 characters)";
     case "onion":
       return ONION_V3_RE.test(t) ? null : "An http://<56 characters>.onion v3 address";
   }
 }
 
 export function targetLabel(connector: RegionalConnector): string {
-  return { rss: "Feed URL", html: "Page URL", gdelt: "Query", ransomwarelive: "Countries only", telegram_web: "Channel", telegram_mtproto: "Channel", onion: "Onion address" }[connector];
+  return { rss: "Feed URL", html: "Page URL", gdelt: "Query", ransomwarelive: "Countries only", telegram_web: "Channel username", telegram_mtproto: "Channel username", onion: "Onion address" }[connector];
+}
+
+export function isTelegram(connector: string | null | undefined): boolean {
+  return TELEGRAM_CONNECTORS.includes(connector as RegionalConnector);
+}
+
+/** "@name", "name" or "https://t.me/name" -> "name" (private invite links are not accepted here). */
+export function telegramUsername(value: string): string {
+  return value.trim().replace(/^https:\/\/t\.me\//, "").replace(/^@/, "");
+}
+
+/** The message link of a Telegram item, only when it really is a t.me message URL. */
+export function telegramMessageLink(url: string | null | undefined): string | null {
+  return url && /^https:\/\/t\.me\/[A-Za-z0-9_]{5,32}\/\d+$/.test(url) ? url : null;
 }
 
 export function sourceRefError(kind: TermKind, sourceRef: string): string | null {

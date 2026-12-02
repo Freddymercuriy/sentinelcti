@@ -11,7 +11,7 @@ import { useAuth } from "@/lib/auth";
 import { cx, humanize, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 import { ApproveDialog, RejectDialog } from "@/components/regional/CandidateDialogs";
-import { buildConfig, legalRefError, sourceKeyError, targetError, targetLabel } from "@/lib/regional";
+import { buildConfig, isTelegram, legalRefError, sourceKeyError, targetError, targetLabel } from "@/lib/regional";
 import {
   CANDIDATE_STATUSES,
   PUBLICATION_POLICIES,
@@ -98,15 +98,32 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
           <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} maxLength={200} />
         </Field>
         <Field label="Connector">
-          <select className="input" value={form.connector} onChange={(e) => setForm({ ...form, connector: e.target.value as RegionalConnector })}>
+          <select
+            className="input"
+            value={form.connector}
+            onChange={(e) => {
+              const connector = e.target.value as RegionalConnector;
+              // Telegram sources are always "telegram_channel" (the backend refuses any other type)
+              setForm({ ...form, connector, source_type: isTelegram(connector) ? "telegram_channel" : form.source_type === "telegram_channel" ? "news" : form.source_type });
+            }}
+          >
             {REGIONAL_CONNECTORS.map((c) => <option key={c} value={c}>{humanize(c)}</option>)}
           </select>
         </Field>
-        <Field label={targetLabel(form.connector)} error={form.target ? errors.target : null}>
+        <Field label={targetLabel(form.connector)} error={form.target ? errors.target : null} hint={isTelegram(form.connector) ? "Public channel, e.g. example_channel (no invite links)" : undefined}>
           <input className="input" value={form.target} disabled={form.connector === "ransomwarelive"} onChange={(e) => setForm({ ...form, target: e.target.value })} maxLength={2048} />
         </Field>
+        {isTelegram(form.connector) ? (
+          <p className="col-span-2 rounded-md border border-cyan-500/30 bg-cyan-500/5 p-2 text-xs text-cyan-200" role="note">
+            {form.connector === "telegram_web"
+              ? "Reads the public web preview t.me/s/<channel>; no account needed."
+              : "Reads through the dedicated reader account: run make telegram-login on the host before enabling."}{" "}
+            Only the message id, date, masked text and link are kept; authors, forwards, replies, reactions and views are dropped.
+            Telegram content never goes to an LLM, and new Telegram sources default to the review policy.
+          </p>
+        ) : null}
         <Field label="Source type">
-          <select className="input" value={form.source_type} onChange={(e) => setForm({ ...form, source_type: e.target.value as RegionalSourceType })}>
+          <select className="input" value={form.source_type} disabled={isTelegram(form.connector)} onChange={(e) => setForm({ ...form, source_type: e.target.value as RegionalSourceType })}>
             {REGIONAL_SOURCE_TYPES.map((t) => <option key={t} value={t}>{humanize(t)}</option>)}
           </select>
         </Field>
@@ -124,7 +141,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
         </Field>
         <Field label="Publication policy">
           <select className="input" value={form.publication_policy} onChange={(e) => setForm({ ...form, publication_policy: e.target.value as PublicationPolicy | "" })}>
-            <option value="">Default for the reliability</option>
+            <option value="">{isTelegram(form.connector) ? "Default for Telegram (review)" : "Default for the reliability"}</option>
             {PUBLICATION_POLICIES.map((p) => <option key={p} value={p}>{humanize(p)}</option>)}
           </select>
         </Field>
