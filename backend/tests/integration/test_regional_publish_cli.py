@@ -11,6 +11,7 @@ import respx
 from sqlalchemy import select
 
 from app import cli
+from app.core import crypto
 from app.models import AuditLog, NotificationChannel
 from app.outputs.channels.telegram import API_BASE
 from app.outputs.delivery import channel_secret
@@ -45,6 +46,28 @@ async def test_load_secrets_creates_a_disabled_feed_channel_and_never_calls_tele
     for entry in audit:
         text = json.dumps(entry.details)
         assert token.split(":")[1] not in text and rotated.split(":")[1] not in text
+    assert not respx.calls  # no request to the Bot API
+
+
+@respx.mock
+async def test_load_secrets_replaces_an_unreadable_bot_token_and_disables_the_channel(session):
+    """After the dev Vault restarts the stored token is unreadable: load-secrets stores the .env token again and
+    disables the channel, as for a changed token, so an admin re-enables it through the UI's Bot API checks."""
+    token = random_token()
+    env = {"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_CHANNEL_ID": CHAT}
+    assert (await cli.load_secrets(env))["telegram_channel"] == "set"
+    channel = await feed_channel(session)
+    channel.enabled = True
+    channel.secret_ciphertext = await crypto.encrypt_secret(token, context="another-key")
+    await session.commit()
+
+    assert (await cli.load_secrets(env))["telegram_channel"] == "replaced"
+    channel = await feed_channel(session)
+    assert channel.enabled is False and await channel_secret(channel) == token
+    assert (await cli.load_secrets(env))["telegram_channel"] == "unchanged"
+    audit = (await session.execute(select(AuditLog).where(AuditLog.target_type == "channel"))).scalars().all()
+    assert [a.details["previous_secret_unreadable"] for a in audit] == [False, True]
+    assert token.split(":")[1] not in json.dumps([a.details for a in audit])
     assert not respx.calls  # no request to the Bot API
 
 
