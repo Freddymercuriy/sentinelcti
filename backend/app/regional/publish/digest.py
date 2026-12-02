@@ -121,6 +121,8 @@ async def plan_digest(session: AsyncSession, now: dt.datetime) -> dict[str, Any]
                 status="pending",
                 digest_date=day,
                 snapshot={"incident_ids": [str(i.id) for i in incidents]},
+                created_at=now,
+                updated_at=now,
             )
             .on_conflict_do_nothing(index_elements=["channel_id", "digest_date"], index_where=text("kind = 'digest'"))
             .returning(RegionalPublication.id)

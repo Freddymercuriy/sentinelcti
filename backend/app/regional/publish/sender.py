@@ -239,28 +239,31 @@ async def _window_incidents(session: AsyncSession, now: dt.datetime) -> list[Reg
     )
 
 
-async def _last_published(
+async def _published_rows(
     session: AsyncSession, incident_ids: Sequence[uuid.UUID]
-) -> dict[tuple[uuid.UUID, uuid.UUID], RegionalPublication]:
-    """Latest post/update row per (incident, channel) that was sent or is still on its way."""
+) -> dict[tuple[uuid.UUID, uuid.UUID], list[RegionalPublication]]:
+    """Post/update rows per (incident, channel) that were sent or are still on their way."""
+    out: dict[tuple[uuid.UUID, uuid.UUID], list[RegionalPublication]] = defaultdict(list)
     if not incident_ids:
-        return {}
+        return out
     rows = (
         await session.execute(
-            select(RegionalPublication)
-            .where(
+            select(RegionalPublication).where(
                 RegionalPublication.incident_id.in_(list(incident_ids)),
                 RegionalPublication.kind.in_(("post", "update")),
                 RegionalPublication.status.in_(("pending", "retrying", "sent")),
             )
-            .order_by(RegionalPublication.created_at, RegionalPublication.id)
         )
     ).scalars()
-    latest: dict[tuple[uuid.UUID, uuid.UUID], RegionalPublication] = {}
     for row in rows:
         if row.incident_id is not None and row.channel_id is not None:
-            latest[(row.incident_id, row.channel_id)] = row
-    return latest
+            out[(row.incident_id, row.channel_id)].append(row)
+    return out
+
+
+def last_sent(rows: Sequence[RegionalPublication]) -> RegionalPublication | None:
+    sent = [r for r in rows if r.status == "sent" and r.sent_at is not None]
+    return max(sent, key=lambda r: (_utc(r.sent_at or r.created_at), r.kind == "update")) if sent else None
 
 
 async def evaluate(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
@@ -269,10 +272,10 @@ async def evaluate(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
     by_reliability = dict(row.publication_policy_by_reliability or {})
     incidents = await _window_incidents(session, now)
     facts = await incident_facts(session, [i.id for i in incidents])
-    latest = await _last_published(session, [i.id for i in incidents])
-    by_incident: dict[uuid.UUID, list[RegionalPublication]] = defaultdict(list)
-    for (incident_id, _channel), pub in latest.items():
-        by_incident[incident_id].append(pub)
+    published = await _published_rows(session, [i.id for i in incidents])
+    by_incident: dict[uuid.UUID, list[RegionalPublication | None]] = defaultdict(list)
+    for (incident_id, _channel), rows in published.items():
+        by_incident[incident_id].append(last_sent(rows))
     counts: Counter[str] = Counter()
     for incident in incidents:
         decision = decision_for(incident, facts[incident.id], by_reliability)
@@ -284,7 +287,7 @@ async def evaluate(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
             decision == "review"
             and incident.publish_review == "approved"
             and any(
-                p.status == "sent" and significant_change(p.snapshot or {}, incident) for p in by_incident[incident.id]
+                p is not None and significant_change(p.snapshot or {}, incident) for p in by_incident[incident.id]
             )
         ):
             values["publish_review"] = None  # an update of a reviewed incident needs a new review
@@ -322,15 +325,16 @@ async def plan(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
         if _utc(i.last_seen_at) >= since and SEVERITY_RANK.get(i.severity, 0) >= floor
     ]
     facts = await incident_facts(session, [i.id for i in incidents])
-    latest = await _last_published(session, [i.id for i in incidents])
+    published = await _published_rows(session, [i.id for i in incidents])
     counts: Counter[str] = Counter()
     for incident in incidents:
         decision = decision_for(incident, facts[incident.id], by_reliability)
         if not publishable(incident, facts[incident.id], decision):
             continue
         for channel in channels:
-            last = latest.get((incident.id, channel.id))
-            if last is None:
+            rows = published.get((incident.id, channel.id), [])
+            post = next((r for r in rows if r.kind == "post"), None)
+            if post is None:
                 inserted = await session.execute(
                     insert(RegionalPublication)
                     .values(
@@ -341,6 +345,8 @@ async def plan(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
                         status="pending",
                         decision=decision,
                         snapshot=snapshot(incident),
+                        created_at=now,
+                        updated_at=now,
                     )
                     .on_conflict_do_nothing(
                         index_elements=["incident_id", "channel_id"], index_where=text("kind = 'post'")
@@ -350,16 +356,11 @@ async def plan(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
                 if inserted.scalar() is not None:
                     counts["post_planned"] += 1
                 continue
-            if last.status != "sent" or not significant_change(last.snapshot or {}, incident):
-                continue
-            post_message_id = await session.scalar(
-                select(RegionalPublication.telegram_message_id).where(
-                    RegionalPublication.incident_id == incident.id,
-                    RegionalPublication.channel_id == channel.id,
-                    RegionalPublication.kind == "post",
-                )
-            )
-            if post_message_id is None:
+            if any(r.status != "sent" for r in rows):
+                continue  # something for this incident is still on its way
+            last = last_sent(rows)
+            post_message_id = post.telegram_message_id
+            if last is None or post_message_id is None or not significant_change(last.snapshot or {}, incident):
                 continue
             session.add(
                 RegionalPublication(
@@ -370,6 +371,8 @@ async def plan(session: AsyncSession, now: dt.datetime) -> dict[str, int]:
                     decision=decision,
                     reply_to_message_id=post_message_id,
                     snapshot=snapshot(incident),
+                    created_at=now,
+                    updated_at=now,
                 )
             )
             counts["update_planned"] += 1
