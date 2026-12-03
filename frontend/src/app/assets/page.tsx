@@ -7,6 +7,7 @@ import { KeyValue, Mono, PageHeader, Section, tableCls } from "@/components/ui/D
 import { Field, ListInput, Toggle } from "@/components/ui/Form";
 import { Drawer, Modal, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableFooter, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { monitorBlocker, type MonitorFlag } from "@/lib/assets";
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, humanize } from "@/lib/format";
@@ -175,6 +176,17 @@ function AssetDrawer({ asset, onClose, onChanged }: { asset: Asset | null; onClo
   );
 }
 
+const COLUMNS: Column<Asset>[] = [
+  { label: "Asset", sort: (a) => a.value },
+  { label: "Type", sort: (a) => a.type },
+  { label: "Crit.", sort: (a) => a.criticality },
+  { label: "Env", sort: (a) => a.environment },
+  { label: "Verified", sort: (a) => (a.verified ? 0 : 1) },
+  ...MONITORS.map(([flag, label]): Column<Asset> => ({ label, sort: (a) => (a[flag] ? 0 : 1) })),
+  { label: "Software", sort: (a) => a.software.length },
+  { label: "", srLabel: "Actions" },
+];
+
 export default function AssetsPage() {
   const { client, can } = useAuth();
   const allowed = can("assets:read");
@@ -189,6 +201,13 @@ export default function AssetsPage() {
   const confirm = useConfirm();
   const [editing, setEditing] = useState<Asset | "new" | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const { sorted, sort, toggle } = useSort(list.items, COLUMNS);
+  const active = [type, verified, q.trim()].filter(Boolean).length;
+  const clear = () => {
+    setType("");
+    setVerified("");
+    setQ("");
+  };
   if (!allowed) return <NotPermitted />;
   const replace = (a: Asset) => list.setItems((items) => (items.some((x) => x.id === a.id) ? items.map((x) => (x.id === a.id ? a : x)) : [a, ...items]));
   const open = list.items.find((a) => a.id === openId) ?? null;
@@ -211,26 +230,28 @@ export default function AssetsPage() {
             <option value="false">Unverified</option>
           </select>
         </Field>
+        <div className="ml-auto">
+          <Button size="sm" variant="ghost" disabled={active === 0} onClick={clear}>Clear filters</Button>
+        </div>
       </div>
+      <TableToolbar>{active > 0 ? `${active} ${active === 1 ? "filter" : "filters"} applied` : "All assets"}</TableToolbar>
       {list.error ? (
         <ErrorState error={list.error} onRetry={list.reload} />
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Asset", "Type", "Crit.", "Env", "Verified", ...MONITORS.map(([, l]) => l), "Software", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
               {list.loading ? (
                 <tr><td colSpan={10}><TableSkeleton rows={8} cols={8} /></td></tr>
               ) : list.items.length === 0 ? (
-                <tr><td colSpan={10}><EmptyState title="No assets match" /></td></tr>
-              ) : list.items.map((a) => (
+                <tr><td colSpan={10}><EmptyState title={active > 0 ? "No assets match" : "No assets yet"} action={active > 0 ? <Button size="sm" onClick={clear}>Clear filters</Button> : writable ? <Button size="sm" variant="primary" onClick={() => setEditing("new")}>Add asset</Button> : undefined}>{active > 0 ? "Adjust or clear the filters." : "Add the domains, hosts and applications you own; vulnerabilities and exposures are matched against them."}</EmptyState></td></tr>
+              ) : sorted.map((a) => (
                 <tr key={a.id} className={tableCls.tr}>
                   <td className={tableCls.td}>
                     <button type="button" className="text-left hover:underline" onClick={() => setOpenId(a.id)}><Mono>{a.value}</Mono></button>
                     <div className="flex flex-wrap items-center gap-1 text-xs text-muted">
-                      {a.display_name ?? ""}{a.internet_facing ? <Badge className="border-sky-500/40 bg-sky-500/10 text-sky-300">internet</Badge> : null}
+                      {a.display_name ?? ""}{a.internet_facing ? <Badge className="border-accent-line bg-accent-soft text-accent">internet</Badge> : null}
                       {a.tags.slice(0, 3).map((t) => <Chip key={t}>{t}</Chip>)}
                     </div>
                   </td>
@@ -261,7 +282,7 @@ export default function AssetsPage() {
                     {writable ? (
                       <>
                         <Button size="sm" variant="ghost" onClick={() => setEditing(a)}>Edit</Button>
-                        <Button size="sm" variant="ghost" busy={busy === `del-${a.id}`} onClick={async () => {
+                        <Button size="sm" variant="danger" className="ml-1" busy={busy === `del-${a.id}`} onClick={async () => {
                           if (!(await confirm({ title: `Delete ${a.value}?`, body: "Assets referenced by exposures cannot be deleted.", confirmLabel: "Delete", danger: true }))) return;
                           const ok = await attempt(`del-${a.id}`, () => client.del(`/assets/${a.id}`).then(() => true), "Asset deleted");
                           if (ok) list.setItems((items) => items.filter((x) => x.id !== a.id));
@@ -273,7 +294,7 @@ export default function AssetsPage() {
               ))}
             </tbody>
           </table>
-          {list.hasMore ? <div className="flex justify-center border-t border-line p-2"><Button size="sm" busy={list.loadingMore} onClick={() => void list.loadMore()}>Load more</Button></div> : null}
+          <TableFooter shown={list.items.length} hasMore={list.hasMore} loadingMore={list.loadingMore} onLoadMore={() => void list.loadMore()} noun="assets" />
         </div>
       )}
       <AssetDialog asset={editing} onClose={() => setEditing(null)} onSaved={(a) => { setEditing(null); replace(a); }} />

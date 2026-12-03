@@ -8,10 +8,11 @@ import { Mono, PageHeader, tableCls } from "@/components/ui/Display";
 import { Field, ListInput, Toggle } from "@/components/ui/Form";
 import { Modal, useConfirm, useToast } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
-import { SEVERITIES, type Severity } from "@/lib/severity";
+import { SEVERITIES, severityRank, type Severity } from "@/lib/severity";
 import { botTokenError, chatIdError } from "@/lib/regional";
 import { CHANNEL_TYPES, type Channel, type ChannelIn, type ChannelType } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
@@ -167,6 +168,16 @@ function configSummary(c: Channel): string {
   }
 }
 
+const COLUMNS: Column<Channel>[] = [
+  { label: "Channel", sort: (c) => c.name },
+  { label: "Type", sort: (c) => c.type },
+  { label: "Min severity", sort: (c) => severityRank(c.min_severity) },
+  { label: "Destination" },
+  { label: "Secret", sort: (c) => (c.has_secret ? 0 : 1) },
+  { label: "Updated", sort: (c) => c.updated_at },
+  { label: "", srLabel: "Actions" },
+];
+
 export default function ChannelsPage() {
   const { client, can } = useAuth();
   const allowed = can("channels:read");
@@ -176,6 +187,7 @@ export default function ChannelsPage() {
   const toast = useToast();
   const confirm = useConfirm();
   const [editing, setEditing] = useState<Channel | "new" | null>(null);
+  const { sorted, sort, toggle } = useSort(data, COLUMNS);
   if (!allowed) return <NotPermitted />;
   return (
     <div>
@@ -183,24 +195,24 @@ export default function ChannelsPage() {
       {error ? (
         <ErrorState error={error} onRetry={reload} />
       ) : (
+        <>
+        <TableToolbar>{data ? `${data.length} ${data.length === 1 ? "channel" : "channels"}` : null}</TableToolbar>
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Channel", "Type", "Min severity", "Destination", "Secret", "Updated", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
               {!data ? (
                 <tr><td colSpan={7}><TableSkeleton rows={4} cols={6} /></td></tr>
               ) : data.length === 0 ? (
-                <tr><td colSpan={7}><EmptyState title="No channels configured" /></td></tr>
+                <tr><td colSpan={7}><EmptyState title="No channels configured" action={writable ? <Button size="sm" variant="primary" onClick={() => setEditing("new")}>New channel</Button> : undefined}>Add Slack, email, Telegram or a webhook so alerts and reports reach your team.</EmptyState></td></tr>
               ) : (
-                data.map((c) => (
+                sorted.map((c) => (
                   <tr key={c.id} className={tableCls.tr}>
                     <td className={tableCls.td}><div className="font-medium">{c.name}</div>{!c.enabled ? <StatusBadge status="disabled" /> : null}</td>
                     <td className={cx(tableCls.td, "font-mono text-xs")}>{c.type}</td>
                     <td className={tableCls.td}><SeverityBadge severity={c.min_severity} /></td>
-                    <td className={cx(tableCls.td, "max-w-[20rem] truncate font-mono text-xs text-slate-300")} title={configSummary(c)}>{configSummary(c)}</td>
-                    <td className={cx(tableCls.td, "text-xs")}>{c.has_secret ? <span className="text-emerald-300">configured · <Mono>{c.secret_fingerprint}</Mono></span> : <span className="text-muted">none</span>}</td>
+                    <td className={cx(tableCls.td, "max-w-[20rem] truncate font-mono text-xs text-fg-2")} title={configSummary(c)}>{configSummary(c)}</td>
+                    <td className={cx(tableCls.td, "text-xs")}>{c.has_secret ? <span className="text-ok">configured · <Mono>{c.secret_fingerprint}</Mono></span> : <span className="text-muted">none</span>}</td>
                     <td className={cx(tableCls.td, "text-xs text-muted")}>{timeAgo(c.updated_at)}</td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
                       {writable ? (
@@ -210,7 +222,7 @@ export default function ChannelsPage() {
                             if (r) toast(r.ok ? "success" : "error", r.ok ? `Test message delivered to ${c.name}` : `Test failed: ${r.error ?? "unknown error"}`);
                           }}>Test</Button>
                           <Button size="sm" variant="ghost" onClick={() => setEditing(c)}>Edit</Button>
-                          <Button size="sm" variant="ghost" busy={busy === `del-${c.id}`} onClick={async () => {
+                          <Button size="sm" variant="danger" className="ml-1" busy={busy === `del-${c.id}`} onClick={async () => {
                             if (!(await confirm({ title: `Delete ${c.name}?`, body: "Rules and report definitions that reference it stop notifying it.", confirmLabel: "Delete", danger: true }))) return;
                             await attempt(`del-${c.id}`, () => client.del(`/channels/${c.id}`), "Channel deleted");
                             reload();
@@ -224,6 +236,7 @@ export default function ChannelsPage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
       <ChannelDialog channel={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
     </div>

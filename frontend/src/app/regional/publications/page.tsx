@@ -7,11 +7,24 @@ import { Button } from "@/components/ui/Button";
 import { PageHeader, tableCls } from "@/components/ui/Display";
 import { Field } from "@/components/ui/Form";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, humanize } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 import { decisionLabel } from "@/lib/regional";
 import { PUBLICATION_KINDS, PUBLICATION_STATUSES, type Page, type PublicationKind, type PublicationStatus, type RegionalPublication } from "@/lib/types";
+
+const COLUMNS: Column<RegionalPublication>[] = [
+  { label: "Created", sort: (p) => p.created_at },
+  { label: "Kind", sort: (p) => p.kind },
+  { label: "Status", sort: (p) => p.status },
+  { label: "Channel", sort: (p) => p.channel_name },
+  { label: "Incident" },
+  { label: "Decision", sort: (p) => p.decision },
+  { label: "Attempts", sort: (p) => p.attempts },
+  { label: "Message", sort: (p) => p.telegram_message_id },
+  { label: "Error", sort: (p) => p.last_error },
+];
 
 export default function RegionalPublicationsPage() {
   const { can } = useAuth();
@@ -25,6 +38,7 @@ export default function RegionalPublicationsPage() {
     limit: 50,
     cursor: cursor ?? undefined,
   });
+  const { sorted, sort, toggle } = useSort(log.data?.items, COLUMNS);
   if (!allowed) return <NotPermitted />;
   const reset = () => setCursor(null);
   return (
@@ -58,13 +72,13 @@ export default function RegionalPublicationsPage() {
           <EmptyState title="Nothing published yet">Publishing is off by default; posts appear here once an admin turns it on.</EmptyState>
         )
       ) : (
+        <div>
+          <TableToolbar>{`${log.data.items.length} publications on this page${cursor ? " · older page" : " · newest first"}`}</TableToolbar>
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Created", "Kind", "Status", "Channel", "Incident", "Decision", "Attempts", "Message", "Error"].map((h) => <th key={h} className={tableCls.th}>{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
-              {log.data.items.map((p) => (
+              {sorted.map((p) => (
                 <tr key={p.id} className={tableCls.tr}>
                   <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(p.created_at)}</td>
                   <td className={tableCls.td}>
@@ -80,7 +94,7 @@ export default function RegionalPublicationsPage() {
                     {p.kind === "digest" ? (
                       `${p.incident_count} incidents`
                     ) : p.incident_id ? (
-                      <Link href={`/regional/incidents/${encodeURIComponent(p.incident_id)}`} className="text-sky-300 hover:underline">Open incident</Link>
+                      <Link href={`/regional/incidents/${encodeURIComponent(p.incident_id)}`} className="text-accent hover:underline">Open incident</Link>
                     ) : (
                       <span className="text-muted">deleted</span>
                     )}
@@ -91,11 +105,12 @@ export default function RegionalPublicationsPage() {
                     {p.telegram_message_id ?? "—"}
                     {p.reply_to_message_id ? <div className="text-muted">reply to {p.reply_to_message_id}</div> : null}
                   </td>
-                  <td className={cx(tableCls.td, "max-w-xs text-xs text-red-300")}>{p.last_error ?? ""}</td>
+                  <td className={cx(tableCls.td, "max-w-xs text-xs text-danger")}>{p.last_error ?? ""}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       )}
       <div className="flex gap-2">

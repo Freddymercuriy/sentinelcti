@@ -1,5 +1,6 @@
 "use client";
 
+import { CircleCheck, CircleDashed, CirclePause, CircleX, LoaderCircle, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -7,6 +8,7 @@ import { Mono, PageHeader, Tabs, tableCls } from "@/components/ui/Display";
 import { ChipGroup, Field } from "@/components/ui/Form";
 import { Modal, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, humanize, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
@@ -81,13 +83,15 @@ function SelectorFields({
   );
 }
 
-const CONNECTION_STYLE: Record<SourceConnection, { label: string; dot: string; text: string }> = {
-  online: { label: "Active", dot: "bg-emerald-400", text: "text-emerald-300" },
-  offline: { label: "Offline", dot: "bg-red-500", text: "text-red-300" },
-  checking: { label: "Checking…", dot: "bg-amber-400 animate-pulse", text: "text-amber-200" },
-  unknown: { label: "Not checked", dot: "bg-slate-500", text: "text-muted" },
-  paused: { label: "Paused", dot: "bg-slate-600", text: "text-muted" },
+// Each state has its own icon, so the connection never reads from colour alone.
+const CONNECTION_STYLE: Record<SourceConnection, { label: string; icon: LucideIcon; text: string; spin?: boolean }> = {
+  online: { label: "Active", icon: CircleCheck, text: "text-ok" },
+  offline: { label: "Offline", icon: CircleX, text: "text-danger" },
+  checking: { label: "Checking…", icon: LoaderCircle, text: "text-warn", spin: true },
+  unknown: { label: "Not checked", icon: CircleDashed, text: "text-muted" },
+  paused: { label: "Paused", icon: CirclePause, text: "text-muted" },
 };
+const CONNECTION_RANK: Record<SourceConnection, number> = { offline: 0, checking: 1, unknown: 2, online: 3, paused: 4 };
 
 export function ConnectionBadge({ source }: { source: Pick<RegionalSource, "connection" | "connection_error" | "last_success_at"> }) {
   const style = CONNECTION_STYLE[source.connection] ?? CONNECTION_STYLE.unknown;
@@ -103,7 +107,7 @@ export function ConnectionBadge({ source }: { source: Pick<RegionalSource, "conn
             : "Not run yet";
   return (
     <span className={cx("inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium", style.text)} title={title} aria-label={`Connection: ${style.label}`}>
-      <span className={cx("inline-block h-2.5 w-2.5 rounded-full", style.dot)} aria-hidden />
+      <style.icon size={14} aria-hidden className={cx("shrink-0", style.spin && "animate-spin")} />
       {style.label}
     </span>
   );
@@ -196,7 +200,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
           <input className="input" value={form.target} disabled={form.connector === "ransomwarelive"} onChange={(e) => setForm({ ...form, target: e.target.value })} maxLength={2048} />
         </Field>
         {isTelegram(form.connector) ? (
-          <p className="col-span-2 rounded-md border border-cyan-500/30 bg-cyan-500/5 p-2 text-xs text-cyan-200" role="note">
+          <p className="col-span-2 rounded-md border border-cyan-line bg-cyan-soft p-2 text-xs text-cyan" role="note">
             {form.connector === "telegram_web"
               ? "Reads the public web preview t.me/s/<channel>; no account needed."
               : "Reads through the dedicated reader account: run make telegram-login on the host before enabling."}{" "}
@@ -205,7 +209,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
           </p>
         ) : null}
         {isOnion(form.connector) ? (
-          <p className="col-span-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-200" role="note" aria-label="Onion source warning">
+          <p className="col-span-2 rounded-md border border-warn-line bg-warn-soft p-2 text-xs text-warn" role="note" aria-label="Onion source warning">
             <strong>Owner approval required.</strong> Only the owner enters an onion address, typed in by hand; never one found by
             searching. It is read over Tor by the darkweb worker only (compose profile darkweb), listing pages only: no login,
             CAPTCHA, forms, downloads or links followed. Onion content is never published and never sent to an LLM. Give the
@@ -226,7 +230,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
         </Field>
         <div className="col-span-2">
           <ChipGroup label="Country focus" options={REGIONAL_COUNTRIES} value={form.country_focus} onChange={(v) => setForm({ ...form, country_focus: v })} />
-          {errors.countries ? <div className="mt-1 text-xs text-red-300">{errors.countries}</div> : null}
+          {errors.countries ? <div className="mt-1 text-xs text-danger">{errors.countries}</div> : null}
         </div>
         <Field label="Legal reference" error={form.legal_ref ? errors.legal_ref : null} hint="Required">
           <input className="input" value={form.legal_ref} onChange={(e) => setForm({ ...form, legal_ref: e.target.value })} maxLength={64} />
@@ -248,6 +252,28 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
   );
 }
 
+const SOURCE_COLUMNS: Column<RegionalSource>[] = [
+  { label: "Source", sort: (s) => s.name },
+  { label: "Connector", sort: (s) => s.connector },
+  { label: "Connection", sort: (s) => CONNECTION_RANK[s.connection] ?? 5 },
+  { label: "Reliability", sort: (s) => s.reliability },
+  { label: "Policy", sort: (s) => s.profile?.publication_policy },
+  { label: "Status", sort: (s) => s.status },
+  { label: "Last run", sort: (s) => s.last_run_at },
+  { label: "Failures", sort: (s) => s.consecutive_failures, align: "center" },
+  { label: "", srLabel: "Actions" },
+];
+const CANDIDATE_COLUMNS: Column<RegionalCandidate>[] = [
+  { label: "Candidate", sort: (c) => c.name },
+  { label: "URL", sort: (c) => c.url },
+  { label: "Connector", sort: (c) => c.connector },
+  { label: "Type", sort: (c) => c.source_type },
+  { label: "Countries", sort: (c) => c.country_focus.join(", ") },
+  { label: "Suggested", sort: (c) => c.suggested_reliability },
+  { label: "Status", sort: (c) => c.status },
+  { label: "", srLabel: "Actions" },
+];
+
 function SourcesTable({ sources, onChanged, onDeleted, onChecked }: { sources: RegionalSource[]; onChanged: (s: RegionalSource) => void; onDeleted: (key: string) => void; onChecked: () => void }) {
   const { client, can } = useAuth();
   const { attempt, busy } = useAction();
@@ -256,23 +282,24 @@ function SourcesTable({ sources, onChanged, onDeleted, onChecked }: { sources: R
   const [warnings, setWarnings] = useState<{ name: string; messages: string[] } | null>(null);
   const configure = can("regional:configure");
   const runFeeds = can("feeds:run");
+  const { sorted, sort, toggle } = useSort(sources, SOURCE_COLUMNS);
   if (sources.length === 0) return <EmptyState title="No regional sources yet">Approve a candidate or register a source.</EmptyState>;
+  const offline = sources.filter((s) => s.connection === "offline").length;
   return (
     <div>
       {warnings ? (
-        <div role="alert" className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+        <div role="alert" className="mb-3 rounded-md border border-warn-line bg-warn-soft p-3 text-sm text-warn">
           <div className="font-medium">{warnings.name} is enabled, with a warning</div>
           <ul className="mt-1 list-disc pl-5 text-xs">{warnings.messages.map((m) => <li key={m}>{m}</li>)}</ul>
           <Button size="sm" variant="ghost" onClick={() => setWarnings(null)}>Dismiss</Button>
         </div>
       ) : null}
+      <TableToolbar>{`${sources.length} ${sources.length === 1 ? "source" : "sources"} · ${sources.filter((s) => s.enabled).length} enabled${offline ? ` · ${offline} offline` : ""}`}</TableToolbar>
       <div className={tableCls.wrap}>
         <table className={tableCls.table}>
-          <thead>
-            <tr>{["Source", "Connector", "Connection", "Reliability", "Policy", "Status", "Last run", "Failures", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
-          </thead>
+          <SortHead columns={SOURCE_COLUMNS} sort={sort} onSort={toggle} />
           <tbody>
-            {sources.map((s) => (
+            {sorted.map((s) => (
               <tr key={s.key} className={tableCls.tr}>
                 <td className={tableCls.td}>
                   <div className="font-medium">{s.name}</div>
@@ -284,13 +311,13 @@ function SourcesTable({ sources, onChanged, onDeleted, onChecked }: { sources: R
                 </td>
                 <td className={tableCls.td}>
                   <ConnectionBadge source={s} />
-                  {s.connection === "offline" && s.connection_error ? <div className="max-w-56 truncate text-xs text-red-300/80" title={s.connection_error}>{s.connection_error}</div> : null}
+                  {s.connection === "offline" && s.connection_error ? <div className="max-w-56 truncate text-xs text-danger" title={s.connection_error}>{s.connection_error}</div> : null}
                 </td>
                 <td className={cx(tableCls.td, "font-mono")}>{s.reliability}</td>
                 <td className={cx(tableCls.td, "text-xs")}>{s.profile ? humanize(s.profile.publication_policy) : "—"}</td>
                 <td className={tableCls.td}><StatusBadge status={s.status} /></td>
                 <td className={cx(tableCls.td, "whitespace-nowrap text-xs text-muted")}>{s.last_run_at ? timeAgo(s.last_run_at) : "never"}</td>
-                <td className={cx(tableCls.td, "text-center", s.consecutive_failures > 0 && "font-semibold text-red-300")}>{s.consecutive_failures}</td>
+                <td className={cx(tableCls.td, "text-center", s.consecutive_failures > 0 && "font-semibold text-danger")}>{s.consecutive_failures}</td>
                 <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
                   {runFeeds && s.enabled ? (
                     <>
@@ -352,6 +379,7 @@ function CandidatesTable({ onApproved }: { onApproved: () => void }) {
   const [approving, setApproving] = useState<RegionalCandidate | null>(null);
   const [rejecting, setRejecting] = useState<RegionalCandidate | null>(null);
   const configure = can("regional:configure");
+  const { sorted, sort, toggle } = useSort(candidates.data, CANDIDATE_COLUMNS);
   return (
     <div>
       <div className="mb-3 flex items-end gap-3">
@@ -367,15 +395,13 @@ function CandidatesTable({ onApproved }: { onApproved: () => void }) {
       ) : !candidates.data ? (
         <TableSkeleton rows={8} cols={6} />
       ) : candidates.data.length === 0 ? (
-        <EmptyState title={status ? `No ${humanize(status)} candidates` : "No candidates"} />
+        <EmptyState title={status ? `No ${humanize(status)} candidates` : "No candidates"}>{status ? "Choose another status to see the rest." : "Candidates are proposed sources waiting for a decision."}</EmptyState>
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Candidate", "URL", "Connector", "Type", "Countries", "Suggested", "Status", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={CANDIDATE_COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
-              {candidates.data.map((c) => (
+              {sorted.map((c) => (
                 <tr key={c.id} className={tableCls.tr}>
                   <td className={tableCls.td}>
                     <div className="font-medium">{c.name}</div>

@@ -7,6 +7,7 @@ import { Mono, PageHeader, tableCls } from "@/components/ui/Display";
 import { Field, Toggle } from "@/components/ui/Form";
 import { Modal, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
@@ -90,6 +91,16 @@ function IntegrationDialog({ item, onClose, onSaved }: { item: Integration | "ne
   );
 }
 
+const COLUMNS: Column<Integration>[] = [
+  { label: "Enabled", sort: (i) => (i.enabled ? 0 : 1) },
+  { label: "Name", sort: (i) => i.name },
+  { label: "Kind", sort: (i) => i.kind },
+  { label: "Secret", sort: (i) => (i.has_secret ? 0 : 1) },
+  { label: "Config" },
+  { label: "Updated", sort: (i) => i.updated_at },
+  { label: "", srLabel: "Actions" },
+];
+
 export default function IntegrationsPage() {
   const { client, can } = useAuth();
   const allowed = can("integrations:read");
@@ -98,22 +109,24 @@ export default function IntegrationsPage() {
   const { attempt, busy } = useAction();
   const confirm = useConfirm();
   const [editing, setEditing] = useState<Integration | "new" | null>(null);
+  const { sorted, sort, toggle } = useSort(data, COLUMNS);
   if (!allowed) return <NotPermitted />;
   return (
     <div>
       <PageHeader title="Integrations" description="Third-party API credentials and configuration. Secrets are write-only and encrypted at rest." actions={writable ? <Button variant="primary" onClick={() => setEditing("new")}>Add integration</Button> : null} />
+      {error ? null : <TableToolbar>{data ? `${data.length} ${data.length === 1 ? "integration" : "integrations"} · ${data.filter((i) => i.enabled).length} enabled` : null}</TableToolbar>}
       {error ? (
         <ErrorState error={error} onRetry={reload} />
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead><tr>{["Enabled", "Name", "Kind", "Secret", "Config", "Updated", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr></thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
               {!data ? (
                 <tr><td colSpan={7}><TableSkeleton rows={5} cols={6} /></td></tr>
               ) : data.length === 0 ? (
-                <tr><td colSpan={7}><EmptyState title="No integrations configured" /></td></tr>
-              ) : data.map((i) => (
+                <tr><td colSpan={7}><EmptyState title="No integrations configured" action={writable ? <Button size="sm" variant="primary" onClick={() => setEditing("new")}>Add integration</Button> : undefined}>Add API credentials for the connectors that need them (NVD, HIBP, AbuseIPDB and others).</EmptyState></td></tr>
+              ) : sorted.map((i) => (
                 <tr key={i.id} className={tableCls.tr}>
                   <td className={tableCls.td}>
                     <Toggle label={`Enable ${i.name}`} checked={i.enabled} disabled={!writable || busy === `en-${i.name}`} onChange={async (v) => {
@@ -123,14 +136,14 @@ export default function IntegrationsPage() {
                   </td>
                   <td className={cx(tableCls.td, "font-mono text-sm")}>{i.name}</td>
                   <td className={cx(tableCls.td, "font-mono text-xs")}>{i.kind}</td>
-                  <td className={cx(tableCls.td, "text-xs")}>{i.has_secret ? <span className="text-emerald-300">configured · <Mono>{i.secret_fingerprint}</Mono><div className="text-muted">rotated {timeAgo(i.secret_updated_at)}</div></span> : <span className="text-muted">not set</span>}</td>
-                  <td className={cx(tableCls.td, "max-w-[22rem] truncate font-mono text-xs text-slate-300")} title={JSON.stringify(i.config)}>{Object.keys(i.config).length ? JSON.stringify(i.config) : "{}"}</td>
+                  <td className={cx(tableCls.td, "text-xs")}>{i.has_secret ? <span className="text-ok">configured · <Mono>{i.secret_fingerprint}</Mono><div className="text-muted">rotated {timeAgo(i.secret_updated_at)}</div></span> : <span className="text-muted">not set</span>}</td>
+                  <td className={cx(tableCls.td, "max-w-[22rem] truncate font-mono text-xs text-fg-2")} title={JSON.stringify(i.config)}>{Object.keys(i.config).length ? JSON.stringify(i.config) : "{}"}</td>
                   <td className={cx(tableCls.td, "text-xs text-muted")}>{timeAgo(i.updated_at)}</td>
                   <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
                     {writable ? (
                       <>
                         <Button size="sm" variant="ghost" onClick={() => setEditing(i)}>Edit</Button>
-                        <Button size="sm" variant="ghost" busy={busy === `del-${i.name}`} onClick={async () => {
+                        <Button size="sm" variant="danger" className="ml-1" busy={busy === `del-${i.name}`} onClick={async () => {
                           if (!(await confirm({ title: `Delete integration ${i.name}?`, body: "Connectors that depend on it stop working until it is configured again.", confirmLabel: "Delete", danger: true }))) return;
                           await attempt(`del-${i.name}`, () => client.del(`/integrations/${i.name}`), "Integration deleted");
                           reload();

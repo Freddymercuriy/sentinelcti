@@ -7,6 +7,7 @@ import { Mono, PageHeader, tableCls } from "@/components/ui/Display";
 import { Field, Toggle } from "@/components/ui/Form";
 import { Drawer, Modal } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
@@ -35,7 +36,7 @@ function RunHistory({ feed, onClose }: { feed: Feed | null; onClose: () => void 
             <tbody>
               {runs.data.map((r) => (
                 <tr key={r.id} className={tableCls.tr}>
-                  <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(r.started_at)}{r.error ? <div className="max-w-64 truncate text-red-300" title={r.error}>{r.error}</div> : null}</td>
+                  <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(r.started_at)}{r.error ? <div className="max-w-64 truncate text-danger" title={r.error}>{r.error}</div> : null}</td>
                   <td className={cx(tableCls.td, "text-xs")}>{r.trigger}</td>
                   <td className={tableCls.td}><StatusBadge status={r.status} /></td>
                   <td className={cx(tableCls.td, "text-xs tabular-nums")}>{r.finished_at ? `${Math.max(0, Math.round((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000))} s` : "…"}</td>
@@ -101,6 +102,20 @@ function ConfigureDialog({ feed, onClose, onSaved }: { feed: Feed | null; onClos
   );
 }
 
+const HEALTH_RANK: Record<string, number> = { failing: 0, missing_key: 1, never_run: 2, ok: 3, disabled: 4 };
+const COLUMNS: Column<Feed>[] = [
+  { label: "Feed", sort: (f) => f.name },
+  { label: "Status", sort: (f) => HEALTH_RANK[f.status] ?? 5 },
+  { label: "Schedule", sort: (f) => f.interval_seconds },
+  { label: "Reliability", sort: (f) => f.reliability },
+  { label: "Conf.", sort: (f) => f.default_confidence },
+  { label: "TLP", sort: (f) => f.default_tlp },
+  { label: "Last run", sort: (f) => f.last_run?.started_at },
+  { label: "Last success", sort: (f) => f.last_success_at },
+  { label: "Failures", sort: (f) => f.consecutive_failures, align: "center" },
+  { label: "", srLabel: "Actions" },
+];
+
 export default function FeedsPage() {
   const { client, can } = useAuth();
   const allowed = can("feeds:read");
@@ -108,6 +123,7 @@ export default function FeedsPage() {
   const { attempt, busy } = useAction();
   const [history, setHistory] = useState<Feed | null>(null);
   const [configuring, setConfiguring] = useState<Feed | null>(null);
+  const { sorted, sort, toggle } = useSort(feeds.data, COLUMNS);
   useLiveEvent(["feed.run_finished"], () => feeds.reload());
   if (!allowed) return <NotPermitted />;
   return (
@@ -116,16 +132,16 @@ export default function FeedsPage() {
       {feeds.error ? (
         <ErrorState error={feeds.error} onRetry={feeds.reload} />
       ) : (
+        <>
+        <TableToolbar>{feeds.data ? `${feeds.data.length} feeds · ${feeds.data.filter((f) => f.status === "ok").length} healthy · ${feeds.data.filter((f) => f.status === "failing" || f.status === "missing_key").length} need attention` : null}</TableToolbar>
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Feed", "Status", "Schedule", "Reliability", "Conf.", "TLP", "Last run", "Last success", "Failures", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
               {!feeds.data ? (
                 <tr><td colSpan={10}><TableSkeleton rows={7} cols={8} /></td></tr>
               ) : (
-                feeds.data.map((f) => {
+                sorted.map((f) => {
                   const runnable = f.enabled && (!f.requires_key || f.has_key);
                   return (
                     <tr key={f.key} className={tableCls.tr}>
@@ -147,8 +163,8 @@ export default function FeedsPage() {
                         ) : <span className="text-muted">never</span>}
                       </td>
                       <td className={cx(tableCls.td, "text-xs text-muted")}>{f.last_success_at ? timeAgo(f.last_success_at) : "never"}</td>
-                      <td className={cx(tableCls.td, "text-center", f.consecutive_failures > 0 && "font-semibold text-red-300")}>{f.consecutive_failures}</td>
-                      <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
+                      <td className={cx(tableCls.td, "text-center", f.consecutive_failures > 0 && "font-semibold text-danger")}>{f.consecutive_failures}</td>
+                      <td className={cx(tableCls.td, "space-x-1 whitespace-nowrap text-right")}>
                         {can("feeds:run") ? (
                           <Button size="sm" disabled={!runnable} title={runnable ? "Queue a manual pull" : "Enable the feed and set its API key first"} busy={busy === `run-${f.key}`} onClick={() => void attempt(`run-${f.key}`, () => client.post(`/feeds/${f.key}/run`), `${f.name}: run queued`)}>
                             Run now
@@ -164,6 +180,7 @@ export default function FeedsPage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
       <RunHistory feed={history} onClose={() => setHistory(null)} />
       <ConfigureDialog feed={configuring} onClose={() => setConfiguring(null)} onSaved={(f) => { setConfiguring(null); feeds.setData((l) => (l ?? []).map((x) => (x.key === f.key ? f : x))); }} />

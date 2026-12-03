@@ -1,5 +1,6 @@
 "use client";
 
+import { CircleAlert } from "lucide-react";
 import { cloneElement, isValidElement, useId, useState, type ReactElement, type ReactNode } from "react";
 import { cx } from "@/lib/format";
 import { Chip } from "./Badge";
@@ -33,8 +34,9 @@ export function Field({
       </label>
       {child}
       {error ? (
-        <div id={descId} className="mt-1 text-xs text-red-300">
-          {error}
+        <div id={descId} className="mt-1 flex items-start gap-1 text-xs text-danger">
+          <CircleAlert size={12} aria-hidden className="mt-0.5 shrink-0" />
+          <span>{error}</span>
         </div>
       ) : hint ? (
         <div id={descId} className="mt-1 text-xs text-muted">
@@ -69,10 +71,10 @@ export function Toggle({
       onClick={() => onChange(!checked)}
       className={cx(
         "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-        checked ? "border-sky-400 bg-sky-500" : "border-line-strong bg-slate-700",
+        checked ? "border-accent-solid bg-accent-solid" : "border-control bg-panel-3",
       )}
     >
-      <span className={cx("inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform", checked ? "translate-x-4" : "translate-x-0.5")} />
+      <span className={cx("inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm ring-1 ring-black/10 transition-transform", checked ? "translate-x-4" : "translate-x-0.5")} />
     </button>
   );
 }
@@ -92,7 +94,7 @@ export function ChipGroup<T extends string>({
   render?: (v: T) => ReactNode;
 }) {
   return (
-    <fieldset>
+    <fieldset className="min-w-0">
       <legend className="label">{label}</legend>
       <div className="flex flex-wrap gap-1">
         {options.map((o) => {
@@ -104,8 +106,8 @@ export function ChipGroup<T extends string>({
               aria-pressed={on}
               onClick={() => onChange(on ? value.filter((v) => v !== o) : [...value, o])}
               className={cx(
-                "rounded border px-2 py-0.5 text-xs",
-                on ? "border-sky-400 bg-sky-500/20 text-sky-100" : "border-line-strong bg-panel-2 text-muted hover:text-fg",
+                "h-6 rounded-full border px-2.5 text-xs font-medium transition-colors",
+                on ? "border-accent-line bg-accent-soft text-accent" : "border-line-strong bg-panel text-muted hover:border-control hover:text-fg",
               )}
             >
               {render ? render(o) : o.replace(/_/g, " ")}
@@ -171,6 +173,7 @@ export function ListInput({
           disabled={disabled}
           placeholder={placeholder}
           aria-invalid={err ? true : undefined}
+          aria-describedby={err ? `${id}-err` : undefined}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === ",") {
@@ -183,7 +186,12 @@ export function ListInput({
           onBlur={() => draft && add()}
         />
       </div>
-      {err ? <div className="mt-1 text-xs text-red-300">{err}</div> : null}
+      {err ? (
+        <div id={`${id}-err`} className="mt-1 flex items-start gap-1 text-xs text-danger">
+          <CircleAlert size={12} aria-hidden className="mt-0.5 shrink-0" />
+          <span>{err}</span>
+        </div>
+      ) : null}
     </div>
   );
 }

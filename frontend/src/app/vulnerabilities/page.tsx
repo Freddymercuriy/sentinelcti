@@ -8,6 +8,7 @@ import { KeyValue, Mono, PageHeader, Section, tableCls } from "@/components/ui/D
 import { ChipGroup, Field, Toggle } from "@/components/ui/Form";
 import { Drawer } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableFooter, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, formatDate, formatDateTime, timeAgo } from "@/lib/format";
 import { useApiQuery, useCursorList, useDebounced } from "@/lib/hooks";
@@ -21,8 +22,8 @@ function KevBadge({ v }: { v: Pick<VulnSummary, "kev" | "kev_ransomware"> }) {
   if (!v.kev) return null;
   return (
     <span className="inline-flex gap-1">
-      <Badge className="border-orange-500/50 bg-orange-500/15 text-orange-300">KEV</Badge>
-      {v.kev_ransomware === "Known" ? <Badge className="border-red-500/50 bg-red-500/15 text-red-300" title="Known ransomware campaign use">ransomware</Badge> : null}
+      <Badge className="border-orange-line bg-orange-soft text-orange">KEV</Badge>
+      {v.kev_ransomware === "Known" ? <Badge className="border-danger-line bg-danger-soft text-danger" title="Known ransomware campaign use">ransomware</Badge> : null}
     </span>
   );
 }
@@ -62,11 +63,11 @@ function VulnDrawer({ cve, onClose, onChanged }: { cve: string | null; onClose: 
             <KevBadge v={data} />
           </div>
           <Section title="Description">
-            <p className="whitespace-pre-line text-sm text-slate-200">{data.description ?? "—"}</p>
+            <p className="whitespace-pre-line text-sm text-fg-2">{data.description ?? "—"}</p>
           </Section>
           {data.kev ? (
             <Section title="CISA KEV">
-              <div className="rounded-md border border-orange-500/40 bg-orange-500/5 p-3">
+              <div className="rounded-md border border-orange-line bg-orange-soft p-3">
                 <KeyValue
                   items={[
                     ["Name", data.kev_name],
@@ -74,12 +75,12 @@ function VulnDrawer({ cve, onClose, onChanged }: { cve: string | null; onClose: 
                     ["Date added", formatDate(data.kev_date_added)],
                     [
                       "Due date",
-                      <span key="d" className={cx(data.kev_due_date && data.kev_due_date < today && data.open_matches > 0 && "font-semibold text-red-300")}>
+                      <span key="d" className={cx(data.kev_due_date && data.kev_due_date < today && data.open_matches > 0 && "font-semibold text-danger")}>
                         {formatDate(data.kev_due_date)}
                         {data.kev_due_date && data.kev_due_date < today && data.open_matches > 0 ? " · overdue with open matches" : ""}
                       </span>,
                     ],
-                    ["Ransomware use", data.kev_ransomware === "Known" ? <span key="r" className="font-semibold text-red-300">Known</span> : data.kev_ransomware ?? "Unknown"],
+                    ["Ransomware use", data.kev_ransomware === "Known" ? <span key="r" className="font-semibold text-danger">Known</span> : data.kev_ransomware ?? "Unknown"],
                     ["Required action", data.kev_required_action],
                   ]}
                 />
@@ -134,7 +135,7 @@ function VulnDrawer({ cve, onClose, onChanged }: { cve: string | null; onClose: 
                 const href = safeHttpUrl(u);
                 return (
                   <li key={u} className="break-all">
-                    {href ? <a className="text-sky-300 underline" href={href} target="_blank" rel="noopener noreferrer nofollow">{u}</a> : <Mono>{u}</Mono>}
+                    {href ? <a className="text-accent underline" href={href} target="_blank" rel="noopener noreferrer nofollow">{u}</a> : <Mono>{u}</Mono>}
                   </li>
                 );
               })}
@@ -146,12 +147,22 @@ function VulnDrawer({ cve, onClose, onChanged }: { cve: string | null; onClose: 
   );
 }
 
+const COLUMNS: Column<VulnSummary>[] = [
+  { label: "CVE", sort: (v) => v.cve_id },
+  { label: "CVSS", sort: (v) => v.cvss_score },
+  { label: "KEV", sort: (v) => (v.kev ? (v.kev_ransomware === "Known" ? 0 : 1) : 2) },
+  { label: "Description" },
+  { label: "Open matches", sort: (v) => v.open_matches, align: "center" },
+  { label: "Due", sort: (v) => v.kev_due_date },
+  { label: "Modified", sort: (v) => v.last_modified },
+];
+
 function VulnsView() {
   const params = useSearchParams();
   const { can } = useAuth();
   // ?cve=CVE-YYYY-NNNN (links from regional incidents): search for it and open its drawer
   const linkedCve = cveParam(params.get("cve"));
-  const [q, setQ] = useState(linkedCve ?? "");
+  const [q, setQ] = useState(linkedCve ?? params.get("q") ?? "");
   const [kevOnly, setKevOnly] = useState(params.get("kev") === "true");
   const [matched, setMatched] = useState(params.get("matched") === "true");
   const [minCvss, setMinCvss] = useState("");
@@ -170,6 +181,15 @@ function VulnsView() {
   );
   const list = useCursorList<VulnSummary>(can("vulns:read") ? "/vulnerabilities" : null, query);
   const stats = useApiQuery<VulnStats>(can("vulns:read") ? "/vulnerabilities/stats" : null);
+  const { sorted, sort, toggle } = useSort(list.items, COLUMNS);
+  const active = [q.trim(), minCvss, kevOnly, matched].filter(Boolean).length + severity.length;
+  const clear = () => {
+    setQ("");
+    setMinCvss("");
+    setSeverity([]);
+    setKevOnly(false);
+    setMatched(false);
+  };
   if (!can("vulns:read")) return <NotPermitted />;
   return (
     <div>
@@ -197,32 +217,34 @@ function VulnsView() {
         <ChipGroup label="CVSS severity" options={CVSS_SEVERITIES} value={severity} onChange={setSeverity} />
         <label className="flex items-center gap-2 pb-1.5 text-sm"><Toggle label="KEV only" checked={kevOnly} onChange={setKevOnly} /> KEV only</label>
         <label className="flex items-center gap-2 pb-1.5 text-sm"><Toggle label="Matched assets only" checked={matched} onChange={setMatched} /> Matched only</label>
+        <div className="ml-auto">
+          <Button size="sm" variant="ghost" disabled={active === 0} onClick={clear}>Clear filters</Button>
+        </div>
       </div>
+      <TableToolbar>{active > 0 ? `${active} ${active === 1 ? "filter" : "filters"} applied` : "All vulnerabilities, most recently modified first"}</TableToolbar>
       {list.error ? (
         <ErrorState error={list.error} onRetry={list.reload} />
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["CVE", "CVSS", "KEV", "Description", "Open matches", "Due", "Modified"].map((h) => <th key={h} className={tableCls.th} scope="col">{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
               {list.loading ? (
                 <tr><td colSpan={7}><TableSkeleton rows={10} cols={6} /></td></tr>
               ) : list.items.length === 0 ? (
-                <tr><td colSpan={7}><EmptyState title="No vulnerabilities match" /></td></tr>
+                <tr><td colSpan={7}><EmptyState title={active > 0 ? "No vulnerabilities match" : "No vulnerabilities yet"} action={active > 0 ? <Button size="sm" onClick={clear}>Clear filters</Button> : undefined}>{active > 0 ? "Adjust or clear the filters." : "CVEs arrive with the NVD and CISA KEV feeds."}</EmptyState></td></tr>
               ) : (
-                list.items.map((v) => (
+                sorted.map((v) => (
                   <tr key={v.cve_id} className={cx(tableCls.trClickable, open === v.cve_id && "bg-panel-2")} onClick={() => setOpen(v.cve_id)}>
                     <td className={cx(tableCls.td, "whitespace-nowrap")}>
-                      <button type="button" className="font-mono text-sm text-sky-200 hover:underline" onClick={(e) => { e.stopPropagation(); setOpen(v.cve_id); }}>{v.cve_id}</button>
+                      <button type="button" className="font-mono text-sm text-accent hover:underline" onClick={(e) => { e.stopPropagation(); setOpen(v.cve_id); }}>{v.cve_id}</button>
                     </td>
                     <td className={cx(tableCls.td, "whitespace-nowrap")}>
                       <span className="mr-2 font-mono text-xs tabular-nums">{v.cvss_score?.toFixed(1) ?? "—"}</span>
                       <SeverityBadge severity={cvssSev(v.cvss_severity)} />
                     </td>
                     <td className={tableCls.td}><KevBadge v={v} /></td>
-                    <td className={cx(tableCls.td, "max-w-[32rem] text-xs text-slate-300")}><span className="line-clamp-2">{v.description}</span></td>
+                    <td className={cx(tableCls.td, "max-w-[32rem] text-xs text-fg-2")}><span className="line-clamp-2">{v.description}</span></td>
                     <td className={cx(tableCls.td, "text-center")}>{v.open_matches > 0 ? <span className="font-semibold text-sev-high">{v.open_matches}</span> : <span className="text-muted">0</span>}</td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{v.kev_due_date ?? "—"}</td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-xs text-muted")}>{timeAgo(v.last_modified)}</td>
@@ -231,11 +253,7 @@ function VulnsView() {
               )}
             </tbody>
           </table>
-          {list.hasMore ? (
-            <div className="flex justify-center border-t border-line p-2">
-              <Button size="sm" busy={list.loadingMore} onClick={() => void list.loadMore()}>Load more</Button>
-            </div>
-          ) : null}
+          <TableFooter shown={list.items.length} hasMore={list.hasMore} loadingMore={list.loadingMore} onLoadMore={() => void list.loadMore()} noun="vulnerabilities" />
         </div>
       )}
       <VulnDrawer cve={open} onClose={() => setOpen(null)} onChanged={() => { list.reload(); stats.reload(); }} />

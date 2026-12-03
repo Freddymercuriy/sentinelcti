@@ -7,6 +7,7 @@ import { PageHeader, Section, tableCls } from "@/components/ui/Display";
 import { Field } from "@/components/ui/Form";
 import { useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { TermForm } from "@/components/regional/TermForm";
 import { useAuth } from "@/lib/auth";
 import { cx, humanize } from "@/lib/format";
@@ -42,7 +43,7 @@ function TestBox() {
           <div className="flex flex-wrap gap-2">
             {Object.keys(result.scores).length === 0 ? <span className="text-muted">No match</span> : null}
             {Object.entries(result.scores).map(([country, score]) => (
-              <Badge key={country} className={score >= result.threshold ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : undefined}>
+              <Badge key={country} className={score >= result.threshold ? "border-ok-line bg-ok-soft text-ok" : undefined}>
                 {country === "*" ? "region-wide" : country} {score}
               </Badge>
             ))}
@@ -60,6 +61,16 @@ function TestBox() {
     </Section>
   );
 }
+
+const COLUMNS: Column<DictionaryTerm>[] = [
+  { label: "Term", sort: (t) => t.value },
+  { label: "Kind", sort: (t) => t.kind },
+  { label: "Country", sort: (t) => t.country },
+  { label: "Weight", sort: (t) => t.weight },
+  { label: "Aliases", sort: (t) => t.aliases.length },
+  { label: "Status", sort: (t) => (t.enabled ? 0 : 1) },
+  { label: "", srLabel: "Actions" },
+];
 
 export default function RegionalDictionaryPage() {
   const { client, can } = useAuth();
@@ -80,6 +91,7 @@ export default function RegionalDictionaryPage() {
   });
   const [editing, setEditing] = useState<DictionaryTerm | null>(null);
   const [creating, setCreating] = useState(false);
+  const { sorted, sort, toggle } = useSort(terms.data?.items, COLUMNS);
   if (!allowed) return <NotPermitted />;
   const reset = () => setCursor(null);
   return (
@@ -111,15 +123,15 @@ export default function RegionalDictionaryPage() {
       ) : !terms.data ? (
         <TableSkeleton rows={10} cols={6} />
       ) : terms.data.items.length === 0 ? (
-        <EmptyState title="No terms match" />
+        <EmptyState title="No terms match">Change the kind, country or search text{edit ? ", or add the term." : "."}</EmptyState>
       ) : (
+        <div>
+          <TableToolbar>{`${terms.data.items.length} terms on this page`}</TableToolbar>
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Term", "Kind", "Country", "Weight", "Aliases", "Status", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
-              {terms.data.items.map((t) => (
+              {sorted.map((t) => (
                 <tr key={t.id} className={tableCls.tr}>
                   <td className={tableCls.td}>
                     <div className="font-medium">{t.value}</div>
@@ -137,7 +149,7 @@ export default function RegionalDictionaryPage() {
                       <>
                         <Button size="sm" variant="ghost" onClick={() => setEditing(t)}>Edit</Button>
                         {!t.seeded ? (
-                          <Button size="sm" variant="ghost" onClick={async () => {
+                          <Button size="sm" variant="danger" className="ml-1" onClick={async () => {
                             if (!(await confirm({ title: `Delete "${t.value}"?`, danger: true, confirmLabel: "Delete" }))) return;
                             try {
                               await run(`del-${t.id}`, () => client.del(`/regional/dictionary/${t.id}`), "Term deleted");
@@ -154,6 +166,7 @@ export default function RegionalDictionaryPage() {
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       )}
       <div className="flex gap-2">

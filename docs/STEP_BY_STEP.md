@@ -6,8 +6,8 @@ how to try it. Baseline: `main` at `a195411`. Paths are relative to the reposito
 otherwise; inside `backend/` code, `app/...` means `backend/app/...`.
 
 Step 12 completes the MVP build; the follow-up backlog is under [Coming next](#coming-next). Steps 13 to 19 build
-Module 8, the Central Asia threat feed; the [Module 8 operator checklist](#module-8-operator-checklist) after Step 19
-lists, in order, everything an operator switches on, all of it off by default.
+Module 8, the Central Asia threat feed; the [Module 8 operator checklist](#module-8-operator-checklist) after Step 20
+lists, in order, everything an operator switches on, all of it off by default. Step 20 redesigns the web UI.
 
 ## Contents
 
@@ -36,6 +36,7 @@ lists, in order, everything an operator switches on, all of it off by default.
 - [Step 17: Module 8, Stage 5: image analysis](#step-17-module-8-stage-5-image-analysis)
 - [Step 18: Module 8, Stage 6: onion listings](#step-18-module-8-stage-6-onion-listings)
 - [Step 19: Module 8, Stage 7: overview, follow-ups and documents](#step-19-module-8-stage-7-overview-follow-ups-and-documents)
+- [Step 20: Web UI overhaul](#step-20-web-ui-overhaul)
 - [Module 8 operator checklist](#module-8-operator-checklist)
 - [Coming next](#coming-next)
 - [Appendix A: Domain events](#appendix-a-domain-events)
@@ -2193,6 +2194,81 @@ base, because CI's Trivy scan found a fixable HIGH CVE in `libzstd1` on the Stag
 the dev Vault leaves behind (above, Step 12): `load-secrets` used to crash on it, so `make up` could not store the
 `.env` keys again. Tests: `tests/integration/test_cli_secrets.py`, `test_regional_publish_cli.py`,
 `test_regional_telegram.py`.
+
+## Step 20: Web UI overhaul
+
+Branch `feat/ui-overhaul`, built on `main` at `9914aeb`. Frontend only: no backend change, no migration, no new
+permission. One new dependency, `lucide-react` 1.87.0 (ISC), for icons.
+
+**Goal.** One design system instead of per-page styling: dark and light themes, one severity and status scale that
+never relies on colour alone, a shell with grouped navigation, breadcrumbs, a command palette and an account menu, a
+dashboard that leads with what needs attention, and tables that sort, page and change density the same way
+everywhere. The audit, the tokens, the accessibility results and every decision are in `docs/UI_DESIGN.md`;
+before and after screenshots are in `docs/screenshots/ui/`.
+
+![Dashboard, dark theme](screenshots/ui/after/dashboard-dark-1366.png)
+
+![Alerts, light theme](screenshots/ui/after/alerts-light-1366.png)
+
+**Files** (under `frontend/src/`)
+
+| Path | Purpose |
+|---|---|
+| `app/globals.css` | Design tokens with `light-dark()`: surfaces, lines, text, accent, status tones, severity, chart colours, shadows; density and sidebar variables; focus ring; reduced motion |
+| `lib/prefs.ts`, `lib/usePrefs.tsx`, `app/layout.tsx`, `app/providers.tsx` | Theme, row density and sidebar mode in first-party cookies; the server reads them and stamps `<html data-theme data-density data-nav>`, so there is no inline script |
+| `lib/severity.ts`, `components/ui/Badge.tsx` | Severity style (token, shape, label) and the status kinds (tone, icon) behind `SeverityBadge` and `StatusBadge` |
+| `components/layout/AppShell.tsx`, `components/layout/nav.ts` | Sidebar groups with icons, rail mode, breadcrumbs, header, skip link, tab titles, global shortcuts |
+| `components/shell/CommandPalette.tsx`, `components/shell/UserMenu.tsx` | `Ctrl K` palette (pages, list search, CVE jump, preferences); account menu (session time, theme, density, log out) |
+| `components/ui/Table.tsx` | `useSort`, `SortHead`, `TableToolbar`, `DensityToggle`, `TableFooter` |
+| `components/ui/{Button,Display,Form,Overlay,States}.tsx` | Buttons, cards and counters, fields with linked validation messages, drawer, modal, confirmation, toasts, skeleton, empty and error states |
+| `components/charts/StackedBars.tsx`, `components/charts/Sparkline.tsx` | The one Recharts theme (bars and areas) with a hidden data table; sparkline and trend delta |
+| `app/page.tsx` | Dashboard: counters with trends, Needs attention, feed health, KEV, regional incidents, charts |
+| `app/**/page.tsx` | Every list page moved to the table kit; filters with "Clear filters"; empty states with a next step |
+| `app/icon.svg` | App icon |
+
+**How it works**
+
+- Colours are semantic tokens declared once; `:root { color-scheme: light dark }` follows the operating system and
+  `<html data-theme>` pins a manual choice. Components use `bg-panel`, `text-muted`, `text-sev-high`…, never a
+  palette colour, so both themes come from one set of classes.
+- Preferences are one word per cookie. `parsePrefs` accepts only the listed words, so a forged cookie cannot reach
+  the markup. The CSP and the middleware are unchanged.
+- Sorting is done in the browser on the rows already loaded (the API pages by cursor and has no sort parameter):
+  ascending, descending, then back to the server's order, with empty values last.
+- The command palette lists only the pages the role may open. Free text opens a list with `?q=` filled in; alerts,
+  IOCs, vulnerabilities and regional incidents read it.
+- Each dashboard block loads on its own and is skipped when the role lacks its permission.
+
+**Key code**
+
+`frontend/src/lib/prefs.ts`, `parsePrefs()`:
+
+```ts
+/** Preferences from cookie values; anything unknown falls back to the default (cookies are user-controlled). */
+export function parsePrefs(get: (name: string) => string | undefined): Prefs {
+  return {
+    theme: oneOf(THEMES, get(PREF_COOKIES.theme), DEFAULT_PREFS.theme),
+    density: oneOf(DENSITIES, get(PREF_COOKIES.density), DEFAULT_PREFS.density),
+    nav: oneOf(NAV_MODES, get(PREF_COOKIES.nav), DEFAULT_PREFS.nav),
+  };
+}
+```
+
+**Tests.** 245 vitest tests in 25 files (181 in 20 before): preferences, table sorting and paging, density, the
+command palette, account menu, breadcrumbs, sidebar rail, shortcuts, severity shapes and status icons, states,
+confirmation, toasts, field validation and the dashboard. An axe-core sweep (WCAG 2.1 A and AA) of every page in
+both themes reports no violations. `next build` route sizes before and after are in `docs/UI_DESIGN.md` §11.
+
+**Try it**
+
+```bash
+cd frontend && npm ci
+npm run mock                         # terminal 1
+npm run dev:mock                     # terminal 2, then open http://localhost:3100
+# Ctrl K opens the command palette; the sun/moon button switches the theme; the rows button above a table
+# switches density; click a column header to sort.
+npm run lint && npm run typecheck && npm test && npm run build
+```
 
 ## Module 8 operator checklist
 

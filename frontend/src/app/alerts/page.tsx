@@ -9,11 +9,12 @@ import { JsonViewer, KeyValue, Mono, PageHeader, ScoreBar, Section, tableCls } f
 import { ChipGroup, Field, ListInput } from "@/components/ui/Form";
 import { Drawer, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableFooter, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, humanize, localInputToIso, timeAgo } from "@/lib/format";
 import { useApiQuery, useCursorList, useDebounced } from "@/lib/hooks";
 import { useLiveEvent } from "@/lib/live";
-import { SEVERITIES, isSeverity, type Severity } from "@/lib/severity";
+import { SEVERITIES, isSeverity, severityRank, type Severity } from "@/lib/severity";
 import { ALERT_EVENT_TYPES, ALERT_STATUSES, type AlertDetail, type AlertStatus, type AlertSummary, type User } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
 import { alertActions } from "@/lib/workflow";
@@ -109,7 +110,7 @@ function AlertDrawer({ id, onClose, onChanged }: { id: string | null; onClose: (
           ) : null}
 
           <Section title="Summary">
-            <p className="mb-2 text-sm text-slate-200">{data.summary ?? "—"}</p>
+            <p className="mb-2 text-sm text-fg-2">{data.summary ?? "—"}</p>
             <KeyValue
               items={[
                 ["Event type", <Mono key="e">{data.event_type}</Mono>],
@@ -179,7 +180,7 @@ function AlertDrawer({ id, onClose, onChanged }: { id: string | null; onClose: (
                         <td className={tableCls.td}><StatusBadge status={n.status} /></td>
                         <td className={tableCls.td}>{n.attempts}</td>
                         <td className={tableCls.td}>{formatDateTime(n.sent_at)}</td>
-                        <td className={cx(tableCls.td, "text-xs text-red-300")}>{n.last_error ?? ""}</td>
+                        <td className={cx(tableCls.td, "text-xs text-danger")}>{n.last_error ?? ""}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -201,6 +202,17 @@ function AlertDrawer({ id, onClose, onChanged }: { id: string | null; onClose: (
   );
 }
 
+const COLUMNS: Column<AlertSummary>[] = [
+  { label: "Severity", sort: (a) => severityRank(a.severity) },
+  { label: "Alert", sort: (a) => a.title },
+  { label: "Status", sort: (a) => a.status },
+  { label: "Risk", sort: (a) => a.risk_score },
+  { label: "Asset", sort: (a) => a.asset?.value },
+  { label: "Assignee", sort: (a) => a.assignee?.display_name },
+  { label: "Seen", sort: (a) => a.occurrences },
+  { label: "Last seen", sort: (a) => a.last_seen_at },
+];
+
 function AlertsView() {
   const params = useSearchParams();
   const { can } = useAuth();
@@ -208,7 +220,7 @@ function AlertsView() {
   const [severity, setSeverity] = useState<Severity[]>(() => params.getAll("severity").filter(isSeverity));
   const [eventType, setEventType] = useState(params.get("event_type") ?? "");
   const [technique, setTechnique] = useState("");
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(params.get("q") ?? "");
   const [since, setSince] = useState("");
   const [openId, setOpenId] = useState<string | null>(params.get("open"));
   const dq = useDebounced(q);
@@ -221,6 +233,8 @@ function AlertsView() {
   const list = useCursorList<AlertSummary>(can("alerts:read") ? "/alerts" : null, query);
   const unfiltered = !status.length && !severity.length && !eventType && !dTech && !dq && !since;
   const { setItems } = list;
+  const { sorted, sort, toggle } = useSort(list.items, COLUMNS);
+  const active = status.length + severity.length + [eventType, dTech, dq, since].filter(Boolean).length;
 
   useLiveEvent(["alert.created", "alert.updated"], (type, a) => {
     setItems((items) => {
@@ -243,13 +257,9 @@ function AlertsView() {
   return (
     <div>
       <PageHeader title="Alerts" description="Rule-driven alerts across intelligence, vulnerabilities and exposures" />
-      <div className="card mb-3 grid grid-cols-1 gap-3 p-3 lg:grid-cols-[2fr_1fr]">
-        <div className="grid gap-3">
-          <ChipGroup label="Status" options={ALERT_STATUSES} value={status} onChange={setStatus} />
-          <ChipGroup label="Severity" options={SEVERITIES} value={severity} onChange={setSeverity} />
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <Field label="Search title" className="col-span-2">
+      <div className="card mb-3 space-y-3 p-3" role="search" aria-label="Alert filters">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]">
+          <Field label="Search title" className="col-span-2 lg:col-span-1">
             <input className="input" type="search" maxLength={200} value={q} onChange={(e) => setQ(e.target.value)} placeholder="e.g. CVE-2024-3400" />
           </Field>
           <Field label="Event type">
@@ -266,42 +276,41 @@ function AlertsView() {
           <Field label="Created since">
             <input className="input" type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} />
           </Field>
-          <div className="flex items-end justify-end">
-            <Button size="sm" variant="ghost" onClick={clear}>
+        </div>
+        <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+          <ChipGroup label="Status" options={ALERT_STATUSES} value={status} onChange={setStatus} />
+          <ChipGroup label="Severity" options={SEVERITIES} value={severity} onChange={setSeverity} />
+          <div className="ml-auto">
+            <Button size="sm" variant="ghost" disabled={active === 0} onClick={clear}>
               Clear filters
             </Button>
           </div>
         </div>
       </div>
+      <TableToolbar>{active > 0 ? `${active} ${active === 1 ? "filter" : "filters"} applied` : "All alerts, newest first"}</TableToolbar>
 
       {list.error ? (
         <ErrorState error={list.error} onRetry={list.reload} />
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>
-                {["Severity", "Alert", "Status", "Risk", "Asset", "Assignee", "Seen", "Last seen"].map((h) => (
-                  <th key={h} className={tableCls.th} scope="col">{h}</th>
-                ))}
-              </tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
               {list.loading ? (
                 <tr><td colSpan={8}><TableSkeleton rows={8} cols={6} /></td></tr>
               ) : list.items.length === 0 ? (
-                <tr><td colSpan={8}><EmptyState title="No alerts match these filters">Adjust or clear the filters.</EmptyState></td></tr>
+                <tr><td colSpan={8}><EmptyState title={active > 0 ? "No alerts match these filters" : "No alerts yet"} action={active > 0 ? <Button size="sm" onClick={clear}>Clear filters</Button> : undefined}>{active > 0 ? "Adjust or clear the filters." : "Alerts appear here when a rule matches new intelligence, a vulnerability or an exposure."}</EmptyState></td></tr>
               ) : (
-                list.items.map((a) => (
+                sorted.map((a) => (
                   <tr key={a.id} className={cx(tableCls.trClickable, openId === a.id && "bg-panel-2")} onClick={() => setOpenId(a.id)}>
                     <td className={tableCls.td}><SeverityBadge severity={a.severity} /></td>
-                    <td className={cx(tableCls.td, "max-w-[28rem]")}>
+                    <td className={cx(tableCls.td, "max-w-[22rem] 2xl:max-w-[34rem]")}>
                       <button type="button" className="block max-w-full truncate text-left text-fg hover:underline" title={a.title} onClick={(e) => { e.stopPropagation(); setOpenId(a.id); }}>
                         {a.title}
                       </button>
                       <div className="flex flex-wrap gap-x-2 text-[11px] text-muted">
                         <span className="font-mono">{a.event_type}</span>
-                        {a.attack_techniques.slice(0, 3).map((t) => <span key={t} className="font-mono text-violet-300">{t}</span>)}
+                        {a.attack_techniques.slice(0, 3).map((t) => <span key={t} className="font-mono text-violet">{t}</span>)}
                       </div>
                     </td>
                     <td className={tableCls.td}><StatusBadge status={a.status} /></td>
@@ -315,11 +324,7 @@ function AlertsView() {
               )}
             </tbody>
           </table>
-          {list.hasMore ? (
-            <div className="flex justify-center border-t border-line p-2">
-              <Button size="sm" busy={list.loadingMore} onClick={() => void list.loadMore()}>Load more</Button>
-            </div>
-          ) : null}
+          <TableFooter shown={list.items.length} hasMore={list.hasMore} loadingMore={list.loadingMore} onLoadMore={() => void list.loadMore()} noun="alerts" />
         </div>
       )}
       <AlertDrawer id={openId} onClose={() => setOpenId(null)} onChanged={(a) => setItems((items) => items.map((x) => (x.id === a.id ? { ...x, ...a } : x)))} />
@@ -327,10 +332,15 @@ function AlertsView() {
   );
 }
 
+/** Remounts the view when the address changes (a search from the command palette while already on this page). */
+function AlertsRoute() {
+  return <AlertsView key={useSearchParams().toString()} />;
+}
+
 export default function AlertsPage() {
   return (
     <Suspense fallback={<TableSkeleton />}>
-      <AlertsView />
+      <AlertsRoute />
     </Suspense>
   );
 }

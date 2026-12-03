@@ -9,11 +9,12 @@ import { KeyValue, Mono, PageHeader, ScoreBar, Section, tableCls } from "@/compo
 import { Field } from "@/components/ui/Form";
 import { Drawer, Modal, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableFooter, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { acceptedUntilIso, checkFormErrors, toCheckRequest, type CheckForm } from "@/lib/exposure";
 import { cx, formatDate, formatDateTime, formatNumber, humanize, timeAgo } from "@/lib/format";
 import { useApiQuery, useCursorList } from "@/lib/hooks";
-import { SEVERITIES } from "@/lib/severity";
+import { SEVERITIES, severityRank } from "@/lib/severity";
 import {
   EXPOSURE_STATUSES,
   LAWFUL_BASES,
@@ -33,7 +34,7 @@ function EmailCell({ e }: { e: Exposure }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <Mono>{can("exposures:read_pii") ? e.email : e.email_masked}</Mono>
-      {!can("exposures:read_pii") ? <Badge className="border-slate-600 bg-slate-800 text-slate-400">masked</Badge> : null}
+      {!can("exposures:read_pii") ? <Badge className="border-line-strong bg-panel-3 text-muted">masked</Badge> : null}
     </span>
   );
 }
@@ -51,8 +52,8 @@ function ResetFields({ provider, setProvider, note, setNote, noteLabel = "Note (
         <legend className="label">Reset provider</legend>
         <div className="grid gap-1.5">
           {RESET_PROVIDERS.map((p) => (
-            <label key={p} className={cx("flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm", provider === p ? "border-sky-400 bg-sky-500/10" : "border-line-strong")}>
-              <input type="radio" name="provider" className="mt-1 accent-sky-400" checked={provider === p} onChange={() => setProvider(p)} />
+            <label key={p} className={cx("flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm", provider === p ? "border-accent bg-accent-soft" : "border-line-strong")}>
+              <input type="radio" name="provider" className="mt-1 accent-accent-solid" checked={provider === p} onChange={() => setProvider(p)} />
               <span><span className="font-medium">{p}</span><span className="block text-xs text-muted">{PROVIDER_HELP[p]}</span></span>
             </label>
           ))}
@@ -139,9 +140,9 @@ function ExposureDrawer({ id, onClose, onChanged }: { id: string | null; onClose
           </Section>
           <Section title="Breach">
             <div className="mb-2 flex flex-wrap gap-1">
-              {data.breach.is_verified ? <Badge className="border-emerald-500/40 bg-emerald-500/10 text-emerald-300">verified</Badge> : <Badge>unverified</Badge>}
-              {data.breach.is_sensitive ? <Badge className="border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300">sensitive</Badge> : null}
-              {data.breach.is_stealer_log ? <Badge className="border-red-500/40 bg-red-500/10 text-red-300">stealer log</Badge> : null}
+              {data.breach.is_verified ? <Badge className="border-ok-line bg-ok-soft text-ok">verified</Badge> : <Badge>unverified</Badge>}
+              {data.breach.is_sensitive ? <Badge className="border-magenta-line bg-magenta-soft text-magenta">sensitive</Badge> : null}
+              {data.breach.is_stealer_log ? <Badge className="border-danger-line bg-danger-soft text-danger">stealer log</Badge> : null}
             </div>
             <KeyValue
               items={[
@@ -153,7 +154,7 @@ function ExposureDrawer({ id, onClose, onChanged }: { id: string | null; onClose
                 ["Data classes", data.breach.data_classes.length ? <span key="c" className="flex flex-wrap gap-1">{data.breach.data_classes.map((c) => <Chip key={c}>{c}</Chip>)}</span> : "—"],
               ]}
             />
-            {data.breach.description ? <SafeHtml html={data.breach.description} className="mt-2 space-y-2 text-sm text-slate-300" /> : null}
+            {data.breach.description ? <SafeHtml html={data.breach.description} className="mt-2 space-y-2 text-sm text-fg-2" /> : null}
           </Section>
           <Section title="Score breakdown">
             <ScoreBreakdownView breakdown={data.score_breakdown} />
@@ -267,6 +268,16 @@ function CheckDialog({ domain, onClose, onDone }: { domain: MonitoredDomain | nu
   );
 }
 
+const COLUMNS: Column<Exposure>[] = [
+  { label: "Account", sort: (e) => e.email_masked },
+  { label: "Breach", sort: (e) => e.breach.title },
+  { label: "Severity", sort: (e) => severityRank(e.severity) },
+  { label: "Risk", sort: (e) => e.risk_score },
+  { label: "Status", sort: (e) => e.status },
+  { label: "Domain", sort: (e) => e.asset.value },
+  { label: "Detected", sort: (e) => e.first_detected_at },
+];
+
 export default function ExposuresPage() {
   const { client, can } = useAuth();
   const allowed = can("exposures:read");
@@ -287,6 +298,14 @@ export default function ExposuresPage() {
   const stats = useApiQuery<ExposureStats>(allowed ? "/exposures/stats" : null);
   const domains = useApiQuery<MonitoredDomain[]>(allowed ? "/exposures/domains" : null);
   const bulk = can("exposures:reset_bulk");
+  const { sorted, sort, toggle: onSort } = useSort(list.items, COLUMNS);
+  const active = [status, severity, assetId, breach].filter(Boolean).length;
+  const clear = () => {
+    setStatus("");
+    setSeverity("");
+    setAssetId("");
+    setBreach("");
+  };
 
   if (!allowed) return <NotPermitted />;
   const toggle = (id: string) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -360,42 +379,53 @@ export default function ExposuresPage() {
             {(stats.data?.top_breaches ?? []).map((b) => <option key={b.name} value={b.name}>{b.title} ({b.count})</option>)}
           </select>
         </Field>
-        {bulk ? (
-          <div className="ml-auto flex items-center gap-2">
-            <span className="text-sm text-muted">{selected.size} selected</span>
-            <Button size="sm" variant="danger" disabled={selected.size === 0} onClick={() => { setBulkResult(null); setBulkOpen(true); }}>
-              Bulk reset…
-            </Button>
-          </div>
-        ) : null}
+        <div className="ml-auto">
+          <Button size="sm" variant="ghost" disabled={active === 0} onClick={clear}>Clear filters</Button>
+        </div>
       </div>
+      <TableToolbar
+        actions={
+          bulk ? (
+            <div className="mr-2 flex items-center gap-2">
+              <span className="text-sm text-muted">{selected.size} selected</span>
+              <Button size="sm" variant="danger" disabled={selected.size === 0} onClick={() => { setBulkResult(null); setBulkOpen(true); }}>
+                Bulk reset…
+              </Button>
+            </div>
+          ) : null
+        }
+      >
+        {active > 0 ? `${active} ${active === 1 ? "filter" : "filters"} applied` : "All exposures, newest first"}
+      </TableToolbar>
 
       {list.error ? (
         <ErrorState error={list.error} onRetry={list.reload} />
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>
-                {bulk ? (
+            <SortHead
+              columns={COLUMNS}
+              sort={sort}
+              onSort={onSort}
+              leading={
+                bulk ? (
                   <th className={cx(tableCls.th, "w-8")}>
-                    <input type="checkbox" aria-label="Select all on this page" className="accent-sky-400" checked={allOnPage} onChange={() => setSelected(allOnPage ? new Set() : new Set(list.items.map((e) => e.id)))} />
+                    <input type="checkbox" aria-label="Select all on this page" className="accent-accent-solid" checked={allOnPage} onChange={() => setSelected(allOnPage ? new Set() : new Set(list.items.map((e) => e.id)))} />
                   </th>
-                ) : null}
-                {["Account", "Breach", "Severity", "Risk", "Status", "Domain", "Detected"].map((h) => <th key={h} className={tableCls.th} scope="col">{h}</th>)}
-              </tr>
-            </thead>
+                ) : null
+              }
+            />
             <tbody>
               {list.loading ? (
                 <tr><td colSpan={8}><TableSkeleton rows={8} cols={6} /></td></tr>
               ) : list.items.length === 0 ? (
-                <tr><td colSpan={8}><EmptyState title="No exposures match" /></td></tr>
+                <tr><td colSpan={8}><EmptyState title={active > 0 ? "No exposures match" : "No exposures found"} action={active > 0 ? <Button size="sm" onClick={clear}>Clear filters</Button> : undefined}>{active > 0 ? "Adjust or clear the filters." : "Run a check on a verified domain above to look for breached accounts."}</EmptyState></td></tr>
               ) : (
-                list.items.map((e) => (
+                sorted.map((e) => (
                   <tr key={e.id} className={cx(tableCls.trClickable, open === e.id && "bg-panel-2")} onClick={() => setOpen(e.id)}>
                     {bulk ? (
                       <td className={tableCls.td} onClick={(ev) => ev.stopPropagation()}>
-                        <input type="checkbox" className="accent-sky-400" aria-label={`Select ${e.email_masked}`} checked={selected.has(e.id)} onChange={() => toggle(e.id)} />
+                        <input type="checkbox" className="accent-accent-solid" aria-label={`Select ${e.email_masked}`} checked={selected.has(e.id)} onChange={() => toggle(e.id)} />
                       </td>
                     ) : null}
                     <td className={tableCls.td}>
@@ -403,7 +433,7 @@ export default function ExposuresPage() {
                     </td>
                     <td className={cx(tableCls.td, "max-w-[16rem] truncate text-sm")} title={e.breach.title}>
                       {e.breach.title}
-                      {e.breach.is_stealer_log ? <Badge className="ml-1 border-red-500/40 bg-red-500/10 text-red-300">stealer</Badge> : null}
+                      {e.breach.is_stealer_log ? <Badge className="ml-1 border-danger-line bg-danger-soft text-danger">stealer</Badge> : null}
                     </td>
                     <td className={tableCls.td}><SeverityBadge severity={e.severity} /></td>
                     <td className={tableCls.td}><ScoreBar score={e.risk_score} /></td>
@@ -415,11 +445,7 @@ export default function ExposuresPage() {
               )}
             </tbody>
           </table>
-          {list.hasMore ? (
-            <div className="flex justify-center border-t border-line p-2">
-              <Button size="sm" busy={list.loadingMore} onClick={() => void list.loadMore()}>Load more</Button>
-            </div>
-          ) : null}
+          <TableFooter shown={list.items.length} hasMore={list.hasMore} loadingMore={list.loadingMore} onLoadMore={() => void list.loadMore()} noun="exposures" />
         </div>
       )}
 
@@ -457,11 +483,11 @@ export default function ExposuresPage() {
       >
         {bulkResult ? (
           <div className="text-sm">
-            <p className="mb-2"><b className="text-emerald-300">{bulkResult.requested.length}</b> resets requested, <b className={bulkResult.failed.length ? "text-red-300" : ""}>{bulkResult.failed.length}</b> failed.</p>
+            <p className="mb-2"><b className="text-ok">{bulkResult.requested.length}</b> resets requested, <b className={bulkResult.failed.length ? "text-danger" : ""}>{bulkResult.failed.length}</b> failed.</p>
             {bulkResult.failed.length ? (
               <ul className="space-y-1">
                 {bulkResult.failed.map((f) => (
-                  <li key={f.id} className="flex justify-between gap-2"><Mono className="truncate">{list.items.find((e) => e.id === f.id)?.email_masked ?? f.id}</Mono><span className="text-red-300">{humanize(f.error)}</span></li>
+                  <li key={f.id} className="flex justify-between gap-2"><Mono className="truncate">{list.items.find((e) => e.id === f.id)?.email_masked ?? f.id}</Mono><span className="text-danger">{humanize(f.error)}</span></li>
                 ))}
               </ul>
             ) : null}

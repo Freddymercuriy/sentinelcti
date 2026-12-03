@@ -1,24 +1,157 @@
 @import "tailwindcss";
 
+/*
+ * SentinelCTI design tokens (docs/UI_DESIGN.md).
+ *
+ * Every colour is a light-dark() pair, so one set of utilities serves both modes. The mode follows the OS
+ * (color-scheme: light dark) until the user picks one: the choice is stored in the sentinel_theme cookie and the
+ * server stamps it on <html data-theme>, so the first paint is already right and no inline script is needed.
+ * Text tokens meet WCAG AA (4.5:1) on bg, panel and panel-2 and on their own soft tint; solid tokens are for
+ * marks (dots, bars, chart fills) and control borders, never for text.
+ */
 @theme {
-  --color-bg: #05070b;
-  --color-panel: #0b0f17;
-  --color-panel-2: #111723;
-  --color-line: #1f2937;
-  --color-line-strong: #334155;
-  --color-fg: #e5e9f0;
-  --color-muted: #94a3b8;
-  --color-accent: #38bdf8;
-  --color-sev-critical: #ef4444;
-  --color-sev-high: #f97316;
-  --color-sev-medium: #f59e0b;
-  --color-sev-low: #3b82f6;
-  --color-sev-info: #9ca3af;
+  /* surfaces */
+  --color-bg: light-dark(#f4f6f9, #0a0d12);
+  --color-panel: light-dark(#ffffff, #11151c);
+  --color-panel-2: light-dark(#f3f5f8, #181d27);
+  --color-panel-3: light-dark(#e7ebf0, #222938);
+  --color-inset: light-dark(#f8f9fb, #0c0f15);
+  --color-scrim: light-dark(rgb(22 27 36 / 0.45), rgb(0 0 0 / 0.62));
+  /* lines */
+  --color-line: light-dark(#e2e6ec, #232a37);
+  --color-line-strong: light-dark(#c5ccd6, #3d4758);
+  --color-control: light-dark(#808a9b, #5d6980);
+  /* text */
+  --color-fg: light-dark(#161b24, #e7eaf0);
+  --color-fg-2: light-dark(#323a48, #c3cad6);
+  --color-muted: light-dark(#566173, #9aa5b6);
+  --color-subtle: light-dark(#667185, #8590a4);
+  /* accent (links, focus, primary action, selection) */
+  --color-accent: light-dark(#1756c0, #6cb0ff);
+  --color-accent-solid: light-dark(#1f63d2, #2a6adb);
+  --color-accent-hover: light-dark(#1a56ba, #3b7bea);
+  --color-on-accent: #ffffff;
+  --color-accent-soft: light-dark(rgb(31 111 214 / 0.11), rgb(59 130 246 / 0.16));
+  --color-accent-line: light-dark(rgb(31 111 214 / 0.45), rgb(59 130 246 / 0.5));
+
+  /* status tones: text / solid mark / soft tint / tinted border */
+  --color-ok: light-dark(#0b6e3b, #4cc38a);
+  --color-ok-solid: light-dark(#1a9a57, #2fb574);
+  --color-ok-soft: light-dark(rgb(26 154 87 / 0.12), rgb(47 181 116 / 0.15));
+  --color-ok-line: light-dark(rgb(26 154 87 / 0.45), rgb(47 181 116 / 0.45));
+  --color-warn: light-dark(#7d5200, #f0b84a);
+  --color-warn-solid: light-dark(#e0a200, #f2c029);
+  --color-warn-soft: light-dark(rgb(224 162 0 / 0.16), rgb(242 192 41 / 0.14));
+  --color-warn-line: light-dark(rgb(190 136 0 / 0.55), rgb(242 192 41 / 0.42));
+  --color-danger: light-dark(#b8232f, #ff8589);
+  --color-danger-solid: light-dark(#d93a3f, #e5484d);
+  --color-danger-strong: light-dark(#c62f36, #c9353b);
+  --color-danger-soft: light-dark(rgb(217 58 63 / 0.1), rgb(229 72 77 / 0.15));
+  --color-danger-line: light-dark(rgb(217 58 63 / 0.45), rgb(229 72 77 / 0.5));
+  --color-neutral: light-dark(#4f5a69, #a7b0be);
+  --color-neutral-solid: light-dark(#8590a2, #7d889a);
+  --color-neutral-soft: light-dark(rgb(133 144 162 / 0.16), rgb(125 136 154 / 0.16));
+  --color-neutral-line: light-dark(rgb(133 144 162 / 0.5), rgb(125 136 154 / 0.45));
+  --color-violet: light-dark(#5b3fd0, #b3a3ff);
+  --color-violet-solid: light-dark(#7a5af5, #8b7bf0);
+  --color-violet-soft: light-dark(rgb(122 90 245 / 0.1), rgb(139 123 240 / 0.16));
+  --color-violet-line: light-dark(rgb(122 90 245 / 0.42), rgb(139 123 240 / 0.48));
+  --color-magenta: light-dark(#a61e78, #f08bc0);
+  --color-magenta-solid: light-dark(#d6409f, #d6409f);
+  --color-magenta-soft: light-dark(rgb(214 64 159 / 0.1), rgb(214 64 159 / 0.16));
+  --color-magenta-line: light-dark(rgb(214 64 159 / 0.42), rgb(214 64 159 / 0.5));
+  --color-orange: light-dark(#9c4108, #ffa066);
+  --color-orange-solid: light-dark(#e5591a, #ee7a30);
+  --color-orange-soft: light-dark(rgb(229 89 26 / 0.1), rgb(238 122 48 / 0.15));
+  --color-orange-line: light-dark(rgb(229 89 26 / 0.45), rgb(238 122 48 / 0.48));
+  --color-cyan: light-dark(#0a6a7c, #5fd0df);
+  --color-cyan-solid: light-dark(#1098ad, #22b8cf);
+  --color-cyan-soft: light-dark(rgb(16 152 173 / 0.1), rgb(34 184 207 / 0.14));
+  --color-cyan-line: light-dark(rgb(16 152 173 / 0.45), rgb(34 184 207 / 0.45));
+
+  /* severity: one scale everywhere (badges, score bars, charts). The -solid steps are validated as neighbours
+     in a stack for protan/deutan separation; the shape and the label carry the level, never colour alone. */
+  --color-sev-critical: light-dark(#a80f45, #ff7fa3);
+  --color-sev-critical-solid: light-dark(#c2185b, #d42a5b);
+  --color-sev-critical-soft: light-dark(rgb(194 24 91 / 0.1), rgb(212 42 91 / 0.2));
+  --color-sev-high: light-dark(#a8440a, #ff9a5c);
+  --color-sev-high-solid: light-dark(#e5591a, #ee7a30);
+  --color-sev-high-soft: light-dark(rgb(229 89 26 / 0.11), rgb(238 122 48 / 0.16));
+  --color-sev-medium: light-dark(#7a5600, #f2c029);
+  --color-sev-medium-solid: light-dark(#e0a200, #f2c029);
+  --color-sev-medium-soft: light-dark(rgb(224 162 0 / 0.16), rgb(242 192 41 / 0.14));
+  --color-sev-low: light-dark(#1a5bbd, #7fb0ff);
+  --color-sev-low-solid: light-dark(#1f6fd6, #3b82f6);
+  --color-sev-low-soft: light-dark(rgb(31 111 214 / 0.1), rgb(59 130 246 / 0.16));
+  --color-sev-info: light-dark(#4f5a69, #a7b0be);
+  --color-sev-info-solid: light-dark(#9aa3b2, #a7b0be);
+  --color-sev-info-soft: light-dark(rgb(133 144 162 / 0.16), rgb(125 136 154 / 0.16));
+
+  /* categorical chart series (fixed order, never cycled; validated per mode) */
+  --color-chart-1: light-dark(#257de0, #338ced);
+  --color-chart-2: light-dark(#f47230, #e76624);
+  --color-chart-3: light-dark(#00b894, #00a888);
+  --color-chart-4: light-dark(#f2a600, #d28e05);
+  --color-chart-5: light-dark(#ee7fac, #e24d8b);
+  --color-chart-6: light-dark(#008a17, #0aac23);
+  --color-chart-7: light-dark(#6a4ce2, #9887ef);
+  --color-chart-grid: light-dark(#e7eaef, #1f2632);
+  --color-chart-axis: light-dark(#c2c8d1, #3a4352);
+
+  /* elevation */
+  --shadow-card: light-dark(0 1px 2px rgb(22 27 36 / 0.06), 0 0 0 transparent);
+  --shadow-pop: light-dark(0 8px 24px rgb(22 27 36 / 0.14), 0 10px 30px rgb(0 0 0 / 0.5));
+  --shadow-dialog: light-dark(0 24px 64px rgb(22 27 36 / 0.22), 0 24px 70px rgb(0 0 0 / 0.65));
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 :root {
+  color-scheme: light dark;
+  /* table density (comfortable); the compact step is stamped on <html data-density> */
+  --row-py: 0.625rem;
+  --row-px: 0.75rem;
+  --shell-nav: 15rem;
+}
+:root[data-theme="dark"] {
   color-scheme: dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-density="compact"] {
+  --row-py: 0.3125rem;
+  --row-px: 0.5rem;
+}
+/* 1366 px laptops: a slimmer sidebar and tighter cells keep the main tables free of sideways scrolling. */
+@media (max-width: 1440px) {
+  :root {
+    --row-px: 0.5rem;
+    --shell-nav: 13.5rem;
+  }
+}
+:root[data-nav="rail"] {
+  --shell-nav: 3.5rem;
+}
+
+/* Show one of two elements by the scheme in effect (the theme toggle's icon). */
+.only-dark {
+  display: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .only-dark {
+    display: inline-block;
+  }
+  :root:not([data-theme="light"]) .only-light {
+    display: none;
+  }
+}
+:root[data-theme="dark"] .only-dark {
+  display: inline-block;
+}
+:root[data-theme="dark"] .only-light {
+  display: none;
 }
 
 html,
@@ -28,29 +161,103 @@ body {
 }
 
 body {
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-/* Visible focus ring everywhere (keyboard users), never removed. */
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+/* Visible focus ring for keyboard users. In the base layer, so a control that draws its own focus style (the
+   text inputs: accent border plus ring) can replace it with a utility. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
 }
 
 ::selection {
-  background: #0369a1;
+  background: var(--color-accent-solid);
   color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes slide-in {
+  from {
+    opacity: 0.4;
+    transform: translateX(24px);
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
 }
 
 @layer components {
   .input {
-    @apply w-full rounded-md border border-line-strong bg-panel-2 px-2.5 py-1.5 text-sm text-fg placeholder:text-muted/70 focus:border-accent focus:outline-none disabled:opacity-50;
+    @apply w-full rounded-md border border-control bg-panel px-2.5 py-1.5 text-sm text-fg shadow-[inset_0_1px_0_rgb(0_0_0/0.02)] transition-colors placeholder:text-subtle hover:border-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent-soft disabled:cursor-not-allowed disabled:bg-panel-2 disabled:opacity-60;
+  }
+  .input[aria-invalid="true"] {
+    @apply border-danger-solid focus:ring-danger-soft;
+  }
+  select.input {
+    @apply pr-7;
+  }
+  textarea.input {
+    @apply leading-snug;
   }
   .label {
-    @apply mb-1 block text-xs font-medium uppercase tracking-wide text-muted;
+    @apply mb-1 block text-xs font-medium text-muted;
   }
   .card {
-    @apply rounded-lg border border-line bg-panel;
+    @apply rounded-lg border border-line bg-panel shadow-card;
+  }
+  /* A link inside running text: underlined, so it is not told from the text by colour alone (WCAG 1.4.1). */
+  .link {
+    @apply text-accent underline decoration-accent-line underline-offset-2 hover:decoration-accent;
+  }
+  .kbd {
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded border border-line-strong bg-panel-2 px-1 font-mono text-[11px] leading-none text-muted;
+  }
+  .anim-rise {
+    animation: rise 0.16s ease-out;
+  }
+  .anim-slide-in {
+    animation: slide-in 0.2s ease-out;
+  }
+  .anim-fade {
+    animation: fade 0.15s ease-out;
+  }
+  .skeleton {
+    background: linear-gradient(90deg, var(--color-panel-3) 25%, var(--color-panel-2) 50%, var(--color-panel-3) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.6s linear infinite;
   }
 }

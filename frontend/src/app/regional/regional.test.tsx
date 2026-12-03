@@ -24,7 +24,8 @@ import RegionalIncidentsPage from "./page";
 import RegionalSettingsPage from "./settings/page";
 import RegionalSourcesPage from "./sources/page";
 
-vi.mock("next/navigation", () => ({ useParams: () => ({ id: "inc-1" }) }));
+const nav = vi.hoisted(() => ({ search: "" }));
+vi.mock("next/navigation", () => ({ useParams: () => ({ id: "inc-1" }), useSearchParams: () => new URLSearchParams(nav.search) }));
 
 const READ: Permission[] = ["regional:read"];
 const me = (role: string, permissions: Permission[]): Me => ({
@@ -257,6 +258,31 @@ describe("regional incident feed", () => {
       });
     });
     expect(screen.getByText("No incidents match")).toBeInTheDocument();
+  });
+
+  it("takes the title search from the address (command palette) and sorts the loaded rows", async () => {
+    nav.search = "q=logistics";
+    try {
+      const { wrap, fetchImpl } = setup(viewer, { "GET /regional/incidents": { items: [incident, globalIncident], next_cursor: null } });
+      wrap(<RegionalIncidentsPage />);
+      await screen.findByRole("link", { name: incident.title });
+      expect(screen.getByLabelText("Search title")).toHaveValue("logistics");
+      expect(new URL(incidentUrls(fetchImpl)[0]!, "http://web.example").searchParams.get("q")).toBe("logistics");
+      const titles = () => screen.getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("link")[0]!.textContent);
+      const before = titles();
+      const header = screen.getByRole("columnheader", { name: /Incident/ });
+      await userEvent.click(within(header).getByRole("button"));
+      expect(header).toHaveAttribute("aria-sort", "ascending");
+      expect(titles()).toEqual([...before].sort((a, b) => a!.localeCompare(b!)));
+      await userEvent.click(within(header).getByRole("button"));
+      expect(header).toHaveAttribute("aria-sort", "descending");
+      expect(titles()).toEqual([...before].sort((a, b) => b!.localeCompare(a!)));
+      await userEvent.click(within(header).getByRole("button"));
+      expect(header).not.toHaveAttribute("aria-sort", "ascending");
+      expect(titles()).toEqual(before);
+    } finally {
+      nav.search = "";
+    }
   });
 
   it("is gated by regional:read", () => {

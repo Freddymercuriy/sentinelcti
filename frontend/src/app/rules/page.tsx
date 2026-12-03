@@ -9,12 +9,13 @@ import { JsonViewer, Mono, PageHeader, Section, tableCls } from "@/components/ui
 import { Field, ListInput, Toggle } from "@/components/ui/Form";
 import { Drawer, Modal, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { cx, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 import { fromCondition, toCondition, validateTree, type GroupNode } from "@/lib/ruleBuilder";
-import { SEVERITIES, type Severity } from "@/lib/severity";
+import { SEVERITIES, severityRank, type Severity } from "@/lib/severity";
 import type { AlertEventType, Asset, Channel, Page, Rule, RuleIn, RuleSchema, RuleTestOut } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
 import { ASSET_EVENTS, SAMPLE_PAYLOADS } from "./samples";
@@ -112,15 +113,15 @@ function TestPanel({ ruleIn, disabled }: { ruleIn: RuleIn; disabled: boolean }) 
         </div>
         <div aria-live="polite">
           {result ? (
-            <div className={cx("rounded-md border p-3", result.matched ? "border-emerald-500/50 bg-emerald-500/5" : "border-line-strong bg-panel-2")}>
+            <div className={cx("rounded-md border p-3", result.matched ? "border-ok-line bg-ok-soft" : "border-line-strong bg-panel-2")}>
               <div className="mb-2 flex items-center gap-2">
-                <span className={cx("text-sm font-semibold", result.matched ? "text-emerald-300" : "text-slate-300")}>{result.matched ? "Matched: an alert would be raised" : "Not matched"}</span>
+                <span className={cx("text-sm font-semibold", result.matched ? "text-ok" : "text-fg-2")}>{result.matched ? "Matched: an alert would be raised" : "Not matched"}</span>
                 <SeverityBadge severity={result.severity} />
                 <span className="font-mono text-xs">risk {result.risk_score}</span>
               </div>
               <ul className="space-y-1 font-mono text-xs">
                 {result.reasons.map((r, i) => (
-                  <li key={i} className={r.includes(": matched") ? "text-emerald-200" : "text-slate-400"}>{r}</li>
+                  <li key={i} className={r.includes(": matched") ? "text-ok" : "text-muted"}>{r}</li>
                 ))}
               </ul>
             </div>
@@ -190,7 +191,7 @@ function RuleEditor({ rule, schema, onClose, onSaved }: { rule: Rule | null; sch
       footer={
         writable ? (
           <div className="flex items-center justify-between gap-2">
-            <div className="text-xs text-red-300">{nameError ?? (treeErrors.length ? `${treeErrors.length} condition problem(s) to fix` : "")}</div>
+            <div className="text-xs text-danger">{nameError ?? (treeErrors.length ? `${treeErrors.length} condition problem(s) to fix` : "")}</div>
             <div className="flex gap-2">
               {base ? (
                 <Button variant="ghost" busy={busy === "delete"} onClick={async () => {
@@ -245,7 +246,7 @@ function RuleEditor({ rule, schema, onClose, onSaved }: { rule: Rule | null; sch
           </div>
           {showJson ? <div className="mt-2"><JsonViewer value={ruleIn.conditions} label="conditions.json" maxHeight="max-h-64" /></div> : null}
           {serverErrors.length ? (
-            <ul role="alert" className="mt-2 space-y-0.5 rounded-md border border-red-500/40 bg-red-500/10 p-2 font-mono text-xs text-red-200">
+            <ul role="alert" className="mt-2 space-y-0.5 rounded-md border border-danger-line bg-danger-soft p-2 font-mono text-xs text-danger">
               {serverErrors.map((m, i) => <li key={i}>{m}</li>)}
             </ul>
           ) : null}
@@ -290,7 +291,7 @@ function RuleEditor({ rule, schema, onClose, onSaved }: { rule: Rule | null; sch
                     <label key={c.id} className="flex items-center gap-2 text-sm">
                       <input
                         type="checkbox"
-                        className="accent-sky-400"
+                        className="accent-accent-solid"
                         checked={draft.channel_ids.includes(c.id)}
                         onChange={(e) => setDraft({ ...draft, channel_ids: e.target.checked ? [...draft.channel_ids, c.id] : draft.channel_ids.filter((x) => x !== c.id) })}
                       />
@@ -327,11 +328,23 @@ function RuleEditor({ rule, schema, onClose, onSaved }: { rule: Rule | null; sch
   );
 }
 
+const COLUMNS: Column<Rule>[] = [
+  { label: "Enabled", sort: (r) => (r.enabled ? 0 : 1) },
+  { label: "Rule", sort: (r) => r.name },
+  { label: "Event", sort: (r) => r.event_type },
+  { label: "Severity", sort: (r) => severityRank(r.severity_override ?? r.severity_floor) },
+  { label: "Channels", sort: (r) => r.channel_ids.length },
+  { label: "Dedup", sort: (r) => r.dedup_window_seconds ?? 0 },
+  { label: "Version", sort: (r) => r.version },
+  { label: "Updated", sort: (r) => r.updated_at },
+];
+
 export default function RulesPage() {
   const { client, can } = useAuth();
   const allowed = can("rules:read");
   const rules = useApiQuery<Rule[]>(allowed ? "/rules" : null);
   const schema = useApiQuery<RuleSchema>(allowed ? "/rules/schema" : null);
+  const { sorted, sort, toggle: onSort } = useSort(rules.data, COLUMNS);
   const [editing, setEditing] = useState<Rule | "new" | null>(null);
   const { attempt, busy } = useAction();
   if (!allowed) return <NotPermitted />;
@@ -365,18 +378,18 @@ export default function RulesPage() {
       {rules.error || schema.error ? (
         <ErrorState error={rules.error ?? schema.error} onRetry={() => { rules.reload(); schema.reload(); }} />
       ) : (
+        <>
+        <TableToolbar>{rules.data ? `${rules.data.length} ${rules.data.length === 1 ? "rule" : "rules"} · ${rules.data.filter((r) => r.enabled).length} enabled` : null}</TableToolbar>
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Enabled", "Rule", "Event", "Severity", "Channels", "Dedup", "Version", "Updated"].map((h) => <th key={h} className={tableCls.th} scope="col">{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={onSort} />
             <tbody>
               {rules.loading || !rules.data ? (
                 <tr><td colSpan={8}><TableSkeleton rows={5} cols={6} /></td></tr>
               ) : rules.data.length === 0 ? (
-                <tr><td colSpan={8}><EmptyState title="No rules yet">Create a rule to start raising alerts.</EmptyState></td></tr>
+                <tr><td colSpan={8}><EmptyState title="No rules yet" action={can("rules:write") && schema.data ? <Button size="sm" variant="primary" onClick={() => setEditing("new")}>New rule</Button> : undefined}>Create a rule to start raising alerts.</EmptyState></td></tr>
               ) : (
-                rules.data.map((r) => (
+                sorted.map((r) => (
                   <tr key={r.id} className={tableCls.trClickable} onClick={() => schema.data && setEditing(r)}>
                     <td className={tableCls.td} onClick={(e) => e.stopPropagation()}>
                       <Toggle label={`Enable ${r.name}`} checked={r.enabled} disabled={!can("rules:write") || busy === `toggle-${r.id}`} onChange={(v) => void toggle(r, v)} />
@@ -399,6 +412,7 @@ export default function RulesPage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
       {editing && schema.data ? (
         <RuleEditor key={editing === "new" ? "new" : editing.id} rule={editing === "new" ? null : editing} schema={schema.data} onClose={() => setEditing(null)} onSaved={upsert} />

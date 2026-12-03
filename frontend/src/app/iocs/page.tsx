@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { TAG_RE, TECHNIQUE_RE, TechniqueChips } from "@/components/domain";
 import { Badge, Chip, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -8,6 +9,7 @@ import { IocValue, JsonViewer, KeyValue, Mono, PageHeader, Section, Tabs, tableC
 import { Field, ListInput, Toggle } from "@/components/ui/Form";
 import { Drawer, Modal, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableFooter, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { downloadFile } from "@/lib/download";
 import { cx, formatDateTime, localInputToIso, timeAgo } from "@/lib/format";
@@ -16,11 +18,11 @@ import { ALLOWLIST_TYPES, FEED_KEYS, IOC_STATUSES, IOC_TYPES, type AllowlistEntr
 import { useAction } from "@/lib/useAction";
 
 const TLP_TONE: Record<string, string> = {
-  clear: "border-slate-400/40 bg-slate-400/10 text-slate-200",
-  green: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  amber: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  "amber+strict": "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  red: "border-red-500/40 bg-red-500/10 text-red-300",
+  clear: "border-neutral-line bg-neutral-soft text-fg-2",
+  green: "border-ok-line bg-ok-soft text-ok",
+  amber: "border-warn-line bg-warn-soft text-warn",
+  "amber+strict": "border-warn-line bg-warn-soft text-warn",
+  red: "border-danger-line bg-danger-soft text-danger",
 };
 const TlpBadge = ({ tlp }: { tlp: string }) => <Badge className={TLP_TONE[tlp]}>TLP:{tlp}</Badge>;
 
@@ -28,8 +30,8 @@ function Confidence({ value }: { value: number }) {
   return (
     <span className="inline-flex items-center gap-1.5" title={`confidence ${value}/100`}>
       <span className="font-mono text-xs tabular-nums">{value}</span>
-      <span className="h-1 w-10 overflow-hidden rounded bg-slate-800" aria-hidden>
-        <span className={cx("block h-full", value >= 75 ? "bg-emerald-400" : value >= 50 ? "bg-amber-400" : "bg-slate-500")} style={{ width: `${value}%` }} />
+      <span className="h-1 w-10 overflow-hidden rounded bg-panel-3" aria-hidden>
+        <span className={cx("block h-full", value >= 75 ? "bg-ok-solid" : value >= 50 ? "bg-warn-solid" : "bg-neutral-solid")} style={{ width: `${value}%` }} />
       </span>
     </span>
   );
@@ -140,10 +142,23 @@ function IocDrawer({ id, onClose, onChanged }: { id: string | null; onClose: () 
   );
 }
 
-function Explorer() {
+const EMPTY_FILTERS = { q: "", type: "", source: "", status: "", tag: "", technique: "", malware: "", seen_after: "", seen_before: "" };
+
+const IOC_COLUMNS: Column<IocSummary>[] = [
+  { label: "Indicator", sort: (i) => i.value },
+  { label: "Type", sort: (i) => i.type },
+  { label: "Status", sort: (i) => i.status },
+  { label: "Confidence", sort: (i) => i.confidence },
+  { label: "TLP", sort: (i) => i.tlp },
+  { label: "Sources", sort: (i) => i.source_count },
+  { label: "Malware / tags" },
+  { label: "Last seen", sort: (i) => i.last_seen },
+];
+
+function Explorer({ initialQ = "" }: { initialQ?: string }) {
   const { client, can } = useAuth();
   const { attempt, busy } = useAction();
-  const [f, setF] = useState({ q: "", type: "", source: "", status: "", tag: "", technique: "", malware: "", seen_after: "", seen_before: "" });
+  const [f, setF] = useState({ ...EMPTY_FILTERS, q: initialQ });
   const [minConf, setMinConf] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
   const df = useDebounced(f);
@@ -166,6 +181,12 @@ function Explorer() {
   );
   const list = useCursorList<IocSummary>("/iocs", query);
   const stats = useApiQuery<IocStats>("/iocs/stats");
+  const { sorted, sort, toggle } = useSort(list.items, IOC_COLUMNS);
+  const active = Object.values(f).filter(Boolean).length + (minConf > 0 ? 1 : 0);
+  const clear = () => {
+    setF(EMPTY_FILTERS);
+    setMinConf(0);
+  };
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((s) => ({ ...s, [k]: e.target.value }));
 
   const exportAs = (format: "stix" | "csv") =>
@@ -215,7 +236,7 @@ function Explorer() {
           </select>
         </Field>
         <Field label={`Min confidence: ${minConf}`}>
-          <input className="mt-2 w-full accent-sky-400" type="range" min={0} max={100} step={5} value={minConf} onChange={(e) => setMinConf(Number(e.target.value))} />
+          <input className="mt-2 w-full accent-accent-solid" type="range" min={0} max={100} step={5} value={minConf} onChange={(e) => setMinConf(Number(e.target.value))} />
         </Field>
         <Field label="Tag">
           <input className="input" value={f.tag} onChange={set("tag")} placeholder="c2" />
@@ -233,26 +254,25 @@ function Explorer() {
           <input className="input" type="datetime-local" value={f.seen_before} onChange={set("seen_before")} />
         </Field>
         <div className="flex items-end">
-          <Button size="sm" variant="ghost" onClick={() => { setF({ q: "", type: "", source: "", status: "", tag: "", technique: "", malware: "", seen_after: "", seen_before: "" }); setMinConf(0); }}>
+          <Button size="sm" variant="ghost" disabled={active === 0} onClick={clear}>
             Clear filters
           </Button>
         </div>
       </div>
+      <TableToolbar>{active > 0 ? `${active} ${active === 1 ? "filter" : "filters"} applied` : "All indicators, most recently seen first"}</TableToolbar>
       {list.error ? (
         <ErrorState error={list.error} onRetry={list.reload} />
       ) : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Indicator", "Type", "Status", "Confidence", "TLP", "Sources", "Malware / tags", "Last seen"].map((h) => <th key={h} className={tableCls.th} scope="col">{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={IOC_COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
               {list.loading ? (
                 <tr><td colSpan={8}><TableSkeleton rows={10} cols={6} /></td></tr>
               ) : list.items.length === 0 ? (
-                <tr><td colSpan={8}><EmptyState title="No indicators match">Try a lower minimum confidence or fewer filters.</EmptyState></td></tr>
+                <tr><td colSpan={8}><EmptyState title={active > 0 ? "No indicators match" : "No indicators yet"} action={active > 0 ? <Button size="sm" onClick={clear}>Clear filters</Button> : undefined}>{active > 0 ? "Try a lower minimum confidence or fewer filters." : "Indicators arrive with the threat feeds. Check that they are enabled under Feeds."}</EmptyState></td></tr>
               ) : (
-                list.items.map((i) => (
+                sorted.map((i) => (
                   <tr key={i.id} className={cx(tableCls.trClickable, openId === i.id && "bg-panel-2")} onClick={() => setOpenId(i.id)}>
                     <td className={cx(tableCls.td, "relative max-w-[18rem] 2xl:max-w-[26rem]")} onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-1">
@@ -277,11 +297,7 @@ function Explorer() {
               )}
             </tbody>
           </table>
-          {list.hasMore ? (
-            <div className="flex justify-center border-t border-line p-2">
-              <Button size="sm" busy={list.loadingMore} onClick={() => void list.loadMore()}>Load more</Button>
-            </div>
-          ) : null}
+          <TableFooter shown={list.items.length} hasMore={list.hasMore} loadingMore={list.loadingMore} onLoadMore={() => void list.loadMore()} noun="indicators" />
         </div>
       )}
       <IocDrawer id={openId} onClose={() => setOpenId(null)} onChanged={(d) => list.setItems((items) => items.map((x) => (x.id === d.id ? { ...x, ...d } : x)))} />
@@ -317,7 +333,7 @@ function Allowlist() {
               {loading ? (
                 <tr><td colSpan={6}><TableSkeleton rows={4} cols={5} /></td></tr>
               ) : !data?.length ? (
-                <tr><td colSpan={6}><EmptyState title="The allowlist is empty" /></td></tr>
+                <tr><td colSpan={6}><EmptyState title="The allowlist is empty">Add a value your organisation trusts so it never raises an alert.</EmptyState></td></tr>
               ) : (
                 data.map((e) => (
                   <tr key={e.id} className={tableCls.tr}>
@@ -381,15 +397,25 @@ function Allowlist() {
   );
 }
 
-export default function IocsPage() {
+function IocsView() {
   const { can } = useAuth();
+  // ?q= (a search from the command palette) fills the explorer's search box
+  const q = useSearchParams()?.get("q") ?? "";
   const [tab, setTab] = useState<"explorer" | "allowlist">("explorer");
   if (!can("iocs:read")) return <NotPermitted />;
   return (
     <div>
       <PageHeader title="Indicators of compromise" description="Normalised indicators from every feed, with sightings and STIX export" />
       <Tabs tabs={[{ id: "explorer", label: "Explorer" }, { id: "allowlist", label: "Allowlist" }]} value={tab} onChange={setTab} />
-      {tab === "explorer" ? <Explorer /> : <Allowlist />}
+      {tab === "explorer" ? <Explorer key={q} initialQ={q} /> : <Allowlist />}
     </div>
+  );
+}
+
+export default function IocsPage() {
+  return (
+    <Suspense fallback={<TableSkeleton />}>
+      <IocsView />
+    </Suspense>
   );
 }

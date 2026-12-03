@@ -54,7 +54,7 @@ function toInput(s: RegionalSettings): RegionalSettingsInput {
 
 function YesNo({ ok, label }: { ok: boolean; label: string }) {
   return (
-    <Badge className={ok ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-red-500/40 bg-red-500/10 text-red-300"} title={label}>
+    <Badge className={ok ? "border-ok-line bg-ok-soft text-ok" : "border-danger-line bg-danger-soft text-danger"} title={label}>
       {ok ? "yes" : "no"}
     </Badge>
   );
@@ -70,7 +70,7 @@ function LlmStatusCard({ status, error, onRefresh, loading }: { status: Regional
       ) : (
         <div className="card p-3" aria-label="LLM status">
           {status.cap_reached ? (
-            <div role="alert" className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm text-amber-200">
+            <div role="alert" className="mb-3 rounded-md border border-warn-line bg-warn-soft p-2 text-sm text-warn">
               Daily call cap reached: no LLM call is made until 00:00 UTC; the rules keep classifying.
             </div>
           ) : null}
@@ -82,9 +82,9 @@ function LlmStatusCard({ status, error, onRefresh, loading }: { status: Regional
               ["Configured", <YesNo key="c" ok={status.configured} label="The LLM gateway URL is set" />],
               ["Reachable", <YesNo key="r" ok={status.reachable} label="The gateway answered" />],
               ["Model present", <YesNo key="p" ok={status.model_present} label="The model is pulled on the server" />],
-              ["Error", status.error ? <span key="x" className="font-mono text-red-300">{status.error}</span> : "—"],
+              ["Error", status.error ? <span key="x" className="font-mono text-danger">{status.error}</span> : "—"],
               ["Version", status.version],
-              ["Calls today", <span key="t" className={status.cap_reached ? "font-semibold text-amber-300" : undefined}>{formatNumber(status.today.calls)} / {formatNumber(status.max_daily_calls)}</span>],
+              ["Calls today", <span key="t" className={status.cap_reached ? "font-semibold text-warn" : undefined}>{formatNumber(status.today.calls)} / {formatNumber(status.max_daily_calls)}</span>],
               ["Errors today", formatNumber(status.today.errors)],
               ["Cache hits today", formatNumber(status.today.cache_hits)],
               ["Tokens today", `${formatNumber(status.today.prompt_tokens)} prompt / ${formatNumber(status.today.output_tokens)} output`],
@@ -107,7 +107,7 @@ function TelegramStatusCard({ status, error, onRefresh, loading }: { status: Reg
       ) : (
         <div className="card space-y-3 p-3" aria-label="Telegram status">
           {!status.session_present ? (
-            <div role="note" className="rounded-md border border-sky-500/30 bg-sky-500/5 p-2 text-sm text-sky-200">
+            <div role="note" className="rounded-md border border-accent-line bg-accent-soft p-2 text-sm text-accent">
               <code>telegram_web</code> sources need no account. For <code>telegram_mtproto</code> sources: put{" "}
               <code>TELEGRAM_API_ID</code>/<code>TELEGRAM_API_HASH</code> of a separate account in <code>.env</code>, run{" "}
               <code>make load-secrets</code>, then run <code className="font-semibold">{status.login_command}</code> on the host.
@@ -177,7 +177,7 @@ function PublishingCard({ initial }: { initial: RegionalPublishing }) {
     <Section title="Publishing to Telegram">
       <div className="card space-y-3 p-3" aria-label="Publishing">
         <div className="flex flex-wrap items-center gap-3">
-          <Badge className={enabled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-line text-muted"}>{enabled ? "on" : "off"}</Badge>
+          <Badge className={enabled ? "border-ok-line bg-ok-soft text-ok" : "border-line text-muted"}>{enabled ? "on" : "off"}</Badge>
           <span className="text-sm">
             {enabled
               ? `Publishing since ${publishing.enabled_at ? formatDateTime(publishing.enabled_at) : "—"}`
@@ -242,7 +242,7 @@ function MediaCard({ initial, llmEnabled, telegramAllowed }: { initial: Regional
     <Section title="Image analysis">
       <div className="card space-y-3 p-3" aria-label="Image analysis">
         <div className="flex flex-wrap items-center gap-3">
-          <Badge className={media.enabled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-line text-muted"}>{media.enabled ? "on" : "off"}</Badge>
+          <Badge className={media.enabled ? "border-ok-line bg-ok-soft text-ok" : "border-line text-muted"}>{media.enabled ? "on" : "off"}</Badge>
           <span className="text-sm">
             {media.enabled
               ? "Photos of kept reports are sanitized and read with OCR in the media worker."
@@ -256,7 +256,7 @@ function MediaCard({ initial, llmEnabled, telegramAllowed }: { initial: Regional
           <Toggle label="Describe images with the vision model" checked={media.vision_enabled} disabled={busy !== null} onChange={(v) => void setVision(v)} /> Describe images with the local vision model
         </label>
         {visionIdle ? (
-          <p role="note" className="text-xs text-amber-200">The vision step runs only while image analysis and the LLM are both on.</p>
+          <p role="note" className="text-xs text-warn">The vision step runs only while image analysis and the LLM are both on.</p>
         ) : null}
         <p className="text-xs text-muted">
           Images are never shown or served: the pages show only what was derived from them (kind, masked OCR text, vision summary, personal-data flag).
