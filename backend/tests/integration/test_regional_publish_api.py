@@ -43,7 +43,9 @@ async def evaluate(session) -> None:
 
 
 async def audit_rows(session, action: str) -> list[AuditLog]:
-    return list((await session.execute(select(AuditLog).where(AuditLog.action == action))).scalars())
+    return list(
+        (await session.execute(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id))).scalars()
+    )
 
 
 async def test_review_queue_lists_only_review_decisions_with_a_preview(make_client, session):

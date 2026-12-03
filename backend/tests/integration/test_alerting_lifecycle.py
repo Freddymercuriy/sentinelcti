@@ -71,7 +71,9 @@ async def actor(session) -> Principal:
 
 
 async def audit_rows(session, action):
-    return list((await session.execute(select(AuditLog).where(AuditLog.action == action))).scalars())
+    return list(
+        (await session.execute(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id))).scalars()
+    )
 
 
 # --------------------------------------------------------------------------- transitions
