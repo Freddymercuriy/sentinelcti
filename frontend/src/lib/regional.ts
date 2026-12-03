@@ -47,13 +47,50 @@ export function httpsUrlError(value: string): string | null {
   }
 }
 
-/** The connector config the create form builds from its single "target" field (advanced options come later). */
-export function buildConfig(connector: RegionalConnector, target: string, countries: string[]): Record<string, unknown> {
+/** Optional selector profile of an html or onion source (CSS selectors; empty fields are left out). */
+export interface SelectorProfile {
+  group?: string;
+  list_paths?: string;
+  item_selector?: string;
+  title_selector?: string;
+  victim_selector?: string;
+  link_selector?: string;
+  date_selector?: string;
+  summary_selector?: string;
+}
+
+/** The onion list paths typed one per line (or comma separated); "/" when none. */
+export function parseListPaths(text: string | undefined): string[] {
+  const paths = (text ?? "").split(/[\n,]/).map((p) => p.trim()).filter(Boolean);
+  return paths.length ? [...new Set(paths)] : ["/"];
+}
+
+export function listPathsError(text: string | undefined): string | null {
+  const paths = parseListPaths(text);
+  if (paths.length > 10) return "At most 10 paths";
+  return paths.every((p) => /^\/(?!\/)/.test(p)) ? null : "Each path starts with a single /";
+}
+
+function selectors(profile: SelectorProfile | undefined, keys: (keyof SelectorProfile)[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of keys) {
+    const v = profile?.[k]?.trim();
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+const HTML_SELECTORS: (keyof SelectorProfile)[] = ["item_selector", "title_selector", "link_selector", "date_selector", "summary_selector"];
+const ONION_SELECTORS: (keyof SelectorProfile)[] = ["group", "item_selector", "victim_selector", "title_selector", "date_selector", "summary_selector"];
+
+/** The connector config the create form builds from its "target" field and, for html and onion, the selector profile. */
+export function buildConfig(connector: RegionalConnector, target: string, countries: string[], profile?: SelectorProfile): Record<string, unknown> {
   const t = target.trim();
   switch (connector) {
     case "rss":
-    case "html":
       return { url: t };
+    case "html":
+      return { url: t, ...selectors(profile, HTML_SELECTORS) };
     case "gdelt":
       return { query: t, countries: countries.length ? countries : [...GDELT_FIPS] };
     case "ransomwarelive":
@@ -62,7 +99,7 @@ export function buildConfig(connector: RegionalConnector, target: string, countr
     case "telegram_mtproto":
       return { username: telegramUsername(t) };
     case "onion":
-      return { base_url: t, list_paths: ["/"] };
+      return { base_url: t, list_paths: parseListPaths(profile?.list_paths), ...selectors(profile, ONION_SELECTORS) };
   }
 }
 

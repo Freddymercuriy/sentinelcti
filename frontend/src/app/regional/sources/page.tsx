@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Mono, PageHeader, Tabs, tableCls } from "@/components/ui/Display";
 import { ChipGroup, Field } from "@/components/ui/Form";
-import { Modal } from "@/components/ui/Overlay";
+import { Modal, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
 import { useAuth } from "@/lib/auth";
 import { cx, humanize, timeAgo } from "@/lib/format";
@@ -18,7 +18,9 @@ import {
   isPolicyLocked,
   isTelegram,
   legalRefError,
+  listPathsError,
   requiredSourceType,
+  type SelectorProfile,
   sourceKeyError,
   targetError,
   targetLabel,
@@ -39,10 +41,73 @@ import {
   type RegionalSourceCreate,
   type RegionalSourceType,
   type Reliability,
+  type SourceConnection,
 } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
 
 type Tab = "sources" | "candidates";
+
+function SelectorFields({
+  onion,
+  profile,
+  onChange,
+  listPathsError,
+}: {
+  onion: boolean;
+  profile: SelectorProfile;
+  onChange: (p: SelectorProfile) => void;
+  listPathsError: string | null;
+}) {
+  const field = (k: keyof SelectorProfile, label: string, placeholder: string, hint?: string) => (
+    <Field label={label} hint={hint}>
+      <input className="input font-mono" value={profile[k] ?? ""} placeholder={placeholder} maxLength={k === "list_paths" ? 2000 : 200} onChange={(e) => onChange({ ...profile, [k]: e.target.value })} />
+    </Field>
+  );
+  return (
+    <fieldset className="col-span-2 grid grid-cols-2 gap-3 rounded-md border border-line p-3">
+      <legend className="px-1 text-xs text-muted">{onion ? "Leak-site listing (CSS selectors)" : "Page listing (CSS selectors, required before enabling)"}</legend>
+      {onion ? field("group", "Group", "e.g. examplegroup", "The ransomware group the site belongs to") : null}
+      {onion ? (
+        <Field label="List paths" error={listPathsError} hint="One per line or comma separated; default /">
+          <textarea className="input font-mono" rows={2} value={profile.list_paths ?? ""} placeholder="/" maxLength={2000} onChange={(e) => onChange({ ...profile, list_paths: e.target.value })} />
+        </Field>
+      ) : null}
+      {field("item_selector", "Item selector", "div.post", "One listing on the page")}
+      {onion ? field("victim_selector", "Victim selector", "h2.title") : field("title_selector", "Title selector", "h2 a")}
+      {onion ? field("title_selector", "Title selector", "(optional)") : field("link_selector", "Link selector", "h2 a")}
+      {field("date_selector", "Date selector", "time")}
+      {field("summary_selector", "Summary selector", "p.summary")}
+    </fieldset>
+  );
+}
+
+const CONNECTION_STYLE: Record<SourceConnection, { label: string; dot: string; text: string }> = {
+  online: { label: "Active", dot: "bg-emerald-400", text: "text-emerald-300" },
+  offline: { label: "Offline", dot: "bg-red-500", text: "text-red-300" },
+  checking: { label: "Checking…", dot: "bg-amber-400 animate-pulse", text: "text-amber-200" },
+  unknown: { label: "Not checked", dot: "bg-slate-500", text: "text-muted" },
+  paused: { label: "Paused", dot: "bg-slate-600", text: "text-muted" },
+};
+
+export function ConnectionBadge({ source }: { source: Pick<RegionalSource, "connection" | "connection_error" | "last_success_at"> }) {
+  const style = CONNECTION_STYLE[source.connection] ?? CONNECTION_STYLE.unknown;
+  const title =
+    source.connection === "offline"
+      ? `Could not reach the source: ${source.connection_error ?? "unknown error"}${source.last_success_at ? ` (last success ${timeAgo(source.last_success_at)})` : ""}`
+      : source.connection === "online"
+        ? "The source answered on its latest run"
+        : source.connection === "paused"
+          ? "Disabled: not collected"
+          : source.connection === "checking"
+            ? "A run is in progress"
+            : "Not run yet";
+  return (
+    <span className={cx("inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium", style.text)} title={title} aria-label={`Connection: ${style.label}`}>
+      <span className={cx("inline-block h-2.5 w-2.5 rounded-full", style.dot)} aria-hidden />
+      {style.label}
+    </span>
+  );
+}
 
 function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const { client } = useAuth();
@@ -58,12 +123,15 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
     country_focus: [] as RegionalCountry[],
     publication_policy: "" as PublicationPolicy | "",
   });
+  const [profile, setProfile] = useState<SelectorProfile>({});
+  const hasSelectors = form.connector === "html" || isOnion(form.connector);
   const errors = {
     key: form.key ? sourceKeyError(form.key) : "Required",
     name: form.name.trim() ? null : "Required",
     target: targetError(form.connector, form.target),
     legal_ref: legalRefError(form.legal_ref),
     countries: form.connector === "ransomwarelive" && form.country_focus.length === 0 ? "Pick at least one country" : null,
+    list_paths: isOnion(form.connector) ? listPathsError(profile.list_paths) : null,
   };
   const valid = Object.values(errors).every((e) => !e);
   const locked = isPolicyLocked(form.connector);
@@ -85,7 +153,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
                 key: form.key,
                 name: form.name.trim(),
                 connector: form.connector,
-                config: buildConfig(form.connector, form.target, form.country_focus),
+                config: buildConfig(form.connector, form.target, form.country_focus, profile),
                 reliability: form.reliability,
                 source_type: form.source_type,
                 legal_ref: form.legal_ref.trim(),
@@ -124,7 +192,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
             {REGIONAL_CONNECTORS.map((c) => <option key={c} value={c}>{humanize(c)}</option>)}
           </select>
         </Field>
-        <Field label={targetLabel(form.connector)} error={form.target ? errors.target : null} hint={isTelegram(form.connector) ? "Public channel, e.g. example_channel (no invite links)" : undefined}>
+        <Field label={targetLabel(form.connector)} error={form.target ? errors.target : null} hint={isTelegram(form.connector) ? "Public channel, e.g. example_channel or https://t.me/example_channel (no invite links)" : undefined}>
           <input className="input" value={form.target} disabled={form.connector === "ransomwarelive"} onChange={(e) => setForm({ ...form, target: e.target.value })} maxLength={2048} />
         </Field>
         {isTelegram(form.connector) ? (
@@ -140,10 +208,12 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
           <p className="col-span-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-200" role="note" aria-label="Onion source warning">
             <strong>Owner approval required.</strong> Only the owner enters an onion address, typed in by hand; never one found by
             searching. It is read over Tor by the darkweb worker only (compose profile darkweb), listing pages only: no login,
-            CAPTCHA, forms, downloads or links followed. Onion content is never published and never sent to an LLM. Set the
-            group and the selector profile through the API before enabling (docs/STEP_BY_STEP.md).
+            CAPTCHA, forms, downloads or links followed. Onion content is never published and never sent to an LLM. Give the
+            group and the listing selectors below (they can also be set later); the item and victim selectors are needed
+            before enabling.
           </p>
         ) : null}
+        {hasSelectors ? <SelectorFields onion={isOnion(form.connector)} profile={profile} onChange={setProfile} listPathsError={errors.list_paths} /> : null}
         <Field label="Source type">
           <select className="input" value={form.source_type} disabled={requiredSourceType(form.connector) !== null} onChange={(e) => setForm({ ...form, source_type: e.target.value as RegionalSourceType })}>
             {REGIONAL_SOURCE_TYPES.map((t) => <option key={t} value={t}>{humanize(t)}</option>)}
@@ -178,12 +248,14 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
   );
 }
 
-function SourcesTable({ sources, onChanged }: { sources: RegionalSource[]; onChanged: (s: RegionalSource) => void }) {
+function SourcesTable({ sources, onChanged, onDeleted, onChecked }: { sources: RegionalSource[]; onChanged: (s: RegionalSource) => void; onDeleted: (key: string) => void; onChecked: () => void }) {
   const { client, can } = useAuth();
   const { attempt, busy } = useAction();
+  const confirm = useConfirm();
   // soft warnings of the last enable request (an onion source whose group ransomware.live already reports)
   const [warnings, setWarnings] = useState<{ name: string; messages: string[] } | null>(null);
   const configure = can("regional:configure");
+  const runFeeds = can("feeds:run");
   if (sources.length === 0) return <EmptyState title="No regional sources yet">Approve a candidate or register a source.</EmptyState>;
   return (
     <div>
@@ -197,7 +269,7 @@ function SourcesTable({ sources, onChanged }: { sources: RegionalSource[]; onCha
       <div className={tableCls.wrap}>
         <table className={tableCls.table}>
           <thead>
-            <tr>{["Source", "Connector", "Reliability", "Policy", "Status", "Last run", "Failures", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
+            <tr>{["Source", "Connector", "Connection", "Reliability", "Policy", "Status", "Last run", "Failures", ""].map((h, i) => <th key={i} className={tableCls.th}>{h}</th>)}</tr>
           </thead>
           <tbody>
             {sources.map((s) => (
@@ -210,12 +282,24 @@ function SourcesTable({ sources, onChanged }: { sources: RegionalSource[]; onCha
                   {humanize(s.connector)} {isOnion(s.connector) ? <OnionBadge /> : null}
                   {s.connector_available ? null : <Badge title="This connector ships in a later stage">not available</Badge>}
                 </td>
+                <td className={tableCls.td}>
+                  <ConnectionBadge source={s} />
+                  {s.connection === "offline" && s.connection_error ? <div className="max-w-56 truncate text-xs text-red-300/80" title={s.connection_error}>{s.connection_error}</div> : null}
+                </td>
                 <td className={cx(tableCls.td, "font-mono")}>{s.reliability}</td>
                 <td className={cx(tableCls.td, "text-xs")}>{s.profile ? humanize(s.profile.publication_policy) : "—"}</td>
                 <td className={tableCls.td}><StatusBadge status={s.status} /></td>
                 <td className={cx(tableCls.td, "whitespace-nowrap text-xs text-muted")}>{s.last_run_at ? timeAgo(s.last_run_at) : "never"}</td>
                 <td className={cx(tableCls.td, "text-center", s.consecutive_failures > 0 && "font-semibold text-red-300")}>{s.consecutive_failures}</td>
                 <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
+                  {runFeeds && s.enabled ? (
+                    <>
+                      <Button size="sm" variant="ghost" busy={busy === `check-${s.key}`} title="Run the source now to check the connection" onClick={async () => {
+                        const r = await attempt(`check-${s.key}`, () => client.post(`/feeds/${s.key}/run`), `${s.name}: check queued`);
+                        if (r) onChecked();
+                      }}>Check</Button>{" "}
+                    </>
+                  ) : null}
                   {configure ? (
                     s.enabled ? (
                       <Button size="sm" busy={busy === s.key} onClick={async () => {
@@ -231,6 +315,25 @@ function SourcesTable({ sources, onChanged }: { sources: RegionalSource[]; onCha
                         }
                       }}>Enable</Button>
                     )
+                  ) : null}
+                  {configure ? (
+                    <>
+                      {" "}
+                      <Button size="sm" variant="danger" busy={busy === `del-${s.key}`} onClick={async () => {
+                        const ok = await confirm({
+                          title: `Delete ${s.name}?`,
+                          body: "The source, its run history and every item collected from it are deleted. This cannot be undone; the audit log keeps a record.",
+                          confirmLabel: "Delete",
+                          danger: true,
+                        });
+                        if (!ok) return;
+                        const done = await attempt(`del-${s.key}`, async () => {
+                          await client.del(`/regional/sources/${s.key}`);
+                          return true;
+                        }, `${s.name} deleted`);
+                        if (done) onDeleted(s.key);
+                      }}>Delete</Button>
+                    </>
                   ) : null}
                 </td>
               </tr>
@@ -313,12 +416,20 @@ export default function RegionalSourcesPage() {
   const sources = useApiQuery<RegionalSource[]>(allowed ? "/regional/sources" : null);
   const [tab, setTab] = useState<Tab>("sources");
   const [creating, setCreating] = useState(false);
+  // connection states change as runs finish: refresh quietly (faster while a check is in progress)
+  const checking = sources.data?.some((s) => s.connection === "checking") ?? false;
+  const reload = sources.reload;
+  useEffect(() => {
+    if (!allowed) return;
+    const t = setInterval(reload, checking ? 5000 : 30000);
+    return () => clearInterval(t);
+  }, [allowed, checking, reload]);
   if (!allowed) return <NotPermitted />;
   return (
     <div>
       <PageHeader
         title="Regional sources"
-        description="Admin-approved published sources for the Central Asia threat feed"
+        description="Telegram channels, websites, feeds and onion sites being monitored: add, enable, check and delete them here"
         actions={can("regional:configure") ? <Button variant="primary" onClick={() => setCreating(true)}>New source</Button> : null}
       />
       <Tabs tabs={[{ id: "sources", label: "Sources" }, { id: "candidates", label: "Candidates" }]} value={tab} onChange={setTab} />
@@ -328,7 +439,12 @@ export default function RegionalSourcesPage() {
         ) : !sources.data ? (
           <TableSkeleton rows={6} cols={7} />
         ) : (
-          <SourcesTable sources={sources.data} onChanged={(s) => sources.setData((l) => (l ?? []).map((x) => (x.key === s.key ? s : x)))} />
+          <SourcesTable
+            sources={sources.data}
+            onChanged={(s) => sources.setData((l) => (l ?? []).map((x) => (x.key === s.key ? s : x)))}
+            onDeleted={(key) => sources.setData((l) => (l ?? []).filter((x) => x.key !== key))}
+            onChecked={() => setTimeout(sources.reload, 1500)}
+          />
         )
       ) : (
         <CandidatesTable onApproved={sources.reload} />

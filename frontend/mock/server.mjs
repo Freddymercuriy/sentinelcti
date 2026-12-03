@@ -624,11 +624,22 @@ function createRegionalSource(b, extra = {}) {
   audit("regional.source.create", "feed_source", source.key, { connector: source.connector, legal_ref });
   return source;
 }
-route("GET", `${V}/regional/sources`, "regional:read", () => [...DB.REGIONAL_SOURCES].sort((a, b) => a.name.localeCompare(b.name)));
+// connection: what the latest run says about reaching the source (the backend derives it from feed_runs)
+function withConnection(s) {
+  const [connection, connection_error] = !s.enabled
+    ? ["paused", null]
+    : !s.last_run_at
+      ? ["unknown", null]
+      : s.consecutive_failures > 0
+        ? ["offline", s.last_error ?? "ConnectError: the source did not answer"]
+        : ["online", null];
+  return { ...s, connection, connection_error };
+}
+route("GET", `${V}/regional/sources`, "regional:read", () => [...DB.REGIONAL_SOURCES].sort((a, b) => a.name.localeCompare(b.name)).map(withConnection));
 route("POST", `${V}/regional/sources`, "regional:configure", (_p, _q, b) => {
   ensureKeys(b, ["key", "name", "connector", "config", "reliability", "source_type", "legal_ref", "country_focus", "language", "publication_policy", "interval_seconds", "lia_ref", "source_family", "attribution", "notes"]);
   requireStr(b, "name", 1, 200);
-  return [201, createRegionalSource(b)];
+  return [201, withConnection(createRegionalSource(b))];
 });
 route("PATCH", `${V}/regional/sources/{key}`, "regional:configure", (p, _q, b) => {
   const src = regionalSource(p.key);
@@ -639,7 +650,7 @@ route("PATCH", `${V}/regional/sources/{key}`, "regional:configure", (p, _q, b) =
   for (const k of ["name", "reliability", "interval_seconds", "lia_ref"]) if (b[k] != null) src[k] = b[k];
   for (const k of ["source_type", "legal_ref", "country_focus", "language", "publication_policy", "source_family", "attribution", "notes"]) if (b[k] !== undefined) src.profile[k] = b[k];
   audit("regional.source.update", "feed_source", src.key, { fields: Object.keys(b) });
-  return src;
+  return withConnection(src);
 });
 for (const action of ["enable", "disable"]) {
   route("POST", `${V}/regional/sources/{key}/${action}`, "regional:configure", (p) => {
@@ -659,9 +670,17 @@ for (const action of ["enable", "disable"]) {
     src.enabled = action === "enable";
     src.status = src.enabled ? "never_run" : "disabled";
     audit(`regional.source.${action}`, "feed_source", src.key, warnings.length ? { warnings } : undefined);
-    return { ...src, warnings };
+    return { ...withConnection(src), warnings };
   });
 }
+route("DELETE", `${V}/regional/sources/{key}`, "regional:configure", (p) => {
+  const src = regionalSource(p.key);
+  DB.REGIONAL_SOURCES.splice(DB.REGIONAL_SOURCES.indexOf(src), 1);
+  // the candidate it was approved from goes back to "proposed"
+  for (const c of DB.REGIONAL_CANDIDATES.filter((x) => x.source_key === src.key)) Object.assign(c, { status: "proposed", source_key: null, decided_by: null, decided_at: null, decision_note: null });
+  audit("regional.source.delete", "feed_source", src.key, { connector: src.connector });
+  return [204];
+});
 route("GET", `${V}/regional/candidates`, "regional:read", (_p, q) => {
   if (q.status && !["proposed", "approved", "rejected"].includes(q.status)) v422(["query", "status"], "Input should be 'proposed', 'approved' or 'rejected'", "enum");
   return DB.REGIONAL_CANDIDATES.filter((c) => !q.status || c.status === q.status);
