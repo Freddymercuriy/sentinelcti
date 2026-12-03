@@ -41,7 +41,11 @@ async def test_load_secrets_creates_a_disabled_feed_channel_and_never_calls_tele
     channel = await feed_channel(session)
     assert channel.enabled is False and await channel_secret(channel) == rotated  # re-enable through the UI checks
 
-    audit = (await session.execute(select(AuditLog).where(AuditLog.target_type == "channel"))).scalars().all()
+    audit = (
+        (await session.execute(select(AuditLog).where(AuditLog.target_type == "channel").order_by(AuditLog.id)))
+        .scalars()
+        .all()
+    )
     assert [a.action for a in audit] == ["channel.create", "channel.update"]
     for entry in audit:
         text = json.dumps(entry.details)
@@ -65,7 +69,11 @@ async def test_load_secrets_replaces_an_unreadable_bot_token_and_disables_the_ch
     channel = await feed_channel(session)
     assert channel.enabled is False and await channel_secret(channel) == token
     assert (await cli.load_secrets(env))["telegram_channel"] == "unchanged"
-    audit = (await session.execute(select(AuditLog).where(AuditLog.target_type == "channel"))).scalars().all()
+    audit = (
+        (await session.execute(select(AuditLog).where(AuditLog.target_type == "channel").order_by(AuditLog.id)))
+        .scalars()
+        .all()
+    )
     assert [a.details["previous_secret_unreadable"] for a in audit] == [False, True]
     assert token.split(":")[1] not in json.dumps([a.details for a in audit])
     assert not respx.calls  # no request to the Bot API

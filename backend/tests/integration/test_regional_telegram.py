@@ -72,7 +72,9 @@ def _quiet(monkeypatch, fake_redis):
 
 
 async def audits(session, action):
-    return list((await session.execute(select(AuditLog).where(AuditLog.action == action))).scalars())
+    return list(
+        (await session.execute(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id))).scalars()
+    )
 
 
 async def store_login(session, *, api_hash=API_HASH, session_string="1SESSION-STRING", first_name="Reader"):
