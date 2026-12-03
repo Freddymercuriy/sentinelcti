@@ -52,7 +52,7 @@ export default function RegionalItemsPage() {
         description={
           <>
             Every masked report fetched from approved Central Asia sources, with its classification and the incident it
-            joined. Analysts work from the <Link href="/regional" className="text-accent hover:underline">incident feed</Link>.
+            joined. Analysts work from the <Link href="/regional" className="link">incident feed</Link>.
           </>
         }
       />

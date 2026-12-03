@@ -165,14 +165,13 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
         <button
           type="button"
           onClick={onSearch}
-          aria-label="Search or jump to"
           aria-keyshortcuts="Control+K Meta+K"
           className="flex h-8 w-56 shrink-0 items-center gap-2 rounded-md border border-line-strong bg-panel-2 px-2.5 text-sm text-muted transition-colors hover:border-control hover:text-fg xl:w-72"
         >
           <Search size={14} aria-hidden />
           <span className="flex-1 truncate text-left">Search or jump to…</span>
-          <span className="kbd">{mac ? "⌘" : "Ctrl"}</span>
-          <span className="kbd">K</span>
+          <span aria-hidden className="kbd">{mac ? "⌘" : "Ctrl"}</span>
+          <span aria-hidden className="kbd">K</span>
         </button>
       ) : null}
       <div className="flex shrink-0 items-center gap-1.5">

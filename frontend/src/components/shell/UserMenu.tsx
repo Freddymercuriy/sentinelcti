@@ -86,14 +86,14 @@ export function UserMenu() {
         aria-haspopup="true"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-label={`Account: ${me.user.display_name ?? "user"}`}
         onClick={() => setOpen((o) => !o)}
         className="flex h-9 items-center gap-2 rounded-md pl-1 pr-1.5 text-sm hover:bg-panel-3"
       >
         <span aria-hidden className="grid h-7 w-7 place-items-center rounded-full bg-accent-soft text-xs font-semibold text-accent">
           {initials(me.user.display_name)}
         </span>
-        <span className="hidden max-w-40 truncate text-fg lg:inline">{me.user.display_name}</span>
+        <span className="sr-only">Account: {me.user.display_name ?? "user"}</span>
+        <span aria-hidden className="hidden max-w-40 truncate text-fg lg:inline">{me.user.display_name}</span>
         {session?.soon ? <span className="rounded bg-warn-soft px-1.5 py-0.5 text-[11px] font-medium text-warn">{session.text} left</span> : null}
         <ChevronDown size={14} aria-hidden className="text-muted" />
       </button>

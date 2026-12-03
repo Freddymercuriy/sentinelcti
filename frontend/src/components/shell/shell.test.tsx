@@ -236,7 +236,7 @@ describe("app shell", () => {
       </AppShell>,
     );
     expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Search or jump to" }));
+    await userEvent.click(screen.getByRole("button", { name: "Search or jump to…" }));
     expect(screen.getByRole("dialog", { name: "Command palette" })).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();

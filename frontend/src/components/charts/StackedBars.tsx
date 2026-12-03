@@ -129,7 +129,7 @@ export function StackedBarChart({ data, series, height = 220, label = "Chart dat
     <figure className="m-0">
       <div aria-hidden>
         <ResponsiveContainer width="100%" height={height}>
-          <BarChart data={data} margin={MARGIN} barCategoryGap="22%">
+          <BarChart data={data} margin={MARGIN} barCategoryGap="22%" accessibilityLayer={false}>
             <CartesianGrid {...CHART.grid} />
             <XAxis dataKey="date" {...CHART.axis} interval="preserveStartEnd" minTickGap={16} />
             <YAxis allowDecimals={false} {...CHART.axis} axisLine={false} width={52} />
@@ -162,7 +162,7 @@ export function StackedAreaChart({ data, series, height = 220, label = "Chart da
     <figure className="m-0">
       <div aria-hidden>
         <ResponsiveContainer width="100%" height={height}>
-          <AreaChart data={data} margin={MARGIN}>
+          <AreaChart data={data} margin={MARGIN} accessibilityLayer={false}>
             <CartesianGrid {...CHART.grid} />
             <XAxis dataKey="date" {...CHART.axis} interval="preserveStartEnd" minTickGap={16} />
             <YAxis allowDecimals={false} {...CHART.axis} axisLine={false} width={52} />

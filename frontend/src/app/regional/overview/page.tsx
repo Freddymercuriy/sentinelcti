@@ -223,7 +223,7 @@ export default function RegionalOverviewPage() {
         description={
           <>
             Central Asia threat feed at a glance: incidents with activity in the last 7 and 30 days (those reviewed as irrelevant are left out, as in
-            the <Link href="/regional" className="text-accent hover:underline">incident feed</Link>), source health and the pipeline switches.
+            the <Link href="/regional" className="link">incident feed</Link>), source health and the pipeline switches.
             {o ? ` Generated ${timeAgo(o.generated_at)}.` : ""}
           </>
         }

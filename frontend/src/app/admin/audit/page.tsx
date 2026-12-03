@@ -1,5 +1,6 @@
 "use client";
 
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 import { StatusBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -81,8 +82,22 @@ export default function AuditPage() {
                 <tr><td colSpan={8}><EmptyState title="No audit entries match">Widen the time range or clear a filter.</EmptyState></td></tr>
               ) : sorted.map((r) => (
                 <Fragment key={r.id}>
-                  <tr className={tableCls.trClickable} onClick={() => setExpanded(expanded === r.id ? null : r.id)} aria-expanded={expanded === r.id}>
-                    <td className={cx(tableCls.td, "font-mono text-xs text-muted")}>{r.id}</td>
+                  <tr className={tableCls.trClickable} onClick={() => setExpanded(expanded === r.id ? null : r.id)}>
+                    <td className={cx(tableCls.td, "font-mono text-xs text-muted")}>
+                      <button
+                        type="button"
+                        aria-expanded={expanded === r.id}
+                        aria-label={`Entry ${r.id}: details`}
+                        className="inline-flex items-center gap-1 rounded hover:text-fg"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpanded(expanded === r.id ? null : r.id);
+                        }}
+                      >
+                        {expanded === r.id ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
+                        {r.id}
+                      </button>
+                    </td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(r.ts)}</td>
                     <td className={cx(tableCls.td, "text-sm")}>{r.actor_display ?? r.actor_type}<div className="text-xs text-muted">{r.actor_type}</div></td>
                     <td className={cx(tableCls.td, "font-mono text-xs text-accent")}>{r.action}</td>
