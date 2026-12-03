@@ -120,7 +120,7 @@ export default function RegionalReviewPage() {
         }
       />
       {settings.data && !publishing ? (
-        <div role="note" className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm text-amber-200">
+        <div role="note" className="rounded-md border border-warn-line bg-warn-soft p-2 text-sm text-warn">
           Publishing is off: decisions are recorded, but nothing is sent until an admin turns it on in Regional settings.
         </div>
       ) : null}
@@ -144,11 +144,11 @@ export default function RegionalReviewPage() {
                 <Badge title="Publication policy decision">{decisionLabel(item.publish_decision)}</Badge>
                 <span className="ml-auto text-xs text-muted">last seen {formatDateTime(item.last_seen_at)}</span>
               </div>
-              <Link href={`/regional/incidents/${encodeURIComponent(item.id)}`} className="font-medium text-sky-300 hover:underline">
+              <Link href={`/regional/incidents/${encodeURIComponent(item.id)}`} className="font-medium text-accent hover:underline">
                 {item.title}
               </Link>
               {item.claimed_victim ? <div className="text-xs text-muted">Claimed victim (masked): {item.claimed_victim}</div> : null}
-              <pre aria-label="Post preview" className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border border-line bg-black/20 p-2 text-xs">
+              <pre aria-label="Post preview" className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border border-line bg-inset p-2 text-xs">
                 {item.preview}
               </pre>
               <div className="flex flex-wrap gap-2">

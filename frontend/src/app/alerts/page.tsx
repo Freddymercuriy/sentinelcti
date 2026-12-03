@@ -109,7 +109,7 @@ function AlertDrawer({ id, onClose, onChanged }: { id: string | null; onClose: (
           ) : null}
 
           <Section title="Summary">
-            <p className="mb-2 text-sm text-slate-200">{data.summary ?? "—"}</p>
+            <p className="mb-2 text-sm text-fg-2">{data.summary ?? "—"}</p>
             <KeyValue
               items={[
                 ["Event type", <Mono key="e">{data.event_type}</Mono>],
@@ -179,7 +179,7 @@ function AlertDrawer({ id, onClose, onChanged }: { id: string | null; onClose: (
                         <td className={tableCls.td}><StatusBadge status={n.status} /></td>
                         <td className={tableCls.td}>{n.attempts}</td>
                         <td className={tableCls.td}>{formatDateTime(n.sent_at)}</td>
-                        <td className={cx(tableCls.td, "text-xs text-red-300")}>{n.last_error ?? ""}</td>
+                        <td className={cx(tableCls.td, "text-xs text-danger")}>{n.last_error ?? ""}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -301,7 +301,7 @@ function AlertsView() {
                       </button>
                       <div className="flex flex-wrap gap-x-2 text-[11px] text-muted">
                         <span className="font-mono">{a.event_type}</span>
-                        {a.attack_techniques.slice(0, 3).map((t) => <span key={t} className="font-mono text-violet-300">{t}</span>)}
+                        {a.attack_techniques.slice(0, 3).map((t) => <span key={t} className="font-mono text-violet">{t}</span>)}
                       </div>
                     </td>
                     <td className={tableCls.td}><StatusBadge status={a.status} /></td>

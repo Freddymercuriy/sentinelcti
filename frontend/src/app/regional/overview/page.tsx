@@ -32,7 +32,7 @@ interface Row {
 
 function OnOff({ on }: { on: boolean }) {
   return (
-    <Badge className={on ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-slate-600/40 bg-slate-600/10 text-slate-400"}>
+    <Badge className={on ? "border-ok-line bg-ok-soft text-ok" : "border-neutral-line bg-neutral-soft text-muted"}>
       {on ? "on" : "off"}
     </Badge>
   );
@@ -121,7 +121,7 @@ function PipelineCard({ pipeline, canConfigure }: { pipeline: RegionalPipeline; 
       <div className="mb-2 flex items-center justify-between">
         <h2 className="text-sm font-semibold">Pipeline</h2>
         {canConfigure ? (
-          <Link href="/regional/settings" className="text-xs text-sky-300 hover:underline">
+          <Link href="/regional/settings" className="text-xs text-accent hover:underline">
             Open regional settings
           </Link>
         ) : null}
@@ -151,7 +151,7 @@ function SourceHealth({ sources }: { sources: RegionalSource[] | null; }) {
     <section className="card p-3" aria-label="Source health">
       <div className="mb-2 flex items-center justify-between">
         <h2 className="text-sm font-semibold">Source health</h2>
-        <Link href="/regional/sources" className="text-xs text-sky-300 hover:underline">
+        <Link href="/regional/sources" className="text-xs text-accent hover:underline">
           Manage sources
         </Link>
       </div>
@@ -223,7 +223,7 @@ export default function RegionalOverviewPage() {
         description={
           <>
             Central Asia threat feed at a glance: incidents with activity in the last 7 and 30 days (those reviewed as irrelevant are left out, as in
-            the <Link href="/regional" className="text-sky-300 hover:underline">incident feed</Link>), source health and the pipeline switches.
+            the <Link href="/regional" className="text-accent hover:underline">incident feed</Link>), source health and the pipeline switches.
             {o ? ` Generated ${timeAgo(o.generated_at)}.` : ""}
           </>
         }
@@ -237,7 +237,7 @@ export default function RegionalOverviewPage() {
           value={list ? formatNumber(attention) : <Skeleton className="h-7 w-8" />}
           sub="failing or missing a key"
           href="/regional/sources"
-          accent={attention > 0 ? "text-red-300" : undefined}
+          accent={attention > 0 ? "text-danger" : undefined}
         />
       </div>
       {overview.error ? (

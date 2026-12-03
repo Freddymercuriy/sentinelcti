@@ -16,17 +16,17 @@ export function Timeline({ entries }: { entries: TimelineEntry[] }) {
         const move = typeof d.from === "string" || typeof d.to === "string" ? `${humanize(String(d.from ?? "—"))} → ${humanize(String(d.to ?? "—"))}` : null;
         return (
           <li key={`${e.ts}-${i}`} className="mb-3 ml-4">
-            <span className="absolute -left-[5px] mt-1.5 h-2.5 w-2.5 rounded-full border border-slate-900 bg-slate-500" aria-hidden />
+            <span className="absolute -left-[5px] mt-1.5 h-2.5 w-2.5 rounded-full border border-line-strong bg-neutral-solid" aria-hidden />
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
               <time dateTime={e.ts}>{formatDateTime(e.ts)}</time>
               <span className="text-fg">{e.actor_display ?? "system"}</span>
               {e.outcome !== "success" ? <StatusBadge status={e.outcome === "denied" ? "failed" : "error"} /> : null}
             </div>
             <div className="text-sm text-fg">
-              <span className="font-mono text-xs text-sky-200">{e.action}</span>
+              <span className="font-mono text-xs text-accent">{e.action}</span>
               {move ? <span className="ml-2">{move}</span> : null}
             </div>
-            {typeof d.note === "string" && d.note ? <div className="mt-0.5 text-xs italic text-slate-300">“{d.note}”</div> : null}
+            {typeof d.note === "string" && d.note ? <div className="mt-0.5 text-xs italic text-fg-2">“{d.note}”</div> : null}
             {typeof d.provider === "string" ? <div className="text-xs text-muted">provider {d.provider}{d.reset_ref ? ` · ref ${String(d.reset_ref)}` : ""}</div> : null}
           </li>
         );
@@ -76,9 +76,9 @@ export function TechniqueChips({ ids }: { ids: string[] }) {
   return (
     <span className="flex flex-wrap gap-1">
       {ids.map((id) => (
-        <Badge key={id} className="border-violet-500/40 bg-violet-500/10 font-mono normal-case tracking-normal text-violet-200" title={names.get(id) ?? id}>
+        <Badge key={id} className="border-violet-line bg-violet-soft font-mono normal-case tracking-normal text-violet" title={names.get(id) ?? id}>
           {id}
-          {names.get(id) ? <span className="font-sans text-violet-300/80">· {names.get(id)}</span> : null}
+          {names.get(id) ? <span className="font-sans text-violet">· {names.get(id)}</span> : null}
         </Badge>
       ))}
     </span>

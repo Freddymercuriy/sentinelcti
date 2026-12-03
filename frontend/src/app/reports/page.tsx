@@ -103,7 +103,7 @@ function DefinitionDialog({ def, onClose, onSaved }: { def: ReportDefinition | "
             <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
               {(channels.data ?? []).map((c) => (
                 <label key={c.id} className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" className="accent-sky-400" checked={form.recipient_channel_ids?.includes(c.id) ?? false} onChange={(e) => { const ids = form.recipient_channel_ids ?? []; setForm({ ...form, recipient_channel_ids: e.target.checked ? [...ids, c.id] : ids.filter((x) => x !== c.id) }); }} />
+                  <input type="checkbox" className="accent-accent-solid" checked={form.recipient_channel_ids?.includes(c.id) ?? false} onChange={(e) => { const ids = form.recipient_channel_ids ?? []; setForm({ ...form, recipient_channel_ids: e.target.checked ? [...ids, c.id] : ids.filter((x) => x !== c.id) }); }} />
                   {c.name} <span className="font-mono text-xs text-muted">{c.type}</span>
                 </label>
               ))}
@@ -220,7 +220,7 @@ export default function ReportsPage() {
                       <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(r.created_at)}</td>
                       <td className={cx(tableCls.td, "text-sm")}>{humanize(r.report_type)}{!r.definition_id ? <span className="ml-1 text-xs text-muted">(ad hoc)</span> : null}</td>
                       <td className={cx(tableCls.td, "font-mono text-xs uppercase")}>{r.format}</td>
-                      <td className={tableCls.td}><StatusBadge status={r.status} />{r.error ? <div className="max-w-48 truncate text-xs text-red-300" title={r.error}>{r.error}</div> : null}</td>
+                      <td className={tableCls.td}><StatusBadge status={r.status} />{r.error ? <div className="max-w-48 truncate text-xs text-danger" title={r.error}>{r.error}</div> : null}</td>
                       <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDate(r.period_start)} → {formatDate(r.period_end)}</td>
                       <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatBytes(r.size_bytes)}</td>
                       <td className={tableCls.td}>

@@ -9,7 +9,7 @@ import { useApiQuery } from "@/lib/hooks";
 import { imageKindLabel, imageSummary } from "@/lib/regional";
 import type { RegionalItemDetail, RegionalMedia } from "@/lib/types";
 
-const PERSONAL_TONE = "border-red-500/40 bg-red-500/10 text-red-300";
+const PERSONAL_TONE = "border-danger-line bg-danger-soft text-danger";
 
 function Names({ label, values }: { label: string; values: string[] }) {
   if (values.length === 0) return null;
@@ -42,7 +42,7 @@ function MediaRow({ media: m }: { media: RegionalMedia }) {
         ) : null}
       </div>
       {m.description_uz ? (
-        <p lang="uz-Latn" className="mt-1 text-sm text-slate-200" title={m.vision_model ? `Vision summary by ${m.vision_model}` : "Vision summary"}>
+        <p lang="uz-Latn" className="mt-1 text-sm text-fg-2" title={m.vision_model ? `Vision summary by ${m.vision_model}` : "Vision summary"}>
           {m.description_uz}
         </p>
       ) : null}
@@ -52,7 +52,7 @@ function MediaRow({ media: m }: { media: RegionalMedia }) {
       {m.ocr_text ? (
         <div className="mt-1">
           <div className="text-muted">OCR text (masked{m.ocr_langs ? `; ${m.ocr_langs}` : ""})</div>
-          <pre className="mt-0.5 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-slate-300">{m.ocr_text}</pre>
+          <pre className="mt-0.5 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-fg-2">{m.ocr_text}</pre>
         </div>
       ) : m.contains_personal_data ? (
         <p className="mt-1 text-muted">OCR text hidden: the image showed personal data (shown masked to reviewers only).</p>

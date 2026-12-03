@@ -36,7 +36,7 @@ function Records() {
                   <td className={cx(tableCls.td, "text-xs")}>{humanize(r.check_type)}</td>
                   <td className={cx(tableCls.td, "max-w-40 truncate text-xs")} title={r.subject_ref}>{r.subject_type} · <Mono>{r.subject_ref}</Mono></td>
                   <td className={cx(tableCls.td, "text-xs")}>{humanize(r.lawful_basis)}{r.lia_ref ? <div className="font-mono text-muted">{r.lia_ref}</div> : null}{r.consent_ref ? <div className="font-mono text-muted">{r.consent_ref}</div> : null}</td>
-                  <td className={cx(tableCls.td, "max-w-72 text-xs text-slate-300")}>{r.purpose}</td>
+                  <td className={cx(tableCls.td, "max-w-72 text-xs text-fg-2")}>{r.purpose}</td>
                   <td className={cx(tableCls.td, "text-xs")}>{r.performed_by_system ?? <Mono>{r.performed_by?.slice(0, 8) ?? "—"}</Mono>}</td>
                   <td className={tableCls.td}><StatusBadge status={r.outcome} /></td>
                   <td className={cx(tableCls.td, "font-mono text-xs text-muted")}>{Object.entries(r.result_summary).map(([k, v]) => `${k}=${String(v)}`).join(" ")}</td>
@@ -65,7 +65,7 @@ function RetentionRow({ p, writable, onSaved }: { p: RetentionPolicy; writable: 
     <tr className={tableCls.tr}>
       <td className={cx(tableCls.td, "font-mono text-sm")}>{p.data_class}</td>
       <td className={tableCls.td}>
-        <input aria-label={`Retention days for ${p.data_class}`} className={cx("input w-28", !valid && "border-red-500")} type="number" min={1} max={3650} disabled={!writable} value={days} onChange={(e) => setDays(e.target.value)} />
+        <input aria-label={`Retention days for ${p.data_class}`} className={cx("input w-28", !valid && "border-danger-line")} type="number" min={1} max={3650} disabled={!writable} value={days} onChange={(e) => setDays(e.target.value)} />
         <span className="ml-2 text-xs text-muted">≈ {valid ? (n / 365).toFixed(1) : "?"} y</span>
       </td>
       <td className={tableCls.td}>

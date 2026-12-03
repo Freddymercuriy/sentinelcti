@@ -123,8 +123,8 @@ export default function IntegrationsPage() {
                   </td>
                   <td className={cx(tableCls.td, "font-mono text-sm")}>{i.name}</td>
                   <td className={cx(tableCls.td, "font-mono text-xs")}>{i.kind}</td>
-                  <td className={cx(tableCls.td, "text-xs")}>{i.has_secret ? <span className="text-emerald-300">configured · <Mono>{i.secret_fingerprint}</Mono><div className="text-muted">rotated {timeAgo(i.secret_updated_at)}</div></span> : <span className="text-muted">not set</span>}</td>
-                  <td className={cx(tableCls.td, "max-w-[22rem] truncate font-mono text-xs text-slate-300")} title={JSON.stringify(i.config)}>{Object.keys(i.config).length ? JSON.stringify(i.config) : "{}"}</td>
+                  <td className={cx(tableCls.td, "text-xs")}>{i.has_secret ? <span className="text-ok">configured · <Mono>{i.secret_fingerprint}</Mono><div className="text-muted">rotated {timeAgo(i.secret_updated_at)}</div></span> : <span className="text-muted">not set</span>}</td>
+                  <td className={cx(tableCls.td, "max-w-[22rem] truncate font-mono text-xs text-fg-2")} title={JSON.stringify(i.config)}>{Object.keys(i.config).length ? JSON.stringify(i.config) : "{}"}</td>
                   <td className={cx(tableCls.td, "text-xs text-muted")}>{timeAgo(i.updated_at)}</td>
                   <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
                     {writable ? (

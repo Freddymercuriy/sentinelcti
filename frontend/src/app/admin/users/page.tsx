@@ -25,7 +25,7 @@ export default function UsersPage() {
                 <tr key={u.id} className={tableCls.tr}>
                   <td className={tableCls.td}>{u.display_name ?? "—"}</td>
                   <td className={cx(tableCls.td, "font-mono text-xs")}>{u.email ?? "—"}</td>
-                  <td className={tableCls.td}><span className="flex gap-1">{u.roles.map((r) => <Badge key={r} className={r === "admin" ? "border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300" : undefined}>{r}</Badge>)}</span></td>
+                  <td className={tableCls.td}><span className="flex gap-1">{u.roles.map((r) => <Badge key={r} className={r === "admin" ? "border-magenta-line bg-magenta-soft text-magenta" : undefined}>{r}</Badge>)}</span></td>
                   <td className={cx(tableCls.td, "text-xs")} title={formatDateTime(u.last_login_at)}>{u.last_login_at ? timeAgo(u.last_login_at) : "never"}</td>
                   <td className={tableCls.td}><Mono className="text-xs text-muted">{u.id}</Mono></td>
                 </tr>

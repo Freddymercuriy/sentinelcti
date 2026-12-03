@@ -230,7 +230,7 @@ export default function AssetsPage() {
                   <td className={tableCls.td}>
                     <button type="button" className="text-left hover:underline" onClick={() => setOpenId(a.id)}><Mono>{a.value}</Mono></button>
                     <div className="flex flex-wrap items-center gap-1 text-xs text-muted">
-                      {a.display_name ?? ""}{a.internet_facing ? <Badge className="border-sky-500/40 bg-sky-500/10 text-sky-300">internet</Badge> : null}
+                      {a.display_name ?? ""}{a.internet_facing ? <Badge className="border-accent-line bg-accent-soft text-accent">internet</Badge> : null}
                       {a.tags.slice(0, 3).map((t) => <Chip key={t}>{t}</Chip>)}
                     </div>
                   </td>

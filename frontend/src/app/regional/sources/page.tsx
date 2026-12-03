@@ -82,11 +82,11 @@ function SelectorFields({
 }
 
 const CONNECTION_STYLE: Record<SourceConnection, { label: string; dot: string; text: string }> = {
-  online: { label: "Active", dot: "bg-emerald-400", text: "text-emerald-300" },
-  offline: { label: "Offline", dot: "bg-red-500", text: "text-red-300" },
-  checking: { label: "Checking…", dot: "bg-amber-400 animate-pulse", text: "text-amber-200" },
-  unknown: { label: "Not checked", dot: "bg-slate-500", text: "text-muted" },
-  paused: { label: "Paused", dot: "bg-slate-600", text: "text-muted" },
+  online: { label: "Active", dot: "bg-ok-solid", text: "text-ok" },
+  offline: { label: "Offline", dot: "bg-danger-solid", text: "text-danger" },
+  checking: { label: "Checking…", dot: "bg-warn-solid animate-pulse", text: "text-warn" },
+  unknown: { label: "Not checked", dot: "bg-neutral-solid", text: "text-muted" },
+  paused: { label: "Paused", dot: "bg-neutral-solid", text: "text-muted" },
 };
 
 export function ConnectionBadge({ source }: { source: Pick<RegionalSource, "connection" | "connection_error" | "last_success_at"> }) {
@@ -196,7 +196,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
           <input className="input" value={form.target} disabled={form.connector === "ransomwarelive"} onChange={(e) => setForm({ ...form, target: e.target.value })} maxLength={2048} />
         </Field>
         {isTelegram(form.connector) ? (
-          <p className="col-span-2 rounded-md border border-cyan-500/30 bg-cyan-500/5 p-2 text-xs text-cyan-200" role="note">
+          <p className="col-span-2 rounded-md border border-cyan-line bg-cyan-soft p-2 text-xs text-cyan" role="note">
             {form.connector === "telegram_web"
               ? "Reads the public web preview t.me/s/<channel>; no account needed."
               : "Reads through the dedicated reader account: run make telegram-login on the host before enabling."}{" "}
@@ -205,7 +205,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
           </p>
         ) : null}
         {isOnion(form.connector) ? (
-          <p className="col-span-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-200" role="note" aria-label="Onion source warning">
+          <p className="col-span-2 rounded-md border border-warn-line bg-warn-soft p-2 text-xs text-warn" role="note" aria-label="Onion source warning">
             <strong>Owner approval required.</strong> Only the owner enters an onion address, typed in by hand; never one found by
             searching. It is read over Tor by the darkweb worker only (compose profile darkweb), listing pages only: no login,
             CAPTCHA, forms, downloads or links followed. Onion content is never published and never sent to an LLM. Give the
@@ -226,7 +226,7 @@ function CreateSourceDialog({ open, onClose, onDone }: { open: boolean; onClose:
         </Field>
         <div className="col-span-2">
           <ChipGroup label="Country focus" options={REGIONAL_COUNTRIES} value={form.country_focus} onChange={(v) => setForm({ ...form, country_focus: v })} />
-          {errors.countries ? <div className="mt-1 text-xs text-red-300">{errors.countries}</div> : null}
+          {errors.countries ? <div className="mt-1 text-xs text-danger">{errors.countries}</div> : null}
         </div>
         <Field label="Legal reference" error={form.legal_ref ? errors.legal_ref : null} hint="Required">
           <input className="input" value={form.legal_ref} onChange={(e) => setForm({ ...form, legal_ref: e.target.value })} maxLength={64} />
@@ -260,7 +260,7 @@ function SourcesTable({ sources, onChanged, onDeleted, onChecked }: { sources: R
   return (
     <div>
       {warnings ? (
-        <div role="alert" className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+        <div role="alert" className="mb-3 rounded-md border border-warn-line bg-warn-soft p-3 text-sm text-warn">
           <div className="font-medium">{warnings.name} is enabled, with a warning</div>
           <ul className="mt-1 list-disc pl-5 text-xs">{warnings.messages.map((m) => <li key={m}>{m}</li>)}</ul>
           <Button size="sm" variant="ghost" onClick={() => setWarnings(null)}>Dismiss</Button>
@@ -284,13 +284,13 @@ function SourcesTable({ sources, onChanged, onDeleted, onChecked }: { sources: R
                 </td>
                 <td className={tableCls.td}>
                   <ConnectionBadge source={s} />
-                  {s.connection === "offline" && s.connection_error ? <div className="max-w-56 truncate text-xs text-red-300/80" title={s.connection_error}>{s.connection_error}</div> : null}
+                  {s.connection === "offline" && s.connection_error ? <div className="max-w-56 truncate text-xs text-danger" title={s.connection_error}>{s.connection_error}</div> : null}
                 </td>
                 <td className={cx(tableCls.td, "font-mono")}>{s.reliability}</td>
                 <td className={cx(tableCls.td, "text-xs")}>{s.profile ? humanize(s.profile.publication_policy) : "—"}</td>
                 <td className={tableCls.td}><StatusBadge status={s.status} /></td>
                 <td className={cx(tableCls.td, "whitespace-nowrap text-xs text-muted")}>{s.last_run_at ? timeAgo(s.last_run_at) : "never"}</td>
-                <td className={cx(tableCls.td, "text-center", s.consecutive_failures > 0 && "font-semibold text-red-300")}>{s.consecutive_failures}</td>
+                <td className={cx(tableCls.td, "text-center", s.consecutive_failures > 0 && "font-semibold text-danger")}>{s.consecutive_failures}</td>
                 <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
                   {runFeeds && s.enabled ? (
                     <>

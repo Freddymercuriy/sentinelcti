@@ -108,7 +108,7 @@ export default function RegionalIncidentsPage() {
                 list.items.map((i) => (
                   <tr key={i.id} className={tableCls.tr}>
                     <td className={cx(tableCls.td, "max-w-xl")}>
-                      <Link href={`/regional/incidents/${encodeURIComponent(i.id)}`} className="font-medium text-sky-200 hover:underline">{i.title}</Link>
+                      <Link href={`/regional/incidents/${encodeURIComponent(i.id)}`} className="font-medium text-accent hover:underline">{i.title}</Link>
                       {i.is_claim || i.global_critical || i.telegram || i.onion ? <div className="mt-1 flex flex-wrap gap-1"><IncidentFlags incident={i} /></div> : null}
                     </td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{incidentCountries(i)}</td>

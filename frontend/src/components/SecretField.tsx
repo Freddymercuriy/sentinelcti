@@ -41,9 +41,9 @@ export function SecretField({
         <span className="label">{label}</span>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           {cleared ? (
-            <span className="text-amber-300">will be cleared on save</span>
+            <span className="text-warn">will be cleared on save</span>
           ) : (
-            <span className="text-emerald-300">
+            <span className="text-ok">
               configured · <Mono>{fingerprint ?? "????????"}</Mono>
             </span>
           )}

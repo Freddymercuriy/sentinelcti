@@ -1,8 +1,9 @@
 "use client";
 
+import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "@/lib/format";
-import { Button } from "./Button";
+import { Button, IconButton } from "./Button";
 
 function useDialogBehaviour(open: boolean, onClose: () => void) {
   const panel = useRef<HTMLDivElement>(null);
@@ -64,28 +65,28 @@ export function Drawer({
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-40">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} aria-hidden />
+      <div className="anim-fade absolute inset-0 bg-scrim" onClick={onClose} aria-hidden />
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className={cx("absolute inset-y-0 right-0 flex w-full flex-col border-l border-line-strong bg-panel shadow-2xl", width)}
+        className={cx("anim-slide-in absolute inset-y-0 right-0 flex w-full flex-col border-l border-line-strong bg-panel shadow-dialog focus:outline-none", width)}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-3">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-6 py-4">
           <div className="min-w-0">
-            <h2 id={titleId} className="truncate text-base font-semibold text-fg">
+            <h2 id={titleId} className="text-base font-semibold leading-snug text-fg">
               {title}
             </h2>
-            {subtitle ? <div className="mt-0.5 text-xs text-muted">{subtitle}</div> : null}
+            {subtitle ? <div className="mt-1 text-xs text-muted">{subtitle}</div> : null}
           </div>
-          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close panel">
-            ✕
-          </Button>
+          <IconButton label="Close panel" onClick={onClose} className="-mr-2 -mt-1">
+            <X size={16} aria-hidden />
+          </IconButton>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer ? <div className="border-t border-line px-5 py-3">{footer}</div> : null}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        {footer ? <div className="border-t border-line bg-panel-2 px-6 py-3">{footer}</div> : null}
       </div>
     </div>
   );
@@ -111,20 +112,20 @@ export function Modal({
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/70" onClick={onClose} aria-hidden />
+      <div className="anim-fade absolute inset-0 bg-scrim" onClick={onClose} aria-hidden />
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className={cx("relative flex max-h-[90vh] w-full flex-col rounded-lg border border-line-strong bg-panel shadow-2xl", size)}
+        className={cx("anim-rise relative flex max-h-[90vh] w-full flex-col rounded-xl border border-line-strong bg-panel shadow-dialog focus:outline-none", size)}
       >
-        <h2 id={titleId} className="border-b border-line px-5 py-3 text-base font-semibold">
+        <h2 id={titleId} className="border-b border-line px-6 py-4 text-base font-semibold leading-snug">
           {title}
         </h2>
-        <div className="min-h-0 overflow-y-auto px-5 py-4">{children}</div>
-        {footer ? <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div> : null}
+        <div className="min-h-0 overflow-y-auto px-6 py-5">{children}</div>
+        {footer ? <div className="flex justify-end gap-2 rounded-b-xl border-t border-line bg-panel-2 px-6 py-3">{footer}</div> : null}
       </div>
     </div>
   );
@@ -188,31 +189,42 @@ interface Toast {
 }
 const ToastContext = createContext<((tone: Tone, text: string) => void) | null>(null);
 
+const TOAST = {
+  success: { icon: CircleCheck, cls: "text-ok", bar: "bg-ok-solid" },
+  error: { icon: CircleAlert, cls: "text-danger", bar: "bg-danger-solid" },
+  info: { icon: Info, cls: "text-accent", bar: "bg-accent-solid" },
+} as const;
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const idRef = useRef(0);
-  const push = useCallback((tone: Tone, text: string) => {
-    const id = ++idRef.current;
-    setToasts((t) => [...t.slice(-4), { id, tone, text }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 8000 : 4000);
-  }, []);
+  const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
+  const push = useCallback(
+    (tone: Tone, text: string) => {
+      const id = ++idRef.current;
+      setToasts((t) => [...t.slice(-4), { id, tone, text }]);
+      setTimeout(() => dismiss(id), tone === "error" ? 8000 : 4000);
+    },
+    [dismiss],
+  );
   return (
     <ToastContext.Provider value={push}>
       {children}
       <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2" aria-live="polite" role="status">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={cx(
-              "pointer-events-auto rounded-md border px-3 py-2 text-sm shadow-lg",
-              t.tone === "success" && "border-emerald-500/50 bg-emerald-950 text-emerald-100",
-              t.tone === "error" && "border-red-500/50 bg-red-950 text-red-100",
-              t.tone === "info" && "border-sky-500/50 bg-slate-900 text-sky-100",
-            )}
-          >
-            {t.text}
-          </div>
-        ))}
+        {toasts.map((t) => {
+          const { icon: Icon, cls, bar } = TOAST[t.tone];
+          return (
+            <div key={t.id} className="anim-rise pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-lg border border-line-strong bg-panel py-2.5 pl-4 pr-2 text-sm text-fg shadow-pop">
+              <span className={cx("absolute inset-y-0 left-0 w-1", bar)} aria-hidden />
+              <Icon size={16} aria-hidden className={cx("mt-0.5 shrink-0", cls)} />
+              <span className="sr-only">{t.tone === "error" ? "Error: " : t.tone === "success" ? "Done: " : ""}</span>
+              <div className="min-w-0 flex-1 break-words">{t.text}</div>
+              <button type="button" aria-label="Dismiss notification" onClick={() => dismiss(t.id)} className="grid h-6 w-6 shrink-0 place-items-center rounded text-muted hover:bg-panel-3 hover:text-fg">
+                <X size={14} aria-hidden />
+              </button>
+            </div>
+          );
+        })}
       </div>
     </ToastContext.Provider>
   );

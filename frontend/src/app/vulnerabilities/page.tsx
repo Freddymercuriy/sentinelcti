@@ -21,8 +21,8 @@ function KevBadge({ v }: { v: Pick<VulnSummary, "kev" | "kev_ransomware"> }) {
   if (!v.kev) return null;
   return (
     <span className="inline-flex gap-1">
-      <Badge className="border-orange-500/50 bg-orange-500/15 text-orange-300">KEV</Badge>
-      {v.kev_ransomware === "Known" ? <Badge className="border-red-500/50 bg-red-500/15 text-red-300" title="Known ransomware campaign use">ransomware</Badge> : null}
+      <Badge className="border-orange-line bg-orange-soft text-orange">KEV</Badge>
+      {v.kev_ransomware === "Known" ? <Badge className="border-danger-line bg-danger-soft text-danger" title="Known ransomware campaign use">ransomware</Badge> : null}
     </span>
   );
 }
@@ -62,11 +62,11 @@ function VulnDrawer({ cve, onClose, onChanged }: { cve: string | null; onClose: 
             <KevBadge v={data} />
           </div>
           <Section title="Description">
-            <p className="whitespace-pre-line text-sm text-slate-200">{data.description ?? "—"}</p>
+            <p className="whitespace-pre-line text-sm text-fg-2">{data.description ?? "—"}</p>
           </Section>
           {data.kev ? (
             <Section title="CISA KEV">
-              <div className="rounded-md border border-orange-500/40 bg-orange-500/5 p-3">
+              <div className="rounded-md border border-orange-line bg-orange-soft p-3">
                 <KeyValue
                   items={[
                     ["Name", data.kev_name],
@@ -74,12 +74,12 @@ function VulnDrawer({ cve, onClose, onChanged }: { cve: string | null; onClose: 
                     ["Date added", formatDate(data.kev_date_added)],
                     [
                       "Due date",
-                      <span key="d" className={cx(data.kev_due_date && data.kev_due_date < today && data.open_matches > 0 && "font-semibold text-red-300")}>
+                      <span key="d" className={cx(data.kev_due_date && data.kev_due_date < today && data.open_matches > 0 && "font-semibold text-danger")}>
                         {formatDate(data.kev_due_date)}
                         {data.kev_due_date && data.kev_due_date < today && data.open_matches > 0 ? " · overdue with open matches" : ""}
                       </span>,
                     ],
-                    ["Ransomware use", data.kev_ransomware === "Known" ? <span key="r" className="font-semibold text-red-300">Known</span> : data.kev_ransomware ?? "Unknown"],
+                    ["Ransomware use", data.kev_ransomware === "Known" ? <span key="r" className="font-semibold text-danger">Known</span> : data.kev_ransomware ?? "Unknown"],
                     ["Required action", data.kev_required_action],
                   ]}
                 />
@@ -134,7 +134,7 @@ function VulnDrawer({ cve, onClose, onChanged }: { cve: string | null; onClose: 
                 const href = safeHttpUrl(u);
                 return (
                   <li key={u} className="break-all">
-                    {href ? <a className="text-sky-300 underline" href={href} target="_blank" rel="noopener noreferrer nofollow">{u}</a> : <Mono>{u}</Mono>}
+                    {href ? <a className="text-accent underline" href={href} target="_blank" rel="noopener noreferrer nofollow">{u}</a> : <Mono>{u}</Mono>}
                   </li>
                 );
               })}
@@ -215,14 +215,14 @@ function VulnsView() {
                 list.items.map((v) => (
                   <tr key={v.cve_id} className={cx(tableCls.trClickable, open === v.cve_id && "bg-panel-2")} onClick={() => setOpen(v.cve_id)}>
                     <td className={cx(tableCls.td, "whitespace-nowrap")}>
-                      <button type="button" className="font-mono text-sm text-sky-200 hover:underline" onClick={(e) => { e.stopPropagation(); setOpen(v.cve_id); }}>{v.cve_id}</button>
+                      <button type="button" className="font-mono text-sm text-accent hover:underline" onClick={(e) => { e.stopPropagation(); setOpen(v.cve_id); }}>{v.cve_id}</button>
                     </td>
                     <td className={cx(tableCls.td, "whitespace-nowrap")}>
                       <span className="mr-2 font-mono text-xs tabular-nums">{v.cvss_score?.toFixed(1) ?? "—"}</span>
                       <SeverityBadge severity={cvssSev(v.cvss_severity)} />
                     </td>
                     <td className={tableCls.td}><KevBadge v={v} /></td>
-                    <td className={cx(tableCls.td, "max-w-[32rem] text-xs text-slate-300")}><span className="line-clamp-2">{v.description}</span></td>
+                    <td className={cx(tableCls.td, "max-w-[32rem] text-xs text-fg-2")}><span className="line-clamp-2">{v.description}</span></td>
                     <td className={cx(tableCls.td, "text-center")}>{v.open_matches > 0 ? <span className="font-semibold text-sev-high">{v.open_matches}</span> : <span className="text-muted">0</span>}</td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{v.kev_due_date ?? "—"}</td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-xs text-muted")}>{timeAgo(v.last_modified)}</td>

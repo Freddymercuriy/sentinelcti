@@ -199,8 +199,8 @@ export default function ChannelsPage() {
                     <td className={tableCls.td}><div className="font-medium">{c.name}</div>{!c.enabled ? <StatusBadge status="disabled" /> : null}</td>
                     <td className={cx(tableCls.td, "font-mono text-xs")}>{c.type}</td>
                     <td className={tableCls.td}><SeverityBadge severity={c.min_severity} /></td>
-                    <td className={cx(tableCls.td, "max-w-[20rem] truncate font-mono text-xs text-slate-300")} title={configSummary(c)}>{configSummary(c)}</td>
-                    <td className={cx(tableCls.td, "text-xs")}>{c.has_secret ? <span className="text-emerald-300">configured · <Mono>{c.secret_fingerprint}</Mono></span> : <span className="text-muted">none</span>}</td>
+                    <td className={cx(tableCls.td, "max-w-[20rem] truncate font-mono text-xs text-fg-2")} title={configSummary(c)}>{configSummary(c)}</td>
+                    <td className={cx(tableCls.td, "text-xs")}>{c.has_secret ? <span className="text-ok">configured · <Mono>{c.secret_fingerprint}</Mono></span> : <span className="text-muted">none</span>}</td>
                     <td className={cx(tableCls.td, "text-xs text-muted")}>{timeAgo(c.updated_at)}</td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
                       {writable ? (

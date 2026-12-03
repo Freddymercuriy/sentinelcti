@@ -112,15 +112,15 @@ function TestPanel({ ruleIn, disabled }: { ruleIn: RuleIn; disabled: boolean }) 
         </div>
         <div aria-live="polite">
           {result ? (
-            <div className={cx("rounded-md border p-3", result.matched ? "border-emerald-500/50 bg-emerald-500/5" : "border-line-strong bg-panel-2")}>
+            <div className={cx("rounded-md border p-3", result.matched ? "border-ok-line bg-ok-soft" : "border-line-strong bg-panel-2")}>
               <div className="mb-2 flex items-center gap-2">
-                <span className={cx("text-sm font-semibold", result.matched ? "text-emerald-300" : "text-slate-300")}>{result.matched ? "Matched: an alert would be raised" : "Not matched"}</span>
+                <span className={cx("text-sm font-semibold", result.matched ? "text-ok" : "text-fg-2")}>{result.matched ? "Matched: an alert would be raised" : "Not matched"}</span>
                 <SeverityBadge severity={result.severity} />
                 <span className="font-mono text-xs">risk {result.risk_score}</span>
               </div>
               <ul className="space-y-1 font-mono text-xs">
                 {result.reasons.map((r, i) => (
-                  <li key={i} className={r.includes(": matched") ? "text-emerald-200" : "text-slate-400"}>{r}</li>
+                  <li key={i} className={r.includes(": matched") ? "text-ok" : "text-muted"}>{r}</li>
                 ))}
               </ul>
             </div>
@@ -190,7 +190,7 @@ function RuleEditor({ rule, schema, onClose, onSaved }: { rule: Rule | null; sch
       footer={
         writable ? (
           <div className="flex items-center justify-between gap-2">
-            <div className="text-xs text-red-300">{nameError ?? (treeErrors.length ? `${treeErrors.length} condition problem(s) to fix` : "")}</div>
+            <div className="text-xs text-danger">{nameError ?? (treeErrors.length ? `${treeErrors.length} condition problem(s) to fix` : "")}</div>
             <div className="flex gap-2">
               {base ? (
                 <Button variant="ghost" busy={busy === "delete"} onClick={async () => {
@@ -245,7 +245,7 @@ function RuleEditor({ rule, schema, onClose, onSaved }: { rule: Rule | null; sch
           </div>
           {showJson ? <div className="mt-2"><JsonViewer value={ruleIn.conditions} label="conditions.json" maxHeight="max-h-64" /></div> : null}
           {serverErrors.length ? (
-            <ul role="alert" className="mt-2 space-y-0.5 rounded-md border border-red-500/40 bg-red-500/10 p-2 font-mono text-xs text-red-200">
+            <ul role="alert" className="mt-2 space-y-0.5 rounded-md border border-danger-line bg-danger-soft p-2 font-mono text-xs text-danger">
               {serverErrors.map((m, i) => <li key={i}>{m}</li>)}
             </ul>
           ) : null}
@@ -290,7 +290,7 @@ function RuleEditor({ rule, schema, onClose, onSaved }: { rule: Rule | null; sch
                     <label key={c.id} className="flex items-center gap-2 text-sm">
                       <input
                         type="checkbox"
-                        className="accent-sky-400"
+                        className="accent-accent-solid"
                         checked={draft.channel_ids.includes(c.id)}
                         onChange={(e) => setDraft({ ...draft, channel_ids: e.target.checked ? [...draft.channel_ids, c.id] : draft.channel_ids.filter((x) => x !== c.id) })}
                       />

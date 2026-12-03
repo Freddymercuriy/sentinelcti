@@ -35,7 +35,7 @@ function RunHistory({ feed, onClose }: { feed: Feed | null; onClose: () => void 
             <tbody>
               {runs.data.map((r) => (
                 <tr key={r.id} className={tableCls.tr}>
-                  <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(r.started_at)}{r.error ? <div className="max-w-64 truncate text-red-300" title={r.error}>{r.error}</div> : null}</td>
+                  <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(r.started_at)}{r.error ? <div className="max-w-64 truncate text-danger" title={r.error}>{r.error}</div> : null}</td>
                   <td className={cx(tableCls.td, "text-xs")}>{r.trigger}</td>
                   <td className={tableCls.td}><StatusBadge status={r.status} /></td>
                   <td className={cx(tableCls.td, "text-xs tabular-nums")}>{r.finished_at ? `${Math.max(0, Math.round((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000))} s` : "…"}</td>
@@ -147,7 +147,7 @@ export default function FeedsPage() {
                         ) : <span className="text-muted">never</span>}
                       </td>
                       <td className={cx(tableCls.td, "text-xs text-muted")}>{f.last_success_at ? timeAgo(f.last_success_at) : "never"}</td>
-                      <td className={cx(tableCls.td, "text-center", f.consecutive_failures > 0 && "font-semibold text-red-300")}>{f.consecutive_failures}</td>
+                      <td className={cx(tableCls.td, "text-center", f.consecutive_failures > 0 && "font-semibold text-danger")}>{f.consecutive_failures}</td>
                       <td className={cx(tableCls.td, "whitespace-nowrap text-right")}>
                         {can("feeds:run") ? (
                           <Button size="sm" disabled={!runnable} title={runnable ? "Queue a manual pull" : "Enable the feed and set its API key first"} busy={busy === `run-${f.key}`} onClick={() => void attempt(`run-${f.key}`, () => client.post(`/feeds/${f.key}/run`), `${f.name}: run queued`)}>

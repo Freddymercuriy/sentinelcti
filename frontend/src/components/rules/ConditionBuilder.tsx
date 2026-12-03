@@ -111,7 +111,7 @@ function LeafRow({ leaf, ctx }: { leaf: LeafNode; ctx: Ctx }) {
   const ops = allowedOps(field, ctx.operators);
   const err = ctx.errors.get(leaf.id);
   return (
-    <div className={cx("rounded-md border bg-panel-2 p-2", err ? "border-red-500/60" : "border-line")}>
+    <div className={cx("rounded-md border bg-panel-2 p-2", err ? "border-danger-line" : "border-line")}>
       <div className="flex flex-wrap items-start gap-2">
         <select
           aria-label="Field"
@@ -151,7 +151,7 @@ function LeafRow({ leaf, ctx }: { leaf: LeafNode; ctx: Ctx }) {
           </div>
         ) : null}
       </div>
-      {err ? <div className="mt-1 text-xs text-red-300">{err}</div> : null}
+      {err ? <div className="mt-1 text-xs text-danger">{err}</div> : null}
     </div>
   );
 }
@@ -160,9 +160,9 @@ function NodeView({ node, ctx, depth }: { node: UiNode; ctx: Ctx; depth: number 
   if (node.kind === "leaf") return <LeafRow leaf={node} ctx={ctx} />;
   if (node.kind === "not") {
     return (
-      <div className="rounded-md border border-dashed border-fuchsia-500/50 p-2">
+      <div className="rounded-md border border-dashed border-magenta-line p-2">
         <div className="mb-1 flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-fuchsia-300">not</span>
+          <span className="text-xs font-bold uppercase tracking-wider text-magenta">not</span>
           {!ctx.readOnly ? (
             <Button size="sm" variant="ghost" onClick={() => ctx.onChange(updateNode(ctx.root, node.id, (n) => (n.kind === "not" ? n.child : n)))}>Remove NOT</Button>
           ) : null}
@@ -179,7 +179,7 @@ function GroupView({ group, ctx, depth }: { group: GroupNode; ctx: Ctx; depth: n
   const first = ctx.fields[0];
   const isRoot = group.id === ctx.root.id;
   return (
-    <div className={cx("rounded-lg border p-2", depth === 0 ? "border-line-strong bg-black/20" : "border-sky-500/30 bg-sky-500/[0.03]", err && "border-red-500/60")}>
+    <div className={cx("rounded-lg border p-2", depth === 0 ? "border-line-strong bg-inset" : "border-accent-line bg-accent-soft/30", err && "border-danger-line")}>
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <div role="radiogroup" aria-label="Group match mode" className="inline-flex overflow-hidden rounded-md border border-line-strong">
           {(["all", "any"] as const).map((m) => (
@@ -190,7 +190,7 @@ function GroupView({ group, ctx, depth }: { group: GroupNode; ctx: Ctx; depth: n
               aria-checked={group.mode === m}
               disabled={ctx.readOnly}
               onClick={() => ctx.onChange(updateNode(ctx.root, group.id, (n) => ({ ...(n as GroupNode), mode: m })))}
-              className={cx("px-2 py-0.5 text-xs font-semibold uppercase", group.mode === m ? "bg-sky-500 text-slate-950" : "bg-panel-2 text-muted")}
+              className={cx("px-2 py-0.5 text-xs font-semibold uppercase", group.mode === m ? "bg-accent-solid text-on-accent" : "bg-panel-2 text-muted")}
             >
               {m === "all" ? "all of" : "any of"}
             </button>
@@ -210,7 +210,7 @@ function GroupView({ group, ctx, depth }: { group: GroupNode; ctx: Ctx; depth: n
           <NodeView key={c.id} node={c} ctx={ctx} depth={depth + 1} />
         ))}
       </div>
-      {err ? <div className="mt-1 text-xs text-red-300">{err}</div> : null}
+      {err ? <div className="mt-1 text-xs text-danger">{err}</div> : null}
     </div>
   );
 }

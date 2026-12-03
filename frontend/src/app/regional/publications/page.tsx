@@ -80,7 +80,7 @@ export default function RegionalPublicationsPage() {
                     {p.kind === "digest" ? (
                       `${p.incident_count} incidents`
                     ) : p.incident_id ? (
-                      <Link href={`/regional/incidents/${encodeURIComponent(p.incident_id)}`} className="text-sky-300 hover:underline">Open incident</Link>
+                      <Link href={`/regional/incidents/${encodeURIComponent(p.incident_id)}`} className="text-accent hover:underline">Open incident</Link>
                     ) : (
                       <span className="text-muted">deleted</span>
                     )}
@@ -91,7 +91,7 @@ export default function RegionalPublicationsPage() {
                     {p.telegram_message_id ?? "—"}
                     {p.reply_to_message_id ? <div className="text-muted">reply to {p.reply_to_message_id}</div> : null}
                   </td>
-                  <td className={cx(tableCls.td, "max-w-xs text-xs text-red-300")}>{p.last_error ?? ""}</td>
+                  <td className={cx(tableCls.td, "max-w-xs text-xs text-danger")}>{p.last_error ?? ""}</td>
                 </tr>
               ))}
             </tbody>

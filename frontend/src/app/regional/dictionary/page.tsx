@@ -42,7 +42,7 @@ function TestBox() {
           <div className="flex flex-wrap gap-2">
             {Object.keys(result.scores).length === 0 ? <span className="text-muted">No match</span> : null}
             {Object.entries(result.scores).map(([country, score]) => (
-              <Badge key={country} className={score >= result.threshold ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : undefined}>
+              <Badge key={country} className={score >= result.threshold ? "border-ok-line bg-ok-soft text-ok" : undefined}>
                 {country === "*" ? "region-wide" : country} {score}
               </Badge>
             ))}

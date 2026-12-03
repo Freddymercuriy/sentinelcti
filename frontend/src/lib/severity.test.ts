@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SEVERITIES, compareSeverity, isSeverity, severityFromScore, severityStyle } from "./severity";
+import { SEVERITIES, compareSeverity, isSeverity, severityFromScore, severityRank, severityStyle } from "./severity";
 
 describe("severityFromScore (ARCHITECTURE §5.3 thresholds)", () => {
   it.each([
@@ -44,7 +44,15 @@ describe("severityStyle", () => {
     expect(severityStyle("medium").badge).toContain("sev-medium");
     expect(severityStyle("low").badge).toContain("sev-low");
     expect(severityStyle("info").badge).toContain("sev-info");
-    expect(severityStyle("critical").hex).toBe("#ef4444");
+    // chart fills are CSS variables, so one value serves the light and the dark mode
+    expect(severityStyle("critical").color).toBe("var(--color-sev-critical-solid)");
+  });
+
+  it("gives every level its own shape, so the scale never relies on colour alone", () => {
+    const shapes = SEVERITIES.map((s) => severityStyle(s).shape);
+    expect(new Set(shapes).size).toBe(SEVERITIES.length);
+    expect(severityRank("critical")).toBeLessThan(severityRank("info"));
+    expect(severityRank("bogus")).toBe(SEVERITIES.length);
   });
 
   it("falls back to info styling for unknown values", () => {

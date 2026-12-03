@@ -32,7 +32,7 @@ export default function AuditPage() {
         actions={can("audit:verify") ? <Button variant="primary" busy={busy === "verify"} onClick={async () => { const r = await attempt("verify", () => client.get<AuditVerify>("/audit/verify")); if (r) setVerify(r); }}>Verify chain</Button> : null}
       />
       {verify ? (
-        <div role="status" className={cx("mb-3 rounded-md border p-3 text-sm", verify.ok ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-100" : "border-red-500/50 bg-red-500/10 text-red-100")}>
+        <div role="status" className={cx("mb-3 rounded-md border p-3 text-sm", verify.ok ? "border-ok-line bg-ok-soft text-ok" : "border-danger-line bg-danger-soft text-danger")}>
           <div className="font-semibold">{verify.ok ? `Chain intact: ${verify.checked} entries verified` : `Chain broken at entry #${verify.first_broken_id}`}</div>
           <div className="mt-1 text-xs">head #{verify.head_id} · <Mono>{verify.head_hash}</Mono>{verify.reason ? ` · ${verify.reason}` : ""}</div>
         </div>
@@ -68,7 +68,7 @@ export default function AuditPage() {
                     <td className={cx(tableCls.td, "font-mono text-xs text-muted")}>{r.id}</td>
                     <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(r.ts)}</td>
                     <td className={cx(tableCls.td, "text-sm")}>{r.actor_display ?? r.actor_type}<div className="text-xs text-muted">{r.actor_type}</div></td>
-                    <td className={cx(tableCls.td, "font-mono text-xs text-sky-200")}>{r.action}</td>
+                    <td className={cx(tableCls.td, "font-mono text-xs text-accent")}>{r.action}</td>
                     <td className={cx(tableCls.td, "max-w-56 truncate font-mono text-xs")} title={r.target_id ?? ""}>{r.target_type ?? "—"}{r.target_id ? ` · ${r.target_id}` : ""}</td>
                     <td className={tableCls.td}><StatusBadge status={r.outcome} /></td>
                     <td className={cx(tableCls.td, "font-mono text-xs")}>{r.ip ?? "—"}</td>
@@ -76,7 +76,7 @@ export default function AuditPage() {
                   </tr>
                   {expanded === r.id ? (
                     <tr>
-                      <td colSpan={8} className="border-b border-line bg-black/30 p-3">
+                      <td colSpan={8} className="border-b border-line bg-inset p-3">
                         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                           <KeyValue items={[["Request id", <Mono key="r">{r.request_id ?? "—"}</Mono>], ["User agent", r.user_agent ?? "—"], ["Hash", <Mono key="h" className="break-all text-xs">{r.hash}</Mono>], ["Previous", <Mono key="p" className="break-all text-xs">{r.prev_hash}</Mono>]]} />
                           <JsonViewer value={r.details} label="details" maxHeight="max-h-48" />

@@ -4,10 +4,10 @@ import type { RegionalIncident } from "@/lib/types";
 
 const CONFIDENCE_TONE = (c: number) =>
   c >= 0.75
-    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+    ? "border-ok-line bg-ok-soft text-ok"
     : c >= 0.5
-      ? "border-sky-500/40 bg-sky-500/10 text-sky-300"
-      : "border-slate-500/40 bg-slate-500/10 text-slate-300";
+      ? "border-accent-line bg-accent-soft text-accent"
+      : "border-neutral-line bg-neutral-soft text-fg-2";
 
 export function ConfidenceBadge({ incident }: { incident: Pick<RegionalIncident, "confidence" | "independent_source_count"> }) {
   return (
@@ -20,7 +20,7 @@ export function ConfidenceBadge({ incident }: { incident: Pick<RegionalIncident,
   );
 }
 
-const TELEGRAM_TONE = "border-cyan-500/40 bg-cyan-500/10 text-cyan-300";
+const TELEGRAM_TONE = "border-cyan-line bg-cyan-soft text-cyan";
 
 /** Marks content read from Telegram (never sent to an LLM unless a lawyer approved it). */
 export function TelegramBadge() {
@@ -31,7 +31,7 @@ export function TelegramBadge() {
   );
 }
 
-const ONION_TONE = "border-violet-500/40 bg-violet-500/10 text-violet-300";
+const ONION_TONE = "border-violet-line bg-violet-soft text-violet";
 
 /** Marks content read from an onion leak-site listing over Tor (no link is ever shown for it). */
 export function OnionBadge() {
@@ -47,7 +47,7 @@ export function TelegramLink({ url }: { url: string | null | undefined }) {
   const link = telegramMessageLink(url);
   if (!link) return null;
   return (
-    <a href={link} target="_blank" rel="noopener noreferrer nofollow" className="text-sky-300 hover:underline">
+    <a href={link} target="_blank" rel="noopener noreferrer nofollow" className="text-accent hover:underline">
       Open in Telegram
     </a>
   );
@@ -60,12 +60,12 @@ export function IncidentFlags({ incident }: { incident: Pick<RegionalIncident, "
       {incident.onion ? <OnionBadge /> : null}
       {incident.telegram ? <TelegramBadge /> : null}
       {incident.is_claim ? (
-        <Badge className="border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300" title="Unverified claim by a threat actor">
+        <Badge className="border-magenta-line bg-magenta-soft text-magenta" title="Unverified claim by a threat actor">
           Claim
         </Badge>
       ) : null}
       {incident.global_critical ? (
-        <Badge className="border-red-500/50 bg-red-500/15 text-red-300" title="Critical worldwide (CISA KEV), shown even without a regional mention">
+        <Badge className="border-danger-line bg-danger-soft text-danger" title="Critical worldwide (CISA KEV), shown even without a regional mention">
           Global critical
         </Badge>
       ) : null}

@@ -16,11 +16,11 @@ import { ALLOWLIST_TYPES, FEED_KEYS, IOC_STATUSES, IOC_TYPES, type AllowlistEntr
 import { useAction } from "@/lib/useAction";
 
 const TLP_TONE: Record<string, string> = {
-  clear: "border-slate-400/40 bg-slate-400/10 text-slate-200",
-  green: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  amber: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  "amber+strict": "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  red: "border-red-500/40 bg-red-500/10 text-red-300",
+  clear: "border-neutral-line bg-neutral-soft text-fg-2",
+  green: "border-ok-line bg-ok-soft text-ok",
+  amber: "border-warn-line bg-warn-soft text-warn",
+  "amber+strict": "border-warn-line bg-warn-soft text-warn",
+  red: "border-danger-line bg-danger-soft text-danger",
 };
 const TlpBadge = ({ tlp }: { tlp: string }) => <Badge className={TLP_TONE[tlp]}>TLP:{tlp}</Badge>;
 
@@ -28,8 +28,8 @@ function Confidence({ value }: { value: number }) {
   return (
     <span className="inline-flex items-center gap-1.5" title={`confidence ${value}/100`}>
       <span className="font-mono text-xs tabular-nums">{value}</span>
-      <span className="h-1 w-10 overflow-hidden rounded bg-slate-800" aria-hidden>
-        <span className={cx("block h-full", value >= 75 ? "bg-emerald-400" : value >= 50 ? "bg-amber-400" : "bg-slate-500")} style={{ width: `${value}%` }} />
+      <span className="h-1 w-10 overflow-hidden rounded bg-panel-3" aria-hidden>
+        <span className={cx("block h-full", value >= 75 ? "bg-ok-solid" : value >= 50 ? "bg-warn-solid" : "bg-neutral-solid")} style={{ width: `${value}%` }} />
       </span>
     </span>
   );
@@ -215,7 +215,7 @@ function Explorer() {
           </select>
         </Field>
         <Field label={`Min confidence: ${minConf}`}>
-          <input className="mt-2 w-full accent-sky-400" type="range" min={0} max={100} step={5} value={minConf} onChange={(e) => setMinConf(Number(e.target.value))} />
+          <input className="mt-2 w-full accent-accent-solid" type="range" min={0} max={100} step={5} value={minConf} onChange={(e) => setMinConf(Number(e.target.value))} />
         </Field>
         <Field label="Tag">
           <input className="input" value={f.tag} onChange={set("tag")} placeholder="c2" />

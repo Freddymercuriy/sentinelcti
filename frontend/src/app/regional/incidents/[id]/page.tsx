@@ -88,7 +88,7 @@ function Detail({ incident, onReviewed }: { incident: RegionalIncidentDetail; on
     <div>
       <PageHeader
         title={incident.title}
-        actions={<Link href="/regional" className="text-sm text-sky-300 hover:underline">← Incident feed</Link>}
+        actions={<Link href="/regional" className="text-sm text-accent hover:underline">← Incident feed</Link>}
       />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <SeverityBadge severity={incident.severity} />
@@ -101,7 +101,7 @@ function Detail({ incident, onReviewed }: { incident: RegionalIncidentDetail; on
         <div>
           <Section title="Summary (Uzbek)" actions={incident.summary_uz ? <Badge title="Who wrote this summary">{summarySourceLabel(incident.summary_source)}</Badge> : null}>
             {incident.summary_uz ? (
-              <p lang="uz-Latn" className="whitespace-pre-line text-sm text-slate-200">{incident.summary_uz}</p>
+              <p lang="uz-Latn" className="whitespace-pre-line text-sm text-fg-2">{incident.summary_uz}</p>
             ) : (
               <p className="text-sm text-muted">No summary yet.</p>
             )}
@@ -138,8 +138,8 @@ function Detail({ incident, onReviewed }: { incident: RegionalIncidentDetail; on
               <ul className="space-y-1 text-sm">
                 {incident.cve_links.map((c) => (
                   <li key={c.cve_id} className="flex flex-wrap items-center gap-2">
-                    <Link href={vulnHref(c.cve_id)} className="font-mono text-sky-300 hover:underline">{c.cve_id}</Link>
-                    {c.kev ? <Badge className="border-orange-500/50 bg-orange-500/15 text-orange-300">KEV</Badge> : null}
+                    <Link href={vulnHref(c.cve_id)} className="font-mono text-accent hover:underline">{c.cve_id}</Link>
+                    {c.kev ? <Badge className="border-orange-line bg-orange-soft text-orange">KEV</Badge> : null}
                     {c.known ? null : <span className="text-xs text-muted">not in local catalogue</span>}
                   </li>
                 ))}

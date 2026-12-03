@@ -33,7 +33,7 @@ function EmailCell({ e }: { e: Exposure }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <Mono>{can("exposures:read_pii") ? e.email : e.email_masked}</Mono>
-      {!can("exposures:read_pii") ? <Badge className="border-slate-600 bg-slate-800 text-slate-400">masked</Badge> : null}
+      {!can("exposures:read_pii") ? <Badge className="border-line-strong bg-panel-3 text-muted">masked</Badge> : null}
     </span>
   );
 }
@@ -51,8 +51,8 @@ function ResetFields({ provider, setProvider, note, setNote, noteLabel = "Note (
         <legend className="label">Reset provider</legend>
         <div className="grid gap-1.5">
           {RESET_PROVIDERS.map((p) => (
-            <label key={p} className={cx("flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm", provider === p ? "border-sky-400 bg-sky-500/10" : "border-line-strong")}>
-              <input type="radio" name="provider" className="mt-1 accent-sky-400" checked={provider === p} onChange={() => setProvider(p)} />
+            <label key={p} className={cx("flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm", provider === p ? "border-accent bg-accent-soft" : "border-line-strong")}>
+              <input type="radio" name="provider" className="mt-1 accent-accent-solid" checked={provider === p} onChange={() => setProvider(p)} />
               <span><span className="font-medium">{p}</span><span className="block text-xs text-muted">{PROVIDER_HELP[p]}</span></span>
             </label>
           ))}
@@ -139,9 +139,9 @@ function ExposureDrawer({ id, onClose, onChanged }: { id: string | null; onClose
           </Section>
           <Section title="Breach">
             <div className="mb-2 flex flex-wrap gap-1">
-              {data.breach.is_verified ? <Badge className="border-emerald-500/40 bg-emerald-500/10 text-emerald-300">verified</Badge> : <Badge>unverified</Badge>}
-              {data.breach.is_sensitive ? <Badge className="border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300">sensitive</Badge> : null}
-              {data.breach.is_stealer_log ? <Badge className="border-red-500/40 bg-red-500/10 text-red-300">stealer log</Badge> : null}
+              {data.breach.is_verified ? <Badge className="border-ok-line bg-ok-soft text-ok">verified</Badge> : <Badge>unverified</Badge>}
+              {data.breach.is_sensitive ? <Badge className="border-magenta-line bg-magenta-soft text-magenta">sensitive</Badge> : null}
+              {data.breach.is_stealer_log ? <Badge className="border-danger-line bg-danger-soft text-danger">stealer log</Badge> : null}
             </div>
             <KeyValue
               items={[
@@ -153,7 +153,7 @@ function ExposureDrawer({ id, onClose, onChanged }: { id: string | null; onClose
                 ["Data classes", data.breach.data_classes.length ? <span key="c" className="flex flex-wrap gap-1">{data.breach.data_classes.map((c) => <Chip key={c}>{c}</Chip>)}</span> : "—"],
               ]}
             />
-            {data.breach.description ? <SafeHtml html={data.breach.description} className="mt-2 space-y-2 text-sm text-slate-300" /> : null}
+            {data.breach.description ? <SafeHtml html={data.breach.description} className="mt-2 space-y-2 text-sm text-fg-2" /> : null}
           </Section>
           <Section title="Score breakdown">
             <ScoreBreakdownView breakdown={data.score_breakdown} />
@@ -379,7 +379,7 @@ export default function ExposuresPage() {
               <tr>
                 {bulk ? (
                   <th className={cx(tableCls.th, "w-8")}>
-                    <input type="checkbox" aria-label="Select all on this page" className="accent-sky-400" checked={allOnPage} onChange={() => setSelected(allOnPage ? new Set() : new Set(list.items.map((e) => e.id)))} />
+                    <input type="checkbox" aria-label="Select all on this page" className="accent-accent-solid" checked={allOnPage} onChange={() => setSelected(allOnPage ? new Set() : new Set(list.items.map((e) => e.id)))} />
                   </th>
                 ) : null}
                 {["Account", "Breach", "Severity", "Risk", "Status", "Domain", "Detected"].map((h) => <th key={h} className={tableCls.th} scope="col">{h}</th>)}
@@ -395,7 +395,7 @@ export default function ExposuresPage() {
                   <tr key={e.id} className={cx(tableCls.trClickable, open === e.id && "bg-panel-2")} onClick={() => setOpen(e.id)}>
                     {bulk ? (
                       <td className={tableCls.td} onClick={(ev) => ev.stopPropagation()}>
-                        <input type="checkbox" className="accent-sky-400" aria-label={`Select ${e.email_masked}`} checked={selected.has(e.id)} onChange={() => toggle(e.id)} />
+                        <input type="checkbox" className="accent-accent-solid" aria-label={`Select ${e.email_masked}`} checked={selected.has(e.id)} onChange={() => toggle(e.id)} />
                       </td>
                     ) : null}
                     <td className={tableCls.td}>
@@ -403,7 +403,7 @@ export default function ExposuresPage() {
                     </td>
                     <td className={cx(tableCls.td, "max-w-[16rem] truncate text-sm")} title={e.breach.title}>
                       {e.breach.title}
-                      {e.breach.is_stealer_log ? <Badge className="ml-1 border-red-500/40 bg-red-500/10 text-red-300">stealer</Badge> : null}
+                      {e.breach.is_stealer_log ? <Badge className="ml-1 border-danger-line bg-danger-soft text-danger">stealer</Badge> : null}
                     </td>
                     <td className={tableCls.td}><SeverityBadge severity={e.severity} /></td>
                     <td className={tableCls.td}><ScoreBar score={e.risk_score} /></td>
@@ -457,11 +457,11 @@ export default function ExposuresPage() {
       >
         {bulkResult ? (
           <div className="text-sm">
-            <p className="mb-2"><b className="text-emerald-300">{bulkResult.requested.length}</b> resets requested, <b className={bulkResult.failed.length ? "text-red-300" : ""}>{bulkResult.failed.length}</b> failed.</p>
+            <p className="mb-2"><b className="text-ok">{bulkResult.requested.length}</b> resets requested, <b className={bulkResult.failed.length ? "text-danger" : ""}>{bulkResult.failed.length}</b> failed.</p>
             {bulkResult.failed.length ? (
               <ul className="space-y-1">
                 {bulkResult.failed.map((f) => (
-                  <li key={f.id} className="flex justify-between gap-2"><Mono className="truncate">{list.items.find((e) => e.id === f.id)?.email_masked ?? f.id}</Mono><span className="text-red-300">{humanize(f.error)}</span></li>
+                  <li key={f.id} className="flex justify-between gap-2"><Mono className="truncate">{list.items.find((e) => e.id === f.id)?.email_masked ?? f.id}</Mono><span className="text-danger">{humanize(f.error)}</span></li>
                 ))}
               </ul>
             ) : null}

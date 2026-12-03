@@ -38,7 +38,7 @@ export default function RegionalItemsPage() {
         description={
           <>
             Every masked report fetched from approved Central Asia sources, with its classification and the incident it
-            joined. Analysts work from the <Link href="/regional" className="text-sky-300 hover:underline">incident feed</Link>.
+            joined. Analysts work from the <Link href="/regional" className="text-accent hover:underline">incident feed</Link>.
           </>
         }
       />
@@ -101,7 +101,7 @@ export default function RegionalItemsPage() {
                     {it.classify_note ? <div className="text-muted" title="Why the LLM was not used">{humanize(it.classify_note)}</div> : null}
                   </td>
                   <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>
-                    {it.incident_id ? <Link href={`/regional/incidents/${encodeURIComponent(it.incident_id)}`} className="text-sky-300 hover:underline">Open incident</Link> : <span className="text-muted">—</span>}
+                    {it.incident_id ? <Link href={`/regional/incidents/${encodeURIComponent(it.incident_id)}`} className="text-accent hover:underline">Open incident</Link> : <span className="text-muted">—</span>}
                   </td>
                 </tr>
               ))}

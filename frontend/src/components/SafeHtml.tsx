@@ -31,7 +31,7 @@ function convert(node: Node, key: string): ReactNode {
     }
     if (!ok) return <Fragment key={key}>{children}</Fragment>;
     return (
-      <a key={key} href={href} target="_blank" rel="noopener noreferrer nofollow" className="text-sky-300 underline">
+      <a key={key} href={href} target="_blank" rel="noopener noreferrer nofollow" className="text-accent underline">
         {children}
       </a>
     );
