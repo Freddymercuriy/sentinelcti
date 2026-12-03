@@ -372,6 +372,92 @@ describe("regional sources page", () => {
   });
 });
 
+describe("regional sources: connection, check and delete", () => {
+  const base = {
+    connector_available: true,
+    reliability: "E",
+    interval_seconds: 3600,
+    lawful_basis: "legitimate_interests",
+    purpose: "Network and information security",
+    lia_ref: "LIA-SENTINEL-001",
+    last_run_at: "2026-12-03T07:00:00+00:00",
+    last_success_at: "2026-12-03T07:00:00+00:00",
+    consecutive_failures: 0,
+    profile: null,
+    last_run: null,
+  } as const;
+  const tg = { ...base, key: "example_tg", name: "Example TG", connector: "telegram_mtproto", enabled: true, status: "ok", config: { username: "example_channel" }, connection: "online", connection_error: null } as RegionalSource;
+  const down = { ...base, key: "example_down", name: "Example Down", connector: "rss", enabled: true, status: "failing", consecutive_failures: 2, config: { url: "https://down.example/feed" }, connection: "offline", connection_error: "ConnectError: timed out" } as RegionalSource;
+  const off = { ...base, key: "example_off", name: "Example Off", connector: "rss", enabled: false, status: "disabled", config: { url: "https://off.example/feed" }, connection: "paused", connection_error: null } as RegionalSource;
+  const withRun = me("admin", [...(admin.permissions as Permission[]), "feeds:run"]);
+
+  it("shows whether each source is active, offline or paused", async () => {
+    const { wrap } = setup(viewer, { "GET /regional/sources": [tg, down, off] });
+    wrap(<RegionalSourcesPage />);
+    expect(await screen.findByLabelText("Connection: Active")).toBeInTheDocument();
+    expect(screen.getByLabelText("Connection: Offline")).toHaveAttribute("title", expect.stringContaining("ConnectError: timed out"));
+    expect(screen.getByLabelText("Connection: Paused")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check" })).not.toBeInTheDocument();
+  });
+
+  it("queues a check run for an enabled source", async () => {
+    const { wrap, fetchImpl } = setup(withRun, { "GET /regional/sources": [tg, off], "POST /feeds/example_tg/run": { queued: true } });
+    wrap(<RegionalSourcesPage />);
+    await screen.findByText("Example TG");
+    expect(screen.getAllByRole("button", { name: "Check" })).toHaveLength(1); // not offered for the paused source
+    await userEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(fetchImpl.mock.calls.some(([u, i]) => String(u).includes("/feeds/example_tg/run") && (i as RequestInit).method === "POST")).toBe(true));
+  });
+
+  it("deletes a source only after confirmation", async () => {
+    const { wrap, fetchImpl } = setup(admin, { "GET /regional/sources": [tg, off], "DELETE /regional/sources/example_off": null });
+    wrap(<RegionalSourcesPage />);
+    await screen.findByText("Example Off");
+    const deletes = () => fetchImpl.mock.calls.filter(([, i]) => (i as RequestInit | undefined)?.method === "DELETE");
+    await userEvent.click(screen.getAllByRole("button", { name: "Delete" })[1]!);
+    let dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Delete Example Off?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(deletes()).toHaveLength(0);
+    await userEvent.click(screen.getAllByRole("button", { name: "Delete" })[1]!);
+    dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByText("Example Off")).not.toBeInTheDocument());
+    expect(String(deletes()[0]![0])).toContain("/regional/sources/example_off");
+    expect(screen.getByText("Example TG")).toBeInTheDocument();
+  });
+
+  it("sends the onion group, paths and selectors from the form", async () => {
+    const ONION = `http://${"b".repeat(56)}.onion`;
+    const { wrap, fetchImpl } = setup(admin, { "GET /regional/sources": [], "POST /regional/sources": off });
+    wrap(<RegionalSourcesPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "New source" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Key"), "example_onion2");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Example leak site 2");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Connector"), "onion");
+    await userEvent.type(within(dialog).getByLabelText("Onion address"), ONION);
+    await userEvent.type(within(dialog).getByLabelText("Legal reference"), "LEGAL-ONION-02");
+    await userEvent.type(within(dialog).getByLabelText("Group"), "ExampleLocker");
+    await userEvent.type(within(dialog).getByLabelText("List paths"), "nopath");
+    expect(within(dialog).getByRole("button", { name: "Register" })).toBeDisabled();
+    await userEvent.clear(within(dialog).getByLabelText("List paths"));
+    await userEvent.type(within(dialog).getByLabelText("List paths"), "/, /page/2");
+    await userEvent.type(within(dialog).getByLabelText("Item selector"), "div.post");
+    await userEvent.type(within(dialog).getByLabelText("Victim selector"), "h2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Register" }));
+    await waitFor(() => expect(bodyOf(fetchImpl, "POST", "/regional/sources")).toBeDefined());
+    expect(bodyOf(fetchImpl, "POST", "/regional/sources").config).toEqual({
+      base_url: ONION,
+      list_paths: ["/", "/page/2"],
+      group: "ExampleLocker",
+      item_selector: "div.post",
+      victim_selector: "h2",
+    });
+  });
+});
+
 describe("regional settings page", () => {
   it("shows the LLM status and sends the Stage 2 fields", async () => {
     const { wrap, fetchImpl } = setup(admin, {
@@ -619,6 +705,8 @@ describe("onion listings (stage 6)", () => {
     consecutive_failures: 0,
     profile: null,
     last_run: null,
+    connection: "paused",
+    connection_error: null,
   } as RegionalSource;
   const onionItem: RegionalItem = {
     id: "item-onion",

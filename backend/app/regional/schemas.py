@@ -90,6 +90,11 @@ class SourceProfileOut(BaseModel):
     notes: str | None
 
 
+# Whether the platform could reach the source on its latest run: online (it answered), offline (the run failed),
+# checking (a run is in progress), unknown (never run) or paused (the source is disabled).
+SourceConnection = Literal["online", "offline", "checking", "unknown", "paused"]
+
+
 class RegionalSourceOut(BaseModel):
     key: str
     name: str
@@ -111,6 +116,8 @@ class RegionalSourceOut(BaseModel):
     consecutive_failures: int
     profile: SourceProfileOut | None
     last_run: FeedRunOut | None
+    connection: SourceConnection = "unknown"
+    connection_error: str | None = None
     # soft warnings of an enable request (an onion source whose group an enabled ransomware.live source already
     # reports); empty everywhere else
     warnings: list[str] = Field(default_factory=list)

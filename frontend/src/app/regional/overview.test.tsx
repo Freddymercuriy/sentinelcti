@@ -79,6 +79,8 @@ const source = (key: string, patch: Partial<RegionalSource> = {}): RegionalSourc
   consecutive_failures: 0,
   profile: null,
   last_run: null,
+  connection: "online",
+  connection_error: null,
   ...patch,
 });
 const SOURCES = [

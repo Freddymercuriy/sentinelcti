@@ -715,6 +715,7 @@ export interface RegionalSourceProfile {
   notes: string | null;
 }
 /** GET /regional/sources (a regional feed source joined with its registry profile) */
+export type SourceConnection = "online" | "offline" | "checking" | "unknown" | "paused";
 export interface RegionalSource {
   key: string;
   name: string;
@@ -733,6 +734,10 @@ export interface RegionalSource {
   consecutive_failures: number;
   profile: RegionalSourceProfile | null;
   last_run: FeedRun | null;
+  /** Could the platform reach the source on its latest run (paused: the source is disabled). */
+  connection: SourceConnection;
+  /** The latest run's error while the source is offline. */
+  connection_error: string | null;
   /** Soft warnings of an enable request: an onion source whose group an enabled ransomware.live source reports. */
   warnings?: string[];
 }

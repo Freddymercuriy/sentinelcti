@@ -13,7 +13,7 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Response
-from sqlalchemy import Select, String, any_, cast, exists, func, or_, select, tuple_, update
+from sqlalchemy import Select, String, any_, cast, delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -100,6 +100,7 @@ from app.regional.schemas import (
     SettingsIn,
     SettingsOut,
     Severity,
+    SourceConnection,
     SourceCreate,
     SourceProfileOut,
     SourceUpdate,
@@ -149,10 +150,33 @@ async def _configured(session: AsyncSession, sources: list[FeedSource]) -> set[s
     return await configured_integrations(session, names) if names else set()
 
 
+# A run still marked "running" after this long died with its worker: it says nothing about the source.
+STALE_RUN = dt.timedelta(minutes=30)
+
+
+def source_connection(
+    source: FeedSource, last_run: FeedRun | None, now: dt.datetime | None = None
+) -> tuple[SourceConnection, str | None]:
+    """``(connection, error)`` from the source's latest run (see ``SourceConnection``)."""
+    now = now or utcnow()
+    if last_run is not None and last_run.status == "running":
+        if now - last_run.started_at < STALE_RUN:
+            return "checking", None
+        return ("offline", "the last run did not finish") if source.enabled else ("paused", None)
+    if not source.enabled:
+        return "paused", None
+    if last_run is None:
+        return "unknown", None
+    if last_run.status == "failed":
+        return "offline", last_run.error or "the last run failed"
+    return "online", None
+
+
 def _source_out(
     source: FeedSource, profile: RegionalSourceProfile | None, last_run: FeedRun | None, configured: set[str]
 ) -> RegionalSourceOut:
     key_present = has_key(source, configured)
+    connection, connection_error = source_connection(source, last_run)
     return RegionalSourceOut(
         key=source.key,
         name=source.name,
@@ -174,6 +198,8 @@ def _source_out(
         consecutive_failures=source.consecutive_failures,
         profile=SourceProfileOut.model_validate(profile) if profile is not None else None,
         last_run=FeedRunOut.model_validate(last_run) if last_run is not None else None,
+        connection=connection,
+        connection_error=connection_error,
     )
 
 
@@ -299,6 +325,43 @@ async def disable_source(
     principal: Principal = Depends(require("regional:configure")),
 ) -> RegionalSourceOut:
     return await _set_enabled(session, principal, key, False)
+
+
+@router.delete("/sources/{key}", status_code=204)
+async def delete_source(
+    key: SourceKeyPath,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require("regional:configure")),
+) -> Response:
+    """Removes the source with its runs, profile and collected items (database cascades); the candidate it was
+    approved from goes back to "proposed". The audit entry keeps what was removed."""
+    source, profile = await registry.get_regional_source(session, key)
+    items = await session.scalar(
+        select(func.count()).select_from(RegionalItem).where(RegionalItem.source_id == source.id)
+    )
+    await audit.record(
+        session,
+        action="regional.source.delete",
+        actor=principal,
+        target_type="feed_source",
+        target_id=key,
+        details={
+            "connector": source.connector,
+            "config": dict(source.config or {}),
+            "was_enabled": source.enabled,
+            "items_deleted": int(items or 0),
+            "legal_ref": profile.legal_ref if profile is not None else None,
+        },
+    )
+    # an approved candidate must name its source: it goes back to "proposed", so it can be approved again
+    await session.execute(
+        update(RegionalSourceCandidate)
+        .where(RegionalSourceCandidate.source_id == source.id)
+        .values(status="proposed", source_id=None, decided_by=None, decided_at=None, decision_note=None)
+    )
+    await session.execute(delete(FeedSource).where(FeedSource.id == source.id))
+    await session.commit()
+    return Response(status_code=204)
 
 
 # --------------------------------------------------------------------------- candidates
