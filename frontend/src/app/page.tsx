@@ -44,7 +44,7 @@ function OpenAlerts({ s }: { s: DashboardSummary | null }) {
   const counts = SEVERITIES.map((sev) => ({ sev, n: s?.alerts.open_by_severity[sev] ?? 0 }));
   const total = counts.reduce((n, c) => n + c.n, 0);
   return (
-    <div className="card col-span-2 flex flex-col p-4">
+    <div className="card col-span-2 flex flex-col p-4 2xl:col-span-3">
       <div className="flex items-baseline justify-between gap-2">
         <div className="text-xs font-medium text-muted">Open alerts</div>
         <MoreLink href="/alerts?status=new&status=acknowledged&status=in_progress">Open queue</MoreLink>
@@ -286,7 +286,7 @@ export default function DashboardPage() {
           <ErrorState error={summary.error} onRetry={summary.reload} />
         </div>
       ) : (
-        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 2xl:grid-cols-8">
+        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 2xl:grid-cols-9">
           <OpenAlerts s={s} />
           <Kpi
             label="New alerts, 24 h"
