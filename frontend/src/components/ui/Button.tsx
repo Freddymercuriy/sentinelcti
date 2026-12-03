@@ -15,7 +15,7 @@ function variantCls(variant: Variant, size: Size): string {
       return "border-transparent bg-accent-solid text-on-accent hover:bg-accent-hover";
     case "danger":
       return size === "sm"
-        ? "border-danger-line bg-transparent text-danger hover:bg-danger-soft"
+        ? "border-line-strong bg-transparent text-danger hover:border-danger-line hover:bg-danger-soft"
         : "border-transparent bg-danger-strong text-white hover:bg-danger-solid";
     case "ghost":
       return "border-transparent bg-transparent text-muted hover:bg-panel-3 hover:text-fg";

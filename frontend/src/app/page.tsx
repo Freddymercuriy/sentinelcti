@@ -286,7 +286,7 @@ export default function DashboardPage() {
           <ErrorState error={summary.error} onRetry={summary.reload} />
         </div>
       ) : (
-        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 2xl:grid-cols-7">
+        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 2xl:grid-cols-8">
           <OpenAlerts s={s} />
           <Kpi
             label="New alerts, 24 h"
@@ -321,6 +321,12 @@ export default function DashboardPage() {
             trend={<Sparkline values={totals(expTs.data)} />}
             sub={s ? `+${formatNumber(s.exposures.new_7d)} in 7 days` : null}
             href="/exposures"
+          />
+          <Kpi
+            label="Feeds healthy"
+            value={s ? <>{formatNumber(s.feeds.filter((f) => f.status === "ok").length)}<span className="text-base font-medium text-muted"> / {formatNumber(s.feeds.length)}</span></> : <Skeleton className="h-6 w-14" />}
+            sub={s ? <span className={unhealthy > 0 ? "font-medium text-danger" : undefined}>{unhealthy > 0 ? `${formatNumber(unhealthy)} need attention` : "none need attention"}</span> : null}
+            href="/feeds"
           />
         </div>
       )}

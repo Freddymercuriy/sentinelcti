@@ -7,13 +7,26 @@ import { Button } from "@/components/ui/Button";
 import { PageHeader, tableCls } from "@/components/ui/Display";
 import { Field } from "@/components/ui/Form";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, humanize } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
+import { severityRank } from "@/lib/severity";
 import { OnionBadge, TelegramBadge, TelegramLink } from "@/components/regional/IncidentBadges";
 import { ItemMedia } from "@/components/regional/MediaList";
 import { classifierLabel, isOnion, isTelegram, redactionSummary } from "@/lib/regional";
 import { REGIONAL_COUNTRIES, REGIONAL_ITEM_STATUSES, type Page, type RegionalCountry, type RegionalItem, type RegionalItemStatus } from "@/lib/types";
+
+const COLUMNS: Column<RegionalItem>[] = [
+  { label: "Fetched", sort: (it) => it.fetched_at },
+  { label: "Source", sort: (it) => it.source_key },
+  { label: "Item", sort: (it) => it.title },
+  { label: "Countries", sort: (it) => it.countries.join(", ") },
+  { label: "Status", sort: (it) => it.status },
+  { label: "Severity", sort: (it) => (it.severity ? severityRank(it.severity) : null) },
+  { label: "Classifier", sort: (it) => it.classifier },
+  { label: "Incident", sort: (it) => (it.incident_id ? 0 : 1) },
+];
 
 export default function RegionalItemsPage() {
   const { can } = useAuth();
@@ -29,6 +42,7 @@ export default function RegionalItemsPage() {
     limit: 50,
     cursor: cursor ?? undefined,
   });
+  const { sorted, sort, toggle } = useSort(items.data?.items, COLUMNS);
   if (!allowed) return <NotPermitted />;
   const reset = () => setCursor(null);
   return (
@@ -70,13 +84,13 @@ export default function RegionalItemsPage() {
           <EmptyState title="No items yet">Items appear once an approved source is enabled and its connector runs.</EmptyState>
         )
       ) : (
+        <div>
+          <TableToolbar>{`${items.data.items.length} items on this page${cursor ? " · older page" : " · newest first"}`}</TableToolbar>
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Fetched", "Source", "Item", "Countries", "Status", "Severity", "Classifier", "Incident"].map((h) => <th key={h} className={tableCls.th}>{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
-              {items.data.items.map((it) => (
+              {sorted.map((it) => (
                 <tr key={it.id} className={tableCls.tr}>
                   <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(it.fetched_at)}</td>
                   <td className={cx(tableCls.td, "font-mono text-xs")}>{it.source_key}</td>
@@ -107,6 +121,7 @@ export default function RegionalItemsPage() {
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       )}
       <div className="flex gap-2">

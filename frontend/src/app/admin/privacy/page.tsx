@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Mono, PageHeader, Tabs, tableCls } from "@/components/ui/Display";
 import { Field, Toggle } from "@/components/ui/Form";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableFooter, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { useAuth } from "@/lib/auth";
 import { cx, formatDateTime, humanize, timeAgo } from "@/lib/format";
 import { useApiQuery, useCursorList } from "@/lib/hooks";
@@ -14,10 +15,23 @@ import { useAction } from "@/lib/useAction";
 
 const CHECK_TYPES = ["feed_ingest", "hibp_domain_search", "manual_lookup", "asm_scan", "brand_scan", "leak_watch", "identity_risk_check", "report_generation"];
 
+const RECORD_COLUMNS: Column<ProcessingRecord>[] = [
+  { label: "Started", sort: (r) => r.started_at },
+  { label: "Check", sort: (r) => r.check_type },
+  { label: "Subject", sort: (r) => r.subject_ref },
+  { label: "Lawful basis", sort: (r) => r.lawful_basis },
+  { label: "Purpose" },
+  { label: "Performed by", sort: (r) => r.performed_by_system ?? r.performed_by },
+  { label: "Outcome", sort: (r) => r.outcome },
+  { label: "Result" },
+  { label: "Retain until", sort: (r) => r.retention_until },
+];
+
 function Records() {
   const [f, setF] = useState({ check_type: "", lawful_basis: "", outcome: "" });
   const query = useMemo(() => ({ ...f }), [f]);
   const list = useCursorList<ProcessingRecord>("/privacy/processing-records", query);
+  const { sorted, sort, toggle } = useSort(list.items, RECORD_COLUMNS);
   return (
     <>
       <div className="card mb-3 flex flex-wrap gap-3 p-3">
@@ -25,12 +39,13 @@ function Records() {
         <Field label="Lawful basis" className="w-52"><select className="input" value={f.lawful_basis} onChange={(e) => setF({ ...f, lawful_basis: e.target.value })}><option value="">Any</option>{LAWFUL_BASES.map((c) => <option key={c} value={c}>{humanize(c)}</option>)}</select></Field>
         <Field label="Outcome" className="w-40"><select className="input" value={f.outcome} onChange={(e) => setF({ ...f, outcome: e.target.value })}><option value="">Any</option>{["running", "success", "partial", "failed"].map((c) => <option key={c} value={c}>{c}</option>)}</select></Field>
       </div>
+      <TableToolbar>Processing records, newest first</TableToolbar>
       {list.error ? <ErrorState error={list.error} onRetry={list.reload} /> : (
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead><tr>{["Started", "Check", "Subject", "Lawful basis", "Purpose", "Performed by", "Outcome", "Result", "Retain until"].map((h) => <th key={h} className={tableCls.th}>{h}</th>)}</tr></thead>
+            <SortHead columns={RECORD_COLUMNS} sort={sort} onSort={toggle} />
             <tbody>
-              {list.loading ? <tr><td colSpan={9}><TableSkeleton rows={8} cols={7} /></td></tr> : list.items.length === 0 ? <tr><td colSpan={9}><EmptyState title="No processing records" /></td></tr> : list.items.map((r) => (
+              {list.loading ? <tr><td colSpan={9}><TableSkeleton rows={8} cols={7} /></td></tr> : list.items.length === 0 ? <tr><td colSpan={9}><EmptyState title="No processing records">A record is written each time personal data is checked, for example an exposure check on a domain.</EmptyState></td></tr> : sorted.map((r) => (
                 <tr key={r.id} className={tableCls.tr}>
                   <td className={cx(tableCls.td, "whitespace-nowrap text-xs")}>{formatDateTime(r.started_at)}</td>
                   <td className={cx(tableCls.td, "text-xs")}>{humanize(r.check_type)}</td>
@@ -45,7 +60,7 @@ function Records() {
               ))}
             </tbody>
           </table>
-          {list.hasMore ? <div className="flex justify-center border-t border-line p-2"><Button size="sm" busy={list.loadingMore} onClick={() => void list.loadMore()}>Load more</Button></div> : null}
+          <TableFooter shown={list.items.length} hasMore={list.hasMore} loadingMore={list.loadingMore} onLoadMore={() => void list.loadMore()} noun="records" />
         </div>
       )}
     </>

@@ -9,12 +9,13 @@ import { JsonViewer, Mono, PageHeader, Section, tableCls } from "@/components/ui
 import { Field, ListInput, Toggle } from "@/components/ui/Form";
 import { Drawer, Modal, useConfirm } from "@/components/ui/Overlay";
 import { EmptyState, ErrorState, NotPermitted, TableSkeleton } from "@/components/ui/States";
+import { SortHead, TableToolbar, useSort, type Column } from "@/components/ui/Table";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { cx, timeAgo } from "@/lib/format";
 import { useApiQuery } from "@/lib/hooks";
 import { fromCondition, toCondition, validateTree, type GroupNode } from "@/lib/ruleBuilder";
-import { SEVERITIES, type Severity } from "@/lib/severity";
+import { SEVERITIES, severityRank, type Severity } from "@/lib/severity";
 import type { AlertEventType, Asset, Channel, Page, Rule, RuleIn, RuleSchema, RuleTestOut } from "@/lib/types";
 import { useAction } from "@/lib/useAction";
 import { ASSET_EVENTS, SAMPLE_PAYLOADS } from "./samples";
@@ -327,11 +328,23 @@ function RuleEditor({ rule, schema, onClose, onSaved }: { rule: Rule | null; sch
   );
 }
 
+const COLUMNS: Column<Rule>[] = [
+  { label: "Enabled", sort: (r) => (r.enabled ? 0 : 1) },
+  { label: "Rule", sort: (r) => r.name },
+  { label: "Event", sort: (r) => r.event_type },
+  { label: "Severity", sort: (r) => severityRank(r.severity_override ?? r.severity_floor) },
+  { label: "Channels", sort: (r) => r.channel_ids.length },
+  { label: "Dedup", sort: (r) => r.dedup_window_seconds ?? 0 },
+  { label: "Version", sort: (r) => r.version },
+  { label: "Updated", sort: (r) => r.updated_at },
+];
+
 export default function RulesPage() {
   const { client, can } = useAuth();
   const allowed = can("rules:read");
   const rules = useApiQuery<Rule[]>(allowed ? "/rules" : null);
   const schema = useApiQuery<RuleSchema>(allowed ? "/rules/schema" : null);
+  const { sorted, sort, toggle: onSort } = useSort(rules.data, COLUMNS);
   const [editing, setEditing] = useState<Rule | "new" | null>(null);
   const { attempt, busy } = useAction();
   if (!allowed) return <NotPermitted />;
@@ -365,18 +378,18 @@ export default function RulesPage() {
       {rules.error || schema.error ? (
         <ErrorState error={rules.error ?? schema.error} onRetry={() => { rules.reload(); schema.reload(); }} />
       ) : (
+        <>
+        <TableToolbar>{rules.data ? `${rules.data.length} ${rules.data.length === 1 ? "rule" : "rules"} · ${rules.data.filter((r) => r.enabled).length} enabled` : null}</TableToolbar>
         <div className={tableCls.wrap}>
           <table className={tableCls.table}>
-            <thead>
-              <tr>{["Enabled", "Rule", "Event", "Severity", "Channels", "Dedup", "Version", "Updated"].map((h) => <th key={h} className={tableCls.th} scope="col">{h}</th>)}</tr>
-            </thead>
+            <SortHead columns={COLUMNS} sort={sort} onSort={onSort} />
             <tbody>
               {rules.loading || !rules.data ? (
                 <tr><td colSpan={8}><TableSkeleton rows={5} cols={6} /></td></tr>
               ) : rules.data.length === 0 ? (
-                <tr><td colSpan={8}><EmptyState title="No rules yet">Create a rule to start raising alerts.</EmptyState></td></tr>
+                <tr><td colSpan={8}><EmptyState title="No rules yet" action={can("rules:write") && schema.data ? <Button size="sm" variant="primary" onClick={() => setEditing("new")}>New rule</Button> : undefined}>Create a rule to start raising alerts.</EmptyState></td></tr>
               ) : (
-                rules.data.map((r) => (
+                sorted.map((r) => (
                   <tr key={r.id} className={tableCls.trClickable} onClick={() => schema.data && setEditing(r)}>
                     <td className={tableCls.td} onClick={(e) => e.stopPropagation()}>
                       <Toggle label={`Enable ${r.name}`} checked={r.enabled} disabled={!can("rules:write") || busy === `toggle-${r.id}`} onChange={(v) => void toggle(r, v)} />
@@ -399,6 +412,7 @@ export default function RulesPage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
       {editing && schema.data ? (
         <RuleEditor key={editing === "new" ? "new" : editing.id} rule={editing === "new" ? null : editing} schema={schema.data} onClose={() => setEditing(null)} onSaved={upsert} />

@@ -14,6 +14,8 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
     <Button
       size="sm"
       variant="ghost"
+      className="px-1.5"
+      title={`${label} to clipboard`}
       aria-label={`${label} to clipboard`}
       onClick={async () => {
         try {
@@ -25,8 +27,8 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
         }
       }}
     >
-      {done ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
-      {done ? "Copied" : label}
+      {done ? <Check size={13} aria-hidden className="text-ok" /> : <Copy size={13} aria-hidden />}
+      {done ? <span role="status">Copied</span> : null}
     </Button>
   );
 }

@@ -122,7 +122,14 @@
 }
 :root[data-density="compact"] {
   --row-py: 0.3125rem;
-  --row-px: 0.625rem;
+  --row-px: 0.5rem;
+}
+/* 1366 px laptops: a slimmer sidebar and tighter cells keep the main tables free of sideways scrolling. */
+@media (max-width: 1440px) {
+  :root {
+    --row-px: 0.5rem;
+    --shell-nav: 13.5rem;
+  }
 }
 :root[data-nav="rail"] {
   --shell-nav: 3.5rem;

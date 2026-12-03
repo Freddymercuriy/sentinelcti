@@ -49,20 +49,23 @@ export function sortRows<T>(rows: readonly T[], columns: readonly Column<T>[], s
  * Client-side sorting of the rows already loaded. The server's order (newest first) is the default; a header
  * click sorts ascending, a second descending, a third returns to the server's order.
  */
-export function useSort<T>(rows: readonly T[], columns: readonly Column<T>[]) {
+export function useSort<T>(rows: readonly T[] | null | undefined, columns: readonly Column<T>[]) {
   const [sort, setSort] = useState<SortState | null>(null);
-  const sorted = useMemo(() => sortRows(rows, columns, sort), [rows, columns, sort]);
+  const sorted = useMemo(() => sortRows(rows ?? (NO_ROWS as readonly T[]), columns, sort), [rows, columns, sort]);
   const toggle = (index: number) =>
     setSort((s) => (s?.index !== index ? { index, dir: "asc" } : s.dir === "asc" ? { index, dir: "desc" } : null));
   return { sorted, sort, toggle };
 }
 
+const NO_ROWS: readonly never[] = [];
+
 const ALIGN = { left: "text-left", right: "text-right", center: "text-center" } as const;
 
-export function SortHead<T>({ columns, sort, onSort }: { columns: readonly Column<T>[]; sort: SortState | null; onSort: (index: number) => void }) {
+export function SortHead<T>({ columns, sort, onSort, leading }: { columns: readonly Column<T>[]; sort: SortState | null; onSort: (index: number) => void; leading?: ReactNode }) {
   return (
     <thead>
       <tr>
+        {leading}
         {columns.map((c, i) => {
           const active = sort?.index === i ? sort.dir : null;
           return (
