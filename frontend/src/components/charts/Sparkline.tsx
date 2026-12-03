@@ -42,13 +42,13 @@ export function Delta({ values, period = 7, upIs = "neutral" }: { values: readon
   const dir = d.current > d.previous ? "up" : d.current < d.previous ? "down" : "flat";
   const Icon = dir === "up" ? ArrowUpRight : dir === "down" ? ArrowDownRight : Minus;
   const tone = dir === "flat" || upIs === "neutral" ? "text-muted" : (dir === "up") === (upIs === "bad") ? "text-warn" : "text-ok";
-  const text = dir === "flat" ? "no change" : d.pct === null ? `${dir === "up" ? "+" : "−"}${Math.abs(d.current - d.previous)}` : `${d.pct > 0 ? "+" : "−"}${Math.abs(d.pct)}%`;
+  const text = dir === "flat" ? "no change" : d.pct === null ? `${dir === "up" ? "+" : "−"}${Math.abs(d.current - d.previous)}` : `${dir === "up" ? "+" : "−"}${Math.abs(d.pct)}%`;
   return (
     <span className="inline-flex items-center gap-1 whitespace-nowrap">
       <span className={cx("inline-flex items-center gap-0.5 font-medium", tone)}>
         <Icon size={13} aria-hidden />
         {text}
-      </span>
+      </span>{" "}
       <span>vs prior {period} days</span>
     </span>
   );

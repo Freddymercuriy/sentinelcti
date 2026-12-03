@@ -111,7 +111,15 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center px-4 pt-[12vh]">
       <div className="anim-fade absolute inset-0 bg-scrim" onClick={onClose} aria-hidden />
-      <div role="dialog" aria-modal="true" aria-label="Command palette" className="anim-rise relative flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-dialog">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
+        // a click on a result or on the frame must not take the focus from the input: the arrow keys and Escape live there
+        onMouseDown={(e) => {
+          if (e.target !== input.current) e.preventDefault();
+        }}
+        className="anim-rise relative flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-dialog">
         <div className="flex items-center gap-2.5 border-b border-line px-4">
           <Search size={16} aria-hidden className="shrink-0 text-muted" />
           <input
